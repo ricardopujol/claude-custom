@@ -19,13 +19,20 @@
  *                   lane          { key, lane }: the lane must be one of that card's lanes, by the exact path main sent (no disk call
  *                                 on page input: Miguel G8); opens the lane's folder
  *                   any other     the key must be a card's (ALL the cards, not only the shown ones) and the card must offer it
+ *                   stop-ask      { key } (H-PR3, H8): a windowless card only; main reads that card's sessions now -> a Promise of
+ *                                 { ok: true, token, count } (the question's number) | { ok: false, error }
+ *                   stop-sessions { key, token }: the token of that card's question, once; ends only the sessions it named
+ *                                 (app/home-actions.js) -> a Promise of { ok, asked, stopped, kept, error? }. One stop per card at a
+ *                                 time; the card offers no Stop while one runs.
+ *                   new-lane      { key, branch } (H-PR3): checkBranch first (no git call for a bad name), then the strip's + in
+ *                                 the project's window -> a Promise of { ok: true, branch } | { ok: false, error }
  *                 -> { ok: true } | { ok: false, error }. A pin or remove the record refused (it answers null) is
  *                 { ok: false, error: 'the record was not written' } (PR #263 Miguel Y3).
  *     model()     the last payload (built now if none was).
  *     closed()    the Home window closed: its filter goes, so a new Home shows every card under an empty box (PR #263 Dexter 1).
  *
- *   pagePayload(model, filter, now) -> { cards, summary, filter, empty, now }: the shown cards with only the actions this PR wires
- *   (WIRED_ACTIONS: Stop its sessions and New lane come with H-PR3), `empty` the empty-state line or null.
+ *   pagePayload(model, filter, now) -> { cards, summary, filter, empty, now }: the shown cards with only the wired actions
+ *   (WIRED_ACTIONS), `empty` the empty-state line or null.
  *   windowFacts(projectWindows, needsYouKeys) -> the model's windows: each LIVE project window's tabs, needs and lanes. A registered
  *   window whose BrowserWindow is gone is left out, so its card is closed and offers Open (PR #263 Dexter 8).
  *
@@ -34,22 +41,27 @@
  *
  * deps: record { readFresh, pin, remove } (app/home-record.js), readRecents() -> Promise<list | null>, windows() -> the model's windows,
  * windowless() -> Promise<[{ cwd }]>, projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
- * closeWindow(root), showInExplorer(root), chooseFolder() }, now(), log; optional defer(fn), onSourcesChanged().
+ * closeWindow(root), showInExplorer(root), chooseFolder(), askStop(key), stopSessions(key, token), newLane(root, branch)
+ * (app/home-actions.js) }, now(), log; optional defer(fn), onSourcesChanged().
  */
 
 const path = require('path');
 const { homeCards, filterCards } = require('./home-model');
+const { checkBranch } = require('../host/worktree-ops');
 
 const RECENTS_MAX_AGE_MS = 60_000;
 const MAX_FILTER = 200;
 const EMPTY_TEXT = 'No projects yet. Choose a folder to open one.';
-const WIRED_ACTIONS = Object.freeze(['open', 'go-to', 'close-window', 'pin', 'unpin', 'remove', 'show-in-explorer']);
+const WIRED_ACTIONS = Object.freeze(['open', 'go-to', 'close-window', 'pin', 'unpin', 'remove', 'show-in-explorer', 'stop-sessions', 'new-lane']);
 const NOT_WRITTEN = 'the record was not written';
+const MAX_BRANCH = 120;
+const isCount = (n) => typeof n === 'number' && Number.isInteger(n) && n >= 0;
+const errText = (err) => String((err && err.message) || err);
 const EMPTY_RECORD = () => ({ projects: [], pins: [], removed: [] });
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
-function pagePayload(model, filter, now) {
+function pagePayload(model, filter, now, stopping = new Set()) {
   const all = model && Array.isArray(model.cards) ? model.cards : [];
   const shown = filterCards(all, filter);
   const summary = { ...(model && model.summary), shown: shown.length };
@@ -59,7 +71,10 @@ function pagePayload(model, filter, now) {
   else if (shown.length === 0) empty = `No project matches "${text.trim()}".`;
   const cards = shown.map((c) => ({
     key: c.key, root: c.root, label: c.label, pinned: c.pinned, state: c.state, tabs: c.tabs, needs: c.needs, sessions: c.sessions,
-    lastUsed: c.lastUsed, lanes: c.lanes, actions: c.actions.filter((a) => WIRED_ACTIONS.includes(a)),
+    lastUsed: c.lastUsed, lanes: c.lanes,
+    // a card whose stop runs offers no second one (Dexter 6, Miguel Y3), and says it is stopping
+    actions: c.actions.filter((a) => WIRED_ACTIONS.includes(a) && !(a === 'stop-sessions' && stopping.has(c.key))),
+    ...(stopping.has(c.key) ? { stopping: true } : {}),
   }));
   return { cards, summary, filter: text, empty, now };
 }
@@ -98,6 +113,7 @@ function createHomeController(deps) {
   let inFlightForced = false;
   let again = null;            // a forced refresh waiting for an unforced one in flight (Miguel G3)
   let soon = false;
+  const stopping = new Set();  // card keys with a stop in flight
 
   function readRecord() {
     let r = null;
@@ -114,7 +130,7 @@ function createHomeController(deps) {
   }
 
   function publish() {
-    payload = pagePayload(built, filter, now());
+    payload = pagePayload(built, filter, now(), stopping);
     try { push(payload); } catch (err) { log(`[main] home: the push failed: ${err && err.message}`); }
     return payload;
   }
@@ -188,6 +204,11 @@ function createHomeController(deps) {
       if (!lane) return { ok: false, error: 'no such lane' };
       return run(() => { effects.open(lane.path); });
     }
+    if (action === 'stop-ask') {
+      if (!card.actions.includes('stop-sessions')) return { ok: false, error: 'that card does not offer stop-sessions' };
+      return askStop(card);
+    }
+    if (action === 'stop-sessions' && stopping.has(card.key)) return Promise.resolve({ ok: false, error: 'a stop is already running for this project' });
     if (!WIRED_ACTIONS.includes(action) || !card.actions.includes(action)) return { ok: false, error: `that card does not offer ${action}` };
     switch (action) {
       case 'open': return run(() => { effects.open(card.root); });
@@ -196,14 +217,76 @@ function createHomeController(deps) {
       case 'show-in-explorer': return run(() => { effects.showInExplorer(card.root); });
       case 'pin': case 'unpin': return run(() => edited(record.pin(card.root, action === 'pin')));
       case 'remove': return run(() => edited(record.remove(card.root)));
+      case 'stop-sessions': return stopSessions(card, msg);
+      case 'new-lane': return newLane(card, msg);
       default: return { ok: false, error: `that card does not offer ${action}` };
     }
+  }
+
+  // H8, made in main (PR #265 Dexter 3, 5): the card's first click asks main, which reads the sessions now and answers how many with a
+  // one-time token bound to this card and those sessions (app/home-actions.js). Only a stop that carries that token runs, and it ends
+  // only those sessions. This guards against a page path that skips the question, a replay, and a count that changed under the
+  // question; it is not a guard against a page that both asks and confirms on one click (the page's two buttons are).
+  async function askStop(card) {
+    if (stopping.has(card.key)) return { ok: false, error: 'a stop is already running for this project' };
+    let r;
+    try { r = await effects.askStop(card.key); } catch (err) { return { ok: false, error: errText(err) }; }
+    if (!isObj(r) || r.ok !== true || typeof r.token !== 'string' || !isCount(r.count) || r.count < 1) {
+      return { ok: false, error: isObj(r) && typeof r.error === 'string' && r.error ? r.error : 'the sessions could not be read' };
+    }
+    return { ok: true, token: r.token, count: r.count };
+  }
+
+  // One stop per card at a time (Dexter 6, Miguel Y3): its button leaves the card while it runs. The cards are read again (forced) on
+  // every way out, and that read is awaited, so the answer lands on the fresh card (Miguel G1).
+  async function stopSessions(card, msg) {
+    if (stopping.has(card.key)) return { ok: false, error: 'a stop is already running for this project' };
+    if (typeof msg.token !== 'string' || !msg.token) return { ok: false, error: 'a stop needs its question first' };
+    stopping.add(card.key);
+    publish();
+    let rep = null;
+    let thrown = null;
+    try { rep = await effects.stopSessions(card.key, msg.token); } catch (err) { thrown = err; }
+    finally {
+      stopping.delete(card.key);
+      await refresh({ force: true }).catch(() => {});
+    }
+    if (thrown) return { ok: false, asked: 0, stopped: 0, kept: 0, error: errText(thrown) };
+    if (isObj(rep) && rep.ok === false && typeof rep.error === 'string' && !isCount(rep.asked)) return { ok: false, error: rep.error };
+    if (!isObj(rep) || !isCount(rep.asked) || !isCount(rep.stopped) || !isCount(rep.kept)) {
+      return { ok: false, asked: 0, stopped: 0, kept: 0, error: 'the stop gave no answer' };
+    }
+    const texts = Array.isArray(rep.texts) ? rep.texts.filter((s) => typeof s === 'string' && s) : [];
+    if (rep.ok === true && rep.kept === 0) return { ok: true, asked: rep.asked, stopped: rep.stopped, kept: 0 };
+    // every reason, so the card's words follow the counts ("Stopped 1 of 2 sessions. 1 now has a window.": PR #265 Dexter R2-1)
+    const error = texts.map((s) => s.replace(/\.+$/, '')).join('; ') || 'a session could not be stopped';
+    return { ok: false, asked: rep.asked, stopped: rep.stopped, kept: rep.kept, error };
+  }
+
+  // New lane: the strip's + (app/tab-shell.js createWorktree: Contract A, then setup, then the lane's tab) in the project's window,
+  // which opens if it was not. The name is checked here first (host/worktree-ops.js checkBranch), so a bad one makes no git call.
+  async function newLane(card, msg) {
+    if (typeof msg.branch !== 'string') return { ok: false, error: checkBranch('') };
+    const branch = msg.branch.trim();
+    if (branch.length > MAX_BRANCH) return { ok: false, error: `a branch name is at most ${MAX_BRANCH} characters` };
+    // a bare type (`feat/`) has no name: said here, not by the script's wrong "has no prefix" (Dexter 4, Miguel G3)
+    if (/\/$/.test(branch)) return { ok: false, error: 'type a name after the branch type' };
+    const bad = checkBranch(branch);
+    if (bad) return { ok: false, error: bad };
+    let r;
+    try { r = await effects.newLane(card.root, branch); } catch (err) { return { ok: false, error: errText(err) }; }
+    const made = isObj(r) && r.made === true;
+    if (!isObj(r) || r.ok !== true) {
+      const error = isObj(r) && typeof r.error === 'string' && r.error ? r.error : 'the lane was not made';
+      return made ? { ok: false, made: true, branch, error } : { ok: false, error };
+    }
+    return { ok: true, branch: typeof r.branch === 'string' && r.branch ? r.branch : branch };
   }
 
   function model() {
     if (payload) return payload;
     build();
-    return pagePayload(built, filter, now());
+    return pagePayload(built, filter, now(), stopping);
   }
 
   function closed() {

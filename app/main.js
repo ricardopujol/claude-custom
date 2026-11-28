@@ -137,7 +137,9 @@ const { createChipStore, watchChip, KEY: CHIP_KEY } = require('../host/chip-stor
 const { createHomeRecord } = require('./home-record');
 const { createHomePaths } = require('./home-paths');
 const { createScoreStore } = require('../host/game-scores');
-const { listDeps } = require('../host/stop-deps');
+const { listDeps, hostStopDeps } = require('../host/stop-deps');
+const { stopHost } = require('../host/stop-holder');
+const { createHomeActions } = require('./home-actions');
 // The tray icon (BACKLOG #119 A8): the needs-you count, show/hide, start minimised, minimise on close.
 const { createTrayController } = require('./tray-controller');
 const { renderTrayIcon } = require('./tray-icon');
@@ -412,10 +414,12 @@ function listBackground() {
 // ONE tray for the process (single-instance PR 3, design §6 option A): it sums and lists every window. The rules are app/tray-model.js,
 // the pixels app/tray-icon.js, the effects app/tray-controller.js; this hands them the real Electron, the registry and the shell.
 // The sessions with no window: ONE list for the process, with the tab ports of every window (a tab of any window is not "windowless").
-async function appBackgroundModel() {
+async function appBackgroundModel() { return backgroundModelOf(await listBackground()); }
+// The same model on a list already read (Jiandu Home's Stop reads the list itself, to keep its `verified`: PR #265 Dexter R2-1).
+function backgroundModelOf(list) {
   const tabsByPort = new Map();
   registry.forEach((p) => { if (p.tabShell) for (const t of p.tabShell.snapshot().tabs) if (Number.isInteger(t.port)) tabsByPort.set(t.port, t.key); });
-  return menuModel(await listBackground(), { now: Date.now(), tabsByPort, projectRoot: null });
+  return menuModel(list, { now: Date.now(), tabsByPort, projectRoot: null });
 }
 function startTray() {
   if (!TRAY_ON) return;
@@ -474,12 +478,25 @@ const homeWindow = createHomeWindow({
   onClosed: () => homeController.closed(),
   log: (l) => console.log(l),
 });
+// The sessions with no window, as host rows: ONE read for the cards' counts and for Stop's choice (app/home-actions.js selectRows).
+async function homeWindowlessRows() { return windowlessItems(await appBackgroundModel()).map((it) => it.row); }
+const homeActions = createHomeActions({
+  // the raw list (with `verified`), then the same menu model and windowless filter the cards count through
+  readList: () => listBackground(),
+  itemsOf: (list) => backgroundModelOf(list).items,
+  windowlessOf: (items) => windowlessItems({ items }),
+  stopHost: (row) => stopHost({ row }, hostStopDeps()),
+  projectOf: homePaths.projectOf, keyOf: normPath,
+  openProject: (o) => openProject(o),
+  registry,
+  log: (l) => console.log(l),
+});
 const homeController = createHomeController({
   record: homeRecord,
   readRecents: () => readRecentsOffThread({ projectsDir: readSeams(process.env).projectsDir || undefined, limit: HOME_RECENTS }),
   // each LIVE project window's tabs, needs and lanes (app/home-controller.js windowFacts; a dead registered window is closed: Dexter 8)
   windows: () => windowFacts(registry.list(), needsYouKeys),
-  windowless: async () => windowlessItems(await appBackgroundModel()).map((it) => ({ cwd: it.row && it.row.cwd })),
+  windowless: async () => (await homeWindowlessRows()).map((r) => ({ cwd: r.cwd })),
   projectOf: homePaths.projectOf, exists: homePaths.exists, keyOf: normPath, labelOf: (root) => projectLabel(root),
   push: (payload) => homeWindow.send(payload),
   onSourcesChanged: () => homePaths.clear(),
@@ -500,6 +517,11 @@ const homeController = createHomeController({
         if (r && r.canceled !== true && Array.isArray(r.filePaths) && typeof r.filePaths[0] === 'string') openProject({ cwd: r.filePaths[0], show: 'shown' }).catch(() => {});
       }).catch(() => {});
     },
+    // H-PR3 (app/home-actions.js, behaviour-tested): Stop its sessions asks main first and stops only the sessions it named, chosen
+    // by their cwd's project root (never their install: PR #265 Dexter 1); New lane is the strip's + in the project's window.
+    askStop: (key) => homeActions.ask(key),
+    stopSessions: (key, token) => homeActions.stop(key, token),
+    newLane: (root, branch) => homeActions.newLane(root, branch),
   },
   log: (l) => console.log(l),
 });
@@ -512,9 +534,9 @@ function showHome({ hidden = false } = {}) {
 function registerHomeIpc() {
   ipcMain.on('home:ready', (e) => { if (homeWindow.isSender(e.sender)) homeWindow.send(homeController.model()); });
   // an invoke: the page says what happened from main's answer, never before it (PR #263 Miguel Y3)
-  ipcMain.handle('home:act', (e, msg) => {
+  ipcMain.handle('home:act', async (e, msg) => {
     if (!homeWindow.isSender(e.sender)) return { ok: false, error: 'not the Home page' };
-    const r = homeController.act(msg);
+    const r = await homeController.act(msg);      // Stop its sessions and New lane answer later (H-PR3)
     if (!r.ok) console.log(`[main] home: ${JSON.stringify(msg && msg.action)} refused: ${r.error}`);
     return r;
   });
@@ -1659,7 +1681,9 @@ function homeProbeApi() {
     async state() {
       const w = homeWindow.win();
       const dom = w ? await page(`({ title: document.title, cards: [...document.querySelectorAll('.card')].map((c) => ({ key: c.dataset.key,
-        cls: c.className, state: (c.querySelector('.state') || {}).textContent || '' })), summary: document.getElementById('summary').textContent,
+        cls: c.className, state: (c.querySelector('.state') || {}).textContent || '',
+        ask: (c.querySelector('.confirm .question') || {}).textContent || null, note: (c.querySelector('.card-note') || {}).textContent || null,
+        form: !!c.querySelector('.lane-form') })), summary: document.getElementById('summary').textContent,
         empty: (document.querySelector('.empty') || {}).textContent || null, notice: document.getElementById('notice').textContent,
         filter: document.getElementById('filter').value, url: location.href, homeDisplay: typeof window.homeDisplay })`) : null;
       return { open: homeWindow.isOpen(), visible: homeWindow.isVisible(), focused: !!w && w.isFocused(), bounds: w ? w.getBounds() : null, dom };
@@ -1676,6 +1700,31 @@ function homeProbeApi() {
       return r === true ? { ok: true } : { ok: false, error: 'Home is not open' };
     },
     async show() { showHome(); return { ok: true }; },
+    // PR #265 Dexter: a real double click on a card's button: mouse input at its centre, the second press 80 ms after the first, as
+    // a person's double click arrives; whatever is under the pointer then gets the second click
+    async dblClick(key, act) {
+      const w = homeWindow.win();
+      if (!w) return { ok: false, error: 'Home is not open' };
+      const at = await page(`(() => { const c = [...document.querySelectorAll('.card')].find((x) => x.dataset.key === ${JSON.stringify(key)});
+        const b = c && c.querySelector('[data-act=' + JSON.stringify(${JSON.stringify(act)}) + ']'); if (!b) return null;
+        b.scrollIntoView({ block: 'center' }); const r = b.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })()`);
+      if (!at) return { ok: false, error: 'no such button' };
+      const press = (clickCount) => {
+        w.webContents.sendInputEvent({ type: 'mouseDown', x: at.x, y: at.y, button: 'left', clickCount });
+        w.webContents.sendInputEvent({ type: 'mouseUp', x: at.x, y: at.y, button: 'left', clickCount });
+      };
+      press(1);
+      await new Promise((r) => setTimeout(r, 80));
+      press(2);
+      return { ok: true, at };
+    },
+    // H-PR3: a value typed into a card's New lane form field, with the event a person's typing raises
+    async field(key, field, value) {
+      const r = await page(`(() => { const c = [...document.querySelectorAll('.card')].find((x) => x.dataset.key === ${JSON.stringify(key)});
+        const f = c && c.querySelector('[data-field=' + JSON.stringify(${JSON.stringify(field)}) + ']'); if (!f) return false; f.value = ${JSON.stringify(value)};
+        f.dispatchEvent(new Event(f.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true })); return true; })()`);
+      return r === true ? { ok: true } : { ok: false, error: 'no such field' };
+    },
     // the page sets location (a renderer navigation, as a dropped link makes one); Miguel B1's guard must leave home.html in place
     async navigate(url) {
       const r = await page(`(() => { location.href = ${JSON.stringify(url)}; return true; })()`);

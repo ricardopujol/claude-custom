@@ -1899,7 +1899,9 @@ function createShell(deps) {
     }
     const tab = tabByKey(key);
     if (tab && key === selectedKey && !tab.started && !tab.starting) start(tab);
-    return { ok: true, path: made.path };
+    // the lane is made either way; a failed setup is said, so a caller (Jiandu Home) never reads it as a clean success (PR #265 Miguel G6)
+    const st = setups.get(key);
+    return st && st.running === false && typeof st.error === 'string' && st.error ? { ok: true, path: made.path, setupError: st.error } : { ok: true, path: made.path };
   }
 
   /**
@@ -2803,6 +2805,14 @@ async function handleProbeCommand(line, api, expectedToken) {
       case 'homeType':
         if (typeof cmd.text !== 'string') return { ok: false, error: 'homeType needs a text' };
         return await api.homeType(cmd.text);
+      case 'homeDblClick':
+        if (typeof cmd.key !== 'string' || !cmd.key || typeof cmd.act !== 'string' || !cmd.act) return { ok: false, error: 'homeDblClick needs a key and an act' };
+        return await api.homeDblClick(cmd.key, cmd.act);
+      case 'homeField':
+        if (typeof cmd.key !== 'string' || !cmd.key || (cmd.field !== 'prefix' && cmd.field !== 'name') || typeof cmd.value !== 'string') {
+          return { ok: false, error: 'homeField needs a key, a field (prefix | name) and a value' };
+        }
+        return await api.homeField(cmd.key, cmd.field, cmd.value);
       case 'homeNavigate':
         if (typeof cmd.url !== 'string' || !cmd.url) return { ok: false, error: 'homeNavigate needs a url' };
         return await api.homeNavigate(cmd.url);
