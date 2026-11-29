@@ -288,8 +288,11 @@ function createHomeController(deps) {
         const from = clock();
         // a held slot is weighed against when the read STARTED (build); a failed read keeps the last list and releases nothing
         // a list (the windowless rows), or { windowless, running } (O1: every running host too, so a hold knows a session ended)
-        // `force` goes down: the read is shared with the tray, and a forced one must never be a read that started before (PR #267 Dexter 1)
-        reads.push(Promise.resolve().then(() => windowless({ force: force === true })).then((w) => {
+        // `force` goes down: the read is shared with the tray, and a forced one must never be a read that started before (PR #267 Dexter 1).
+        // PR #269 Miguel Y4: while a card is held, the read is fresh too, so `from` (taken here) is never later than the data's own
+        // start: a shared read from before the close could miss a host that started a moment before, and let the card go early.
+        const fresh = force === true || leaveHold.size() > 0;
+        reads.push(Promise.resolve().then(() => windowless({ force: fresh })).then((w) => {
           // PR #269 Dexter 1: a read that tells nothing (sessionFacts `told` false) is a failed read: the last facts stand. A project the
           // read is unsure of (`unknown`: a doubt names it, or its window count timed out) keeps its last facts: its windowless rows
           // stay, and it counts as running, so no card changes its place and no hold is let go on a guess.

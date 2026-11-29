@@ -567,6 +567,27 @@ test('O1: the hold\'s timer reads nothing while a read is in flight (that read s
   assert.strictEqual(t.timers.length, 0, 'settled: nothing queued');
 });
 
+test('Miguel Y4: while a card is held, every sessions read asks a FRESH one (never a shared read that started before the close)', async () => {
+  const asks = [];
+  const t = holdRig();
+  t.c = createHomeController({
+    record: { readFresh: () => t.s.record, pin() {}, remove() {} }, readRecents: async () => [],
+    windows: () => t.s.windows, windowless: async (opts) => { asks.push(opts); t.s.windowlessReads++; return t.s.windowless; },
+    projectOf, exists: () => true, keyOf, labelOf, push: (p) => t.pushed.push(p), now: () => t.s.time, log: () => {},
+    defer: () => {}, later: (ms, fn) => t.timers.push([ms, fn]), effects: {},
+  });
+  t.s.time += 61_000;
+  await t.c.refresh();                               // nothing held: a stale read may share one in flight
+  assert.deepStrictEqual(asks.pop(), { force: false });
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.time += 1;
+  t.s.windows = [win('C:\\a')];
+  t.c.sync();                                        // b is held
+  await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(asks.pop(), { force: true }, 'the hold read starts after the close, so its start is the data\'s start');
+});
+
 test('Dexter 3: the hold read waits while a Stop\'s own read runs (an ask or a stop), and follows after it', async () => {
   let answerAsk = null;
   const t = holdRig();
