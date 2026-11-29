@@ -76,6 +76,8 @@ test('H-PR3 (PR #265 Miguel Y1): the Stop and New lane effects are app/home-acti
   assert.match(MAIN, /async function appBackgroundModel\(\) \{ return backgroundModelOf\(await listBackground\(\)\); \}/);
   // the cards count from the same rows, with the same projectOf and keyOf (PR #265 Dexter 2)
   assert.match(MAIN, /windowless: async \(\) => \{ const r = await homeSessionRows\(\); const cwds = \(rows\) => rows\.map\(\(row\) => \(\{ cwd: row\.cwd \}\)\); return \{ windowless: cwds\(r\.windowless\), running: cwds\(r\.running\) \}; \},\s*projectOf: homePaths\.projectOf, exists: homePaths\.exists, keyOf: normPath,/);
+  // PR #269 Miguel R2 / Dexter 2: the hold reads only while Home is open and shown, as the 30 s beat does
+  assert.match(MAIN, /onSourcesChanged: \(\) => homePaths\.clear\(\),\s*visible: \(\) => homeWindow\.isOpen\(\) && homeWindow\.isVisible\(\),/);
   assert.match(MAIN, /askStop: \(key\) => homeActions\.ask\(key\),\s*stopSessions: \(key, token\) => homeActions\.stop\(key, token\),\s*newLane: \(root, branch\) => homeActions\.newLane\(root, branch\),/);
   assert.doesNotMatch(MAIN, /stopFolder\(/, 'never the folder stop: it matches a row\'s install (PR #265 Dexter 1)');
 });

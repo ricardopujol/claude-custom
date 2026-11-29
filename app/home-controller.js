@@ -108,6 +108,11 @@ const pathsOf = (list, field) => JSON.stringify((Array.isArray(list) ? list : []
 function createHomeController(deps) {
   const { record, readRecents, windows, windowless, projectOf, exists, keyOf, labelOf, push, effects } = deps;
   const now = deps.now || Date.now;
+  // O1's hold runs on a MONOTONIC clock (PR #269 Dexter 6): a wall clock moving back never stretches it. A test that hands in now()
+  // and no clock gets now() for both.
+  const clock = deps.clock || (deps.now ? deps.now : () => performance.now());
+  // Home showing: not closed (closed() until the next sync() or refresh() from main) and, when main says, visible (Dexter 2)
+  const visible = typeof deps.visible === 'function' ? deps.visible : () => true;
   const log = deps.log || (() => {});
   const defer = deps.defer || ((fn) => setImmediate(fn));
   const later = deps.later || ((ms, fn) => { const t = setTimeout(fn, ms); if (t && typeof t.unref === 'function') t.unref(); });
@@ -129,6 +134,7 @@ function createHomeController(deps) {
   let sessionsDirty = false;   // the next refresh reads the sessions, fresh or not
   let sessionsReadFrom = null; // when the last sessions read that answered a list started
   let runningKeys = null;      // the card keys with a running host at that read, or null (not told)
+  let shown = true;            // false from closed() until main syncs or refreshes again
 
   function readRecord() {
     let r = null;
@@ -142,11 +148,14 @@ function createHomeController(deps) {
     .map((s) => sessionKeyOf(s.cwd, { projectOf, keyOf })).filter((k) => k !== null));
 
   // A sessions read once the refresh in flight (if any) is done; `sessionsDirty` makes it read the sessions whatever their age.
-  const readSessionsSoon = () => { sessionsDirty = true; Promise.resolve(inFlight).catch(() => {}).then(() => refresh()).catch(() => {}); };
+  const readSessionsSoon = () => { sessionsDirty = true; Promise.resolve(inFlight).catch(() => {}).then(() => doRefresh()).catch(() => {}); };
+  const homeUp = () => { try { return shown && visible() === true; } catch { return false; } };
   // O1's hold (app/home-leave-hold.js). A read in flight settles a held card itself (its build queues the next timer): never a second
   // read chained after it, which would meet a Stop's own read (two powershell.exe runs each, 5 s timeouts: verify/probe-home.js 4b).
   const leaveHold = createLeaveHold({
-    now, later, read: readSessionsSoon, canRead: () => !inFlight, holdMs: LEAVE_HOLD_MS, maxMs: LEAVE_HOLD_MAX_MS,
+    now: clock, later, read: readSessionsSoon, canRead: () => !inFlight, holdMs: LEAVE_HOLD_MS, maxMs: LEAVE_HOLD_MAX_MS,
+    // Home closed or hidden: the hold stops (Miguel R2-2, Dexter 2); a card let go by the cap alone is pushed
+    active: homeUp, onChange: () => { if (homeUp()) doSync(); },
   });
 
   // O1: Open now's order of entry, from build to build (homeCards takes it, nextOpenOrder gives the next). A windows read that threw
@@ -167,10 +176,10 @@ function createHomeController(deps) {
         const k = keyOf(w.root);
         if (k !== null) nowWindowed.add(k);
       }
-      leaveHold.saw(nowWindowed, { hold });
+      leaveHold.saw(nowWindowed, { hold: hold && homeUp() });
       // let go: live again (a window, or a windowless session by the rule the cards count by), its sessions ended, or the limit
       leaveHold.settle({ live: new Set([...nowWindowed, ...keysOfRows(sessions)]), running: runningKeys, readFrom: sessionsReadFrom });
-      if (hold) leaveHold.queue();
+      if (hold && homeUp()) leaveHold.queue();
     }
     built = homeCards({
       record: readRecord(), recents, windows: wins, windowless: sessions, filter: '', openOrder, holding: leaveHold.keys(),
@@ -191,9 +200,15 @@ function createHomeController(deps) {
     return payload;
   }
 
-  function sync() {
+  function doSync() {
     build();
     return publish();
+  }
+
+  // main's sync: Home is open
+  function sync() {
+    shown = true;
+    return doSync();
   }
 
   function syncSoon() {
@@ -201,16 +216,22 @@ function createHomeController(deps) {
     soon = true;
     defer(() => {
       soon = false;
-      try { sync(); } catch (err) { log(`[main] home: a sync failed: ${err && err.message}`); }
+      try { doSync(); } catch (err) { log(`[main] home: a sync failed: ${err && err.message}`); }
     });
   }
 
   const stale = (at) => at === null || now() - at >= RECENTS_MAX_AGE_MS;
 
-  function refresh({ force = false } = {}) {
+  // main's refresh: Home is shown
+  function refresh(opts) {
+    shown = true;
+    return doRefresh(opts);
+  }
+
+  function doRefresh({ force = false } = {}) {
     if (inFlight) {
       if (!force || inFlightForced) return inFlight;
-      if (!again) again = inFlight.then(() => { again = null; return refresh({ force: true }); });
+      if (!again) again = inFlight.then(() => { again = null; return doRefresh({ force: true }); });
       return again;
     }
     inFlightForced = force === true;
@@ -224,7 +245,7 @@ function createHomeController(deps) {
       }
       if (force || stale(sessionsAt) || sessionsDirty) {
         sessionsDirty = false;
-        const from = now();
+        const from = clock();
         // a held slot is weighed against when the read STARTED (build); a failed read keeps the last list and releases nothing
         // a list (the windowless rows), or { windowless, running } (O1: every running host too, so a hold knows a session ended)
         reads.push(Promise.resolve().then(windowless).then((w) => {
@@ -238,7 +259,7 @@ function createHomeController(deps) {
       }
       await Promise.all(reads);
       if (force || pathsOf(recents, 'path') + pathsOf(sessions, 'cwd') !== before) sourcesChanged();
-      sync();
+      doSync();
     })().finally(() => { inFlight = null; inFlightForced = false; });
     return inFlight;
   }
@@ -248,7 +269,7 @@ function createHomeController(deps) {
     catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
   };
   // a record edit answers null when the store refused it (busy lock, damaged or newer file): that is no success (Miguel Y3)
-  const edited = (r) => { sync(); return r !== null && r !== undefined; };
+  const edited = (r) => { doSync(); return r !== null && r !== undefined; };
 
   function act(msg) {
     if (!isObj(msg) || typeof msg.action !== 'string') return { ok: false, error: 'not an act' };
@@ -315,7 +336,7 @@ function createHomeController(deps) {
     try { rep = await effects.stopSessions(card.key, msg.token); } catch (err) { thrown = err; }
     finally {
       stopping.delete(card.key);
-      await refresh({ force: true }).catch(() => {});
+      await doRefresh({ force: true }).catch(() => {});
     }
     if (thrown) return { ok: false, asked: 0, stopped: 0, kept: 0, error: errText(thrown) };
     if (isObj(rep) && rep.ok === false && typeof rep.error === 'string' && !isCount(rep.asked)) return { ok: false, error: rep.error };
@@ -355,9 +376,13 @@ function createHomeController(deps) {
     return pagePayload(built, filter, now(), stopping);
   }
 
+  // Home closed: its filter goes (PR #263 Dexter 1), and the hold stops: no read, no push, no hold until main shows Home again
+  // (Miguel R2-2)
   function closed() {
     filter = '';
     payload = null;
+    shown = false;
+    leaveHold.stop();
   }
 
   return { sync, syncSoon, track, refresh, act, model, closed };

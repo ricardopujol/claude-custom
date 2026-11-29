@@ -529,6 +529,11 @@ test('O1: the hold\'s timer reads nothing while a read is in flight (that read s
   for (let i = 0; i < 6; i++) await flush();
   assert.strictEqual(t.s.windowlessReads - before, 1, 'one read, not a second one chained after it');
   assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'windowless');
+  // the timer that met the read in flight was queued again; with nothing held it now reads nothing
+  const after = t.s.windowlessReads;
+  for (const [, fn] of t.timers.splice(0)) fn();
+  for (let i = 0; i < 4; i++) await flush();
+  assert.strictEqual(t.s.windowlessReads, after, 'settled: no further read');
   assert.strictEqual(t.timers.length, 0, 'settled: nothing queued');
 });
 

@@ -505,6 +505,7 @@ const homeController = createHomeController({
   projectOf: homePaths.projectOf, exists: homePaths.exists, keyOf: normPath, labelOf: (root) => projectLabel(root),
   push: (payload) => homeWindow.send(payload),
   onSourcesChanged: () => homePaths.clear(),
+  visible: () => homeWindow.isOpen() && homeWindow.isVisible(),
   effects: {
     // every open takes the one open path (app/open-queue.js -> app/open-project.js): today's launch rules; H4: the project comes forward
     open: (cwd) => { openProject({ cwd, show: 'shown' }).catch(() => {}); },
