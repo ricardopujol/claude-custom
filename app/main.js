@@ -110,7 +110,7 @@ const repoActions = createRepoActions({
     return repoDragIcon;
   },
 });
-const { listBackgroundHosts, installsBeside, identitiesIn } = require('../host/background-hosts');
+const { listBackgroundHosts, installsBeside, identitiesIn, withoutHost } = require('../host/background-hosts');
 // The Resources panel (#63): one sampler in this process, its policy and payloads in app/resources-service.js.
 const { createExec: createPowerShellExec, scriptFor: resourceScriptFor } = require('../host/resource-sampler');
 // BACKLOG #100 c: ONE sampler for every window of this machine (host/shared-poller.js), one persistent PowerShell, and sampling only
@@ -142,6 +142,7 @@ const { stopHost } = require('../host/stop-holder');
 const { createHomeActions } = require('./home-actions');
 // The tray icon (BACKLOG #119 A8): the needs-you count, show/hide, start minimised, minimise on close.
 const { createTrayController } = require('./tray-controller');
+const { createSharedRead } = require('./shared-read');
 const { renderTrayIcon } = require('./tray-icon');
 const { readTraySettings, writeTraySetting, registerTrayHandlers } = require('./tray-settings');
 // The indexing assistant (#66): a field in the strip; Enter appends the note verbatim to the selected project's backlog
@@ -414,7 +415,14 @@ function listBackground() {
 // ONE tray for the process (single-instance PR 3, design §6 option A): it sums and lists every window. The rules are app/tray-model.js,
 // the pixels app/tray-icon.js, the effects app/tray-controller.js; this hands them the real Electron, the registry and the shell.
 // The sessions with no window: ONE list for the process, with the tab ports of every window (a tab of any window is not "windowless").
-async function appBackgroundModel() { return backgroundModelOf(await listBackground()); }
+// fix/tray-menu-speed: the list costs two powershell.exe runs (7.7-9.2 s measured on Raider, 2026-11-28), so it is read ONCE for the
+// process (app/shared-read.js): the tray and Home's cards share a read in flight, and the tray's menu opens from the last one that landed.
+const sharedBackground = createSharedRead({ read: () => listBackground() });
+// `opts`: { fresh: true } for an ask made after a Stop, so it never gets a read that started before it (PR #267 Dexter 1, Miguel Y1).
+async function appBackgroundModel(opts) { return backgroundModelOf(await sharedBackground.refresh(opts)); }
+// The kept read's list as a model with this moment's tab ports, when it landed and whether the last read failed (the tray's age limit
+// reads them: PR #267 Miguel Y2), or null when none has landed.
+function lastBackgroundModel() { const l = sharedBackground.latest(); return l ? { model: backgroundModelOf(l.value), at: l.at, failed: l.failed } : null; }
 // The same model on a list already read (Jiandu Home's Stop reads the list itself, to keep its `verified`: PR #265 Dexter R2-1).
 function backgroundModelOf(list) {
   const tabsByPort = new Map();
@@ -432,6 +440,10 @@ function startTray() {
     // Jiandu Home counts as a window here (PR #263 Dexter 7; an open question, the default built): Show all / Hide all act on it too
     isHidden: () => anyWindowHidden([...registry.list().map((p) => p.win), ...(homeWindow.isOpen() ? [homeWindow.win()] : [])]),
     background: () => appBackgroundModel(),
+    lastBackground: () => lastBackgroundModel(),
+    // a Stop from the menu ended that session: drop its row from the kept list (and from a read that started before the stop), then
+    // read again, fresh (PR #267 Dexter 2: "the row is gone from the next list")
+    backgroundStopped: (row) => { sharedBackground.forget((list) => withoutHost(list, row)); sharedBackground.refresh({ fresh: true }).catch(() => {}); },
     now: () => Date.now(),
     log: (...a) => console.log(...a),
     actions: {
@@ -442,13 +454,13 @@ function startTray() {
       // Open on a session with no window: a window here, in this process (DESIGN_TABS_SESSIONS.md 3.4; never an attach-only process).
       openBackground: (o) => (o && typeof o.cwd === 'string' ? openProject({ cwd: o.cwd, port: o.port, show: 'shown' }) : undefined),
       // The same Stop as the ▾ menu: it asks first, every time. Its question sits on the session's project window when that is open, else on
-      // the window used last, shown first.
+      // the window used last, shown first. It hands back the outcome ({ outcome }, or null): the tray drops a row whose session ended.
       stopBackground: (row) => {
         const p = row && typeof row.cwd === 'string' ? projectOf(row.cwd) : null;
         const w = (p && registry.get(p.root)) || registry.lastUsed();
-        if (!w) return;
+        if (!w) return null;
         w.focusWindow();
-        w.backgroundActions.stop(row).catch(() => {});
+        return w.backgroundActions.stop(row).catch(() => null);
       },
       hideAll: () => { registry.forEach((p) => { const w = p.win; if (w && !w.isDestroyed()) w.hide(); }); const h = homeWindow.win(); if (h) h.hide(); },
       // Home first, so a project window ends in front
@@ -479,7 +491,7 @@ const homeWindow = createHomeWindow({
   log: (l) => console.log(l),
 });
 // The sessions with no window, as host rows: ONE read for the cards' counts and for Stop's choice (app/home-actions.js selectRows).
-async function homeWindowlessRows() { return windowlessItems(await appBackgroundModel()).map((it) => it.row); }
+async function homeWindowlessRows(opts) { return windowlessItems(await appBackgroundModel(opts)).map((it) => it.row); }
 const homeActions = createHomeActions({
   // the raw list (with `verified`), then the same menu model and windowless filter the cards count through
   readList: () => listBackground(),
@@ -487,6 +499,8 @@ const homeActions = createHomeActions({
   windowlessOf: (items) => windowlessItems({ items }),
   stopHost: (row) => stopHost({ row }, hostStopDeps()),
   projectOf: homePaths.projectOf, keyOf: normPath,
+  // a session the Stop ended leaves the tray's kept list too, and any read that started before the Stop (PR #267)
+  ended: (row) => sharedBackground.forget((list) => withoutHost(list, row)),
   openProject: (o) => openProject(o),
   registry,
   log: (l) => console.log(l),
@@ -496,7 +510,8 @@ const homeController = createHomeController({
   readRecents: () => readRecentsOffThread({ projectsDir: readSeams(process.env).projectsDir || undefined, limit: HOME_RECENTS }),
   // each LIVE project window's tabs, needs and lanes (app/home-controller.js windowFacts; a dead registered window is closed: Dexter 8)
   windows: () => windowFacts(registry.list(), needsYouKeys),
-  windowless: async () => (await homeWindowlessRows()).map((r) => ({ cwd: r.cwd })),
+  // a forced refresh (after a Stop) asks fresh: never the tray's read in flight, which may have started before the stop (PR #267 Dexter 1)
+  windowless: async ({ force } = {}) => (await homeWindowlessRows({ fresh: force === true })).map((r) => ({ cwd: r.cwd })),
   projectOf: homePaths.projectOf, exists: homePaths.exists, keyOf: normPath, labelOf: (root) => projectLabel(root),
   push: (payload) => homeWindow.send(payload),
   onSourcesChanged: () => homePaths.clear(),

@@ -26,7 +26,8 @@
  *
  * deps: readList() -> Promise<{ rows, verified }> (host/background-hosts.js), itemsOf(list) -> menu items (app/background-menu.js
  * menuModel), windowlessOf(items) -> the windowless items (app/tray-model.js windowlessItems), stopHost(row) -> Promise<{ outcome, text }>,
- * projectOf, keyOf, openProject(o), registry { get(root) }, now(), newToken(), log.
+ * projectOf, keyOf, openProject(o), registry { get(root) }, now(), newToken(), log; optional ended(row): a session the Stop ended or
+ * proved gone (the row as the question named it), so main drops it from the tray's kept list (PR #267).
  */
 
 const { stopRows, ENDED } = require('../host/stop-folder');
@@ -66,7 +67,11 @@ function createHomeActions(deps) {
   const now = deps.now || Date.now;
   const log = deps.log || (() => {});
   const newToken = deps.newToken || (() => require('crypto').randomBytes(16).toString('hex'));
-  const asks = new Map();         // token -> { key, ids, expires }
+  const asks = new Map();         // token -> { key, ids, rows (id -> the row asked about), expires }
+  const tellEnded = (r) => {
+    if (!r || typeof deps.ended !== 'function') return;
+    try { deps.ended(r); } catch (err) { log(`[main] home: could not drop a stopped session from the kept list: ${errText(err)}`); }
+  };
   const running = new Set();      // keys with a stop in flight
 
   // A read that checked this card: verified, or every doubt names a folder on ANOTHER card (host/stop-folder.js doubtsAbout's rule, by
@@ -88,7 +93,7 @@ function createHomeActions(deps) {
     if (chosen.length === 0) return { ok: false, error: 'no session of this project runs with no window now' };
     dropAsksOf(key);
     const token = newToken();
-    asks.set(token, { key, ids: chosen.map(rowId), expires: now() + ASK_TTL_MS });
+    asks.set(token, { key, ids: chosen.map(rowId), rows: new Map(chosen.map((r) => [rowId(r), r])), expires: now() + ASK_TTL_MS });
     return { ok: true, token, count: chosen.length };
   }
 
@@ -111,14 +116,17 @@ function createHomeActions(deps) {
       const anyState = new Map(items.map((it) => [rowId(it.row), it]));
       const targets = [];
       let gone = 0;
+      const goneRows = [];
       const reasons = new Map();                           // why a named session that still runs was not stopped -> how many
       for (const id of a.ids) {
         if (mine.has(id)) targets.push(mine.get(id));
         else if (anyState.has(id)) { const why = keptReason(anyState.get(id)); reasons.set(why, (reasons.get(why) || 0) + 1); }
-        else gone += 1;                                    // absent from a verified read: its host is proven not running
+        else { gone += 1; goneRows.push(a.rows.get(id)); } // absent from a verified read: its host is proven not running
       }
       const results = await stopRows(targets, (r) => stopHost(r));
       for (const x of results) log(`[main] home: Stop its sessions: ${x.outcome} (pid ${x.row.pid}, port ${x.row.port})`);
+      // every session this Stop counts as stopped is dropped from the tray's kept list (main: app/shared-read.js forget)
+      for (const r of [...results.filter((x) => ENDED.has(x.outcome)).map((x) => x.row), ...goneRows]) tellEnded(r);
       const ended = results.filter((x) => ENDED.has(x.outcome)).length;
       const texts = [
         ...results.filter((x) => !ENDED.has(x.outcome)).map((x) => x.text).filter((s) => typeof s === 'string' && s),
