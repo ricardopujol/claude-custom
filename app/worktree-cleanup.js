@@ -205,32 +205,30 @@ function createWorktreeCleanup(deps) {
   }
 
   async function removeSpikeNow(key, offer) {
-    {
-      // PR #270 Dexter 5: the offer is as old as the scan that made it. The folder is listed AGAIN (the branch it holds now: another
-      // one, or a detached HEAD with commits, is not this spike) and the model planned again on facts read now: still the same idle
-      // spike, or nothing is removed. host/remove-idle-spike.ps1 checks the branch once more under the folder's lock.
-      const rows = await Promise.resolve().then(() => list(offer.container)).catch(() => null);
-      const r = Array.isArray(rows) ? rows.find((x) => x && typeof x.path === 'string' && keyOf(x.path) === keyOf(offer.path)) : null;
-      if (!r) return { ok: false, error: `${offer.branch} is no longer a worktree of this project. Nothing was removed.` };
-      const { plan: again, f, s } = await freshPlan(r, offer.dev);
-      if (!again || again.kind !== 'spike' || r.branch !== offer.branch) return { ok: false, error: `${offer.branch} is not idle now (it changed since the offer). Nothing was removed.` };
-      const { known, running } = sessionsState(s, offer.path, matchKeyOf);
-      const reasons = blockersOf({ dirty: f ? f.dirty : null, running, sessionsKnown: known, locked: false });
-      if (reasons.length > 0) return { ok: false, error: `${offer.branch} ${reasons[0]}` };
-      let ok = false;
-      try { ok = allowed(offer.path) === true; } catch { ok = false; }
-      if (holdsJiandu(offer.path)) return { ok: false, error: `${offer.branch} holds the running Jiandu. Nothing was removed.` };
-      if (!ok || isDevPath(offer.path)) return { ok: false, error: `${offer.branch} is outside the folders this Jiandu may clean` };
-      let res;
-      try { res = await removeSpike({ dev: offer.dev, path: offer.path, branch: offer.branch }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
-      if (!res || res.ok !== true) return { ok: false, error: res && typeof res.error === 'string' && res.error ? res.error : 'the spike was not removed' };
-      dropOffer(key, offer.path);
-      removals += 1;
-      removedAt.set(keyOf(offer.path), removals);
-      if (res.already !== true) addRemoved(key, `Removed ${offer.branch}: idle, nothing unsaved. Its branch stays.`);
-      log(`[main] cleanup: removed the idle spike ${offer.path} (${offer.branch}); its branch stays`);
-      return { ok: true };
-    }
+    // PR #270 Dexter 5: the offer is as old as the scan that made it. The folder is listed AGAIN (the branch it holds now: another
+    // one, or a detached HEAD with commits, is not this spike) and the model planned again on facts read now: still the same idle
+    // spike, or nothing is removed. host/remove-idle-spike.ps1 checks the branch once more under the folder's lock.
+    const rows = await Promise.resolve().then(() => list(offer.container)).catch(() => null);
+    const r = Array.isArray(rows) ? rows.find((x) => x && typeof x.path === 'string' && keyOf(x.path) === keyOf(offer.path)) : null;
+    if (!r) return { ok: false, error: `${offer.branch} is no longer a worktree of this project. Nothing was removed.` };
+    const { plan: again, f, s } = await freshPlan(r, offer.dev);
+    if (!again || again.kind !== 'spike' || r.branch !== offer.branch) return { ok: false, error: `${offer.branch} is not idle now (it changed since the offer). Nothing was removed.` };
+    const { known, running } = sessionsState(s, offer.path, matchKeyOf);
+    const reasons = blockersOf({ dirty: f ? f.dirty : null, running, sessionsKnown: known, locked: false });
+    if (reasons.length > 0) return { ok: false, error: `${offer.branch} ${reasons[0]}` };
+    let ok = false;
+    try { ok = allowed(offer.path) === true; } catch { ok = false; }
+    if (holdsJiandu(offer.path)) return { ok: false, error: `${offer.branch} holds the running Jiandu. Nothing was removed.` };
+    if (!ok || isDevPath(offer.path)) return { ok: false, error: `${offer.branch} is outside the folders this Jiandu may clean` };
+    let res;
+    try { res = await removeSpike({ dev: offer.dev, path: offer.path, branch: offer.branch }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
+    if (!res || res.ok !== true) return { ok: false, error: res && typeof res.error === 'string' && res.error ? res.error : 'the spike was not removed' };
+    dropOffer(key, offer.path);
+    removals += 1;
+    removedAt.set(keyOf(offer.path), removals);
+    if (res.already !== true) addRemoved(key, `Removed ${offer.branch}: idle, nothing unsaved. Its branch stays.`);
+    log(`[main] cleanup: removed the idle spike ${offer.path} (${offer.branch}); its branch stays`);
+    return { ok: true };
   }
 
   return { scan, linesFor, clearRemoved, spike };
