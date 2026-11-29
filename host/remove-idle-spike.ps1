@@ -7,9 +7,12 @@
     Under the folder's removal lock (Use-RemoveLock, shared with every other remover of that folder), it refuses, removing nothing, when:
       - the folder is the one this remover runs in, or dev, or not a worktree of a project;
       - it does not hold -Branch now (another branch, or a detached HEAD with commits that would be lost), or -Branch is not spike/*;
-      - it has uncommitted or untracked files (Get-WorktreeChanges), another worktree inside it (Get-NestedWorktrees), or ANY
-        gitignored file or folder that is not a directory link (notes, documentation, a .env: git worktree remove would delete them
-        without a word);
+      - it has uncommitted or untracked files (Get-WorktreeChanges), another worktree inside it (Get-NestedWorktrees), or a
+        gitignored file or folder that is not a directory link and cannot be made again (notes, documentation, a .env: git worktree
+        remove would delete them without a word). What CAN be made again is allowed (PR #270 Q11, Miguel N1; Get-RemakeableNames):
+        a top-level node_modules or .venv folder, and exactly the items dev\.claude-custom\worktree-setup.json "copy" puts into a new
+        worktree (read now; a list that cannot be read allows node_modules and .venv only). Matched by exact name, case-insensitive;
+        a folder holding a copied item is allowed only when every ignored file in it is a copied item;
       - it is `git worktree lock`ed;
       - something is using it (Test-FolderFree, with the skill's grace): on a busy folder git deletes files first and fails after.
     Then every directory link in it is unlinked first (Remove-DirectoryLinks: git follows a junction and would empty its target, such
@@ -31,6 +34,40 @@ $ErrorActionPreference = 'Stop'
 
 function Write-Refusal([string]$Text) { [Console]::Error.WriteLine($Text); exit 2 }
 
+# PR #270 Q11: the worktree-relative items (forward slashes, no trailing slash) that worktree-setup.json copies into a new worktree.
+# Only plain relative strings; one that is rooted or climbs (..) is dropped. A file that cannot be read or parsed gives none.
+function Get-CopiedItems([string]$DevPath) {
+    try {
+        $cfg = Get-Content -LiteralPath (Join-Path $DevPath '.claude-custom\worktree-setup.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    } catch { return @() }
+    if ($null -eq $cfg -or $null -eq $cfg.PSObject.Properties['copy']) { return @() }
+    return @(@($cfg.copy) | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { $_.Trim().Replace('\', '/').Trim('/') } | Where-Object {
+        $parts = $_ -split '/'
+        $_ -and -not [IO.Path]::IsPathRooted($_) -and -not ($parts | Where-Object { $_ -eq '..' -or $_ -eq '.' -or -not $_ })
+    })
+}
+
+# PR #270 Q11: is this gitignored entry (as `git ls-files --directory` prints it, relative, a folder ending in /) one that can be made
+# again? Case-insensitive, exact names only.
+function Test-Remakeable([string]$Root, [string]$Entry, [string[]]$Copied) {
+    $rel = $Entry.TrimEnd('/')
+    $isDir = $Entry.EndsWith('/')
+    if ($isDir -and $rel -notmatch '/' -and @('node_modules', '.venv') -contains $rel) { return $true }    # top level only
+    if ($Copied -contains $rel) { return $true }
+    if (-not $isDir) { return $false }
+    $prefix = "$rel/"
+    if (-not ($Copied | Where-Object { $_.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })) { return $false }
+    # A folder that holds a copied item: every ignored file in it must be a copied item (or inside a copied folder)
+    $r = Invoke-GitRaw $Root @('ls-files', '--others', '--ignored', '--exclude-standard', '--', $rel)
+    if ($r.exit -ne 0) { return $false }
+    $files = @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ })
+    foreach ($f in $files) {
+        $inside = $Copied -contains $f -or ($Copied | Where-Object { $f.StartsWith("$_/", [StringComparison]::OrdinalIgnoreCase) })
+        if (-not $inside) { return $false }
+    }
+    return $true
+}
+
 try {
     . (Join-Path $ScriptsDir 'Worktree.ps1')
     $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
@@ -40,6 +77,7 @@ try {
     if (-not $container) { Write-Refusal "$full is not a worktree of a project (no dev\.git above it). Nothing was removed." }
     $dev = Get-DevPath $container
     if (Test-SamePath $full $dev) { Write-Refusal "dev is never removed." }
+    $copied = @(Get-CopiedItems $dev)
 
     $refusal = {
         if (-not (Test-Path -LiteralPath $full -PathType Container)) { return 'gone' }
@@ -52,13 +90,14 @@ try {
         if ($changes.Count) { return "$full has $($changes.Count) unsaved file$(if ($changes.Count -ne 1) { 's' }). Nothing was removed." }
         $inner = @(Get-NestedWorktrees $dev $full)
         if ($inner.Count) { return "$full has another worktree inside it ($($inner -join ', ')). Nothing was removed." }
-        # Every gitignored entry, collapsed to its top folder; a directory link is not a file of the spike (it is unlinked below)
+        # Every gitignored entry, collapsed to its top folder; a directory link is not a file of the spike (it is unlinked below); what
+        # can be made again does not block (Q11)
         $r = Invoke-GitRaw $full @('ls-files', '--others', '--ignored', '--exclude-standard', '--directory')
         if ($r.exit -ne 0) { throw "git ls-files failed in ${full}: $($r.err.Trim())" }
         $ignored = @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ } | Where-Object {
             $item = Get-Item -LiteralPath (Join-Path $full ($_.TrimEnd('/'))) -Force -ErrorAction SilentlyContinue
             -not ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
-        })
+        } | Where-Object { -not (Test-Remakeable $full $_ $copied) })
         if ($ignored.Count) { return "$full holds gitignored files that removing it would delete ($(($ignored | Select-Object -First 3) -join ', ')$(if ($ignored.Count -gt 3) { ', ...' })). Nothing was removed." }
         if (Test-WorktreeLocked $dev $full) { return "$full is locked (git worktree lock). Nothing was removed." }
         return $null

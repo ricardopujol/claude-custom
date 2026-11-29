@@ -122,3 +122,80 @@ test('real PowerShell: dev, a non-spike branch, and the remover\'s own folder ar
   assert.strictEqual(gone.code, 0);
   assert.match(gone.out, /^already removed: /);
 });
+
+// ---- PR #270 Q11 (Miguel N1): what can be made again does not block ----------------------------------------------------------------
+
+const Q11_IGNORE = 'node_modules/\n.venv/\n.harness/\ndocumentation/\nnode_modules_backup\n';
+function setup(dev, text) {
+  fs.mkdirSync(path.join(dev, '.claude-custom'), { recursive: true });
+  fs.writeFileSync(path.join(dev, '.claude-custom', 'worktree-setup.json'), text);
+}
+function remakeable(spike, { harness = true } = {}) {
+  fs.mkdirSync(path.join(spike, 'node_modules', 'pkg'), { recursive: true });
+  fs.writeFileSync(path.join(spike, 'node_modules', 'pkg', 'index.js'), 'module.exports = 1;');
+  fs.mkdirSync(path.join(spike, '.venv', 'Scripts'), { recursive: true });
+  fs.writeFileSync(path.join(spike, '.venv', 'pyvenv.cfg'), 'home = x');
+  if (harness) {
+    fs.mkdirSync(path.join(spike, '.harness'), { recursive: true });
+    fs.writeFileSync(path.join(spike, '.harness', 'hook-helper.exe'), 'copied by worktree-setup.json');
+  }
+}
+const SETUP = JSON.stringify({ copy: ['.harness/hook-helper.exe'], run: ['npm ci'] });
+
+test('real PowerShell (Q11): a spike with a real node_modules, a .venv and the copied .harness item is removed; its branch stays', { skip }, () => {
+  const p = project(Q11_IGNORE);
+  setup(p.dev, SETUP);
+  remakeable(p.spike);
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 0, r.err);
+  assert.ok(!fs.existsSync(p.spike));
+  assert.ok(branchThere(p.dev, 'spike/x'));
+});
+
+test('real PowerShell (Q11): an ignored documentation\notes.md still blocks, beside what can be made again', { skip }, () => {
+  const p = project(Q11_IGNORE);
+  setup(p.dev, SETUP);
+  remakeable(p.spike);
+  fs.mkdirSync(path.join(p.spike, 'documentation'));
+  fs.writeFileSync(path.join(p.spike, 'documentation', 'notes.md'), '# notes');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 2, r.err);
+  assert.match(r.err, /holds gitignored files that removing it would delete \(documentation\/\)\. Nothing was removed\.$/);
+  assert.strictEqual(fs.readFileSync(path.join(p.spike, 'documentation', 'notes.md'), 'utf8'), '# notes');
+});
+
+test('real PowerShell (Q11): names that only look alike block: node_modules_backup, a nested node_modules, another file in .harness', { skip }, () => {
+  const a = project(Q11_IGNORE);
+  setup(a.dev, SETUP);
+  remakeable(a.spike);
+  fs.writeFileSync(path.join(a.spike, 'node_modules_backup'), 'my backup');
+  assert.match(run(a.spike).err, /\(node_modules_backup\)/);
+  assert.ok(fs.existsSync(path.join(a.spike, 'node_modules_backup')));
+  const b = project(Q11_IGNORE);
+  setup(b.dev, SETUP);
+  fs.mkdirSync(path.join(b.spike, 'sub', 'node_modules'), { recursive: true });
+  fs.writeFileSync(path.join(b.spike, 'sub', 'node_modules', 'x.js'), 'x');
+  assert.strictEqual(run(b.spike).code, 2, 'only a top-level node_modules is allowed');
+  assert.ok(fs.existsSync(path.join(b.spike, 'sub', 'node_modules', 'x.js')));
+  const c = project(Q11_IGNORE);
+  setup(c.dev, SETUP);
+  remakeable(c.spike);
+  fs.mkdirSync(path.join(c.spike, '.harness', 'hosts'));
+  fs.writeFileSync(path.join(c.spike, '.harness', 'hosts', '7787.json'), '{}');
+  assert.match(run(c.spike).err, /\(\.harness\/\)/, 'a .harness with more than the copied item');
+  assert.ok(fs.existsSync(path.join(c.spike, '.harness', 'hosts', '7787.json')));
+});
+
+test('real PowerShell (Q11): a worktree-setup.json that cannot be read allows node_modules and .venv only', { skip }, () => {
+  const p = project(Q11_IGNORE);
+  setup(p.dev, '{ not json');
+  remakeable(p.spike);
+  assert.match(run(p.spike).err, /\(\.harness\/\)/);
+  assert.ok(fs.existsSync(path.join(p.spike, '.harness', 'hook-helper.exe')));
+  const q = project(Q11_IGNORE);
+  remakeable(q.spike, { harness: false });          // no worktree-setup.json at all
+  const r = run(q.spike);
+  assert.strictEqual(r.code, 0, r.err);
+  assert.ok(!fs.existsSync(q.spike));
+});
+
