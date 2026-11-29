@@ -119,12 +119,23 @@ function below(c, u) {
   return `<div class="actions">${acts.map(buttonHtml).join('')}</div>`;
 }
 
+// O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): the live cards in "Open now" on top, every other card in "Other projects". The
+// order inside each is main's (the order of entry, then H7); a section with no card is hidden. A card with no section is an Other project.
+const SECTIONS = [{ id: 'open', label: 'Open now' }, { id: 'other', label: 'Other projects' }];
+const sectionOf = (c) => (c && c.section === 'open' ? 'open' : 'other');
+const headText = (s, n) => `${s.label} · ${n}`;
+const sectionShell = (s, n, inner) => `<section class="section" data-section="${s.id}"${n === 0 ? ' hidden' : ''}>`
+  + `<h2 class="section-head">${esc(headText(s, n))}</h2><div class="grid">${inner}</div></section>`;
+
 /** The cards; `ui` is the page's own state: { confirm: { key, token, count }, forms: { key: { prefix, name } }, notes: { key: text } }. */
 function cardsHtml(p, ui) {
   const payload = p && typeof p === 'object' ? p : {};
   if (typeof payload.empty === 'string' && payload.empty) return `<div class="empty">${esc(payload.empty)}</div>`;
   const cards = Array.isArray(payload.cards) ? payload.cards : [];
-  return cards.map((c) => cardHtml(c, payload.now, ui)).join('');
+  return SECTIONS.map((s) => {
+    const list = cards.filter((c) => sectionOf(c) === s.id);
+    return list.length === 0 ? '' : sectionShell(s, list.length, list.map((c) => cardHtml(c, payload.now, ui)).join(''));
+  }).join('');
 }
 
 /** What the card says once main answered a stop (H8). */
@@ -162,7 +173,7 @@ function start(doc, home) {
   const shownCards = () => (last && Array.isArray(last.cards) && !(typeof last.empty === 'string' && last.empty) ? last.cards : []);
   const cardOf = (key) => shownCards().find((x) => x.key === key) || null;
   const offers = (key, action) => { const c = cardOf(key); return !!c && Array.isArray(c.actions) && c.actions.includes(action); };
-  const nodeOf = (key) => [...cards.children].find((n) => n.getAttribute && n.getAttribute('data-key') === key) || null;
+  const nodeOf = (key) => [...cards.querySelectorAll('.card')].find((n) => n.getAttribute('data-key') === key) || null;
 
   // A question or a form whose card lost the action is dropped, so it never comes back by itself (PR #265 Dexter 7, Miguel G4).
   function prune() {
@@ -170,14 +181,25 @@ function start(doc, home) {
     for (const key of Object.keys(ui.forms)) if (!offers(key, 'new-lane')) delete ui.forms[key];
   }
 
-  // Each card is drawn on its own. A card whose New lane form is open keeps its element (the form, its focus, its caret, an IME
-  // composition: Miguel Y2); only its status line and its note follow the push. The other cards are drawn fresh.
+  // Each card is drawn on its own, in its section's grid (O1). A card whose New lane form is open keeps its element (the form, its
+  // focus, its caret, an IME composition: Miguel Y2), also when it moves to the other section; only its status line and its note
+  // follow the push. The other cards are drawn fresh.
   function render() {
     prune();
     const list = shownCards();
     if (list.length === 0) { cards.innerHTML = cardsHtml(last, ui); return; }
+    if (!cards.querySelector('[data-section]')) cards.innerHTML = SECTIONS.map((s) => sectionShell(s, 0, '')).join('');
     const tpl = doc.createElement('template');
-    const wanted = list.map((c) => {
+    for (const s of SECTIONS) {
+      const section = cards.querySelector(`[data-section="${s.id}"]`);
+      const items = list.filter((c) => sectionOf(c) === s.id);
+      section.hidden = items.length === 0;
+      section.querySelector('.section-head').textContent = headText(s, items.length);
+      place(section.querySelector('.grid'), items, tpl);
+    }
+  }
+  function place(grid, items, tpl) {
+    const wanted = items.map((c) => {
       const old = nodeOf(c.key);
       tpl.innerHTML = cardHtml(c, last.now, ui);
       const fresh = tpl.content.firstElementChild;
@@ -194,8 +216,8 @@ function start(doc, home) {
       }
       return fresh;
     });
-    wanted.forEach((node, i) => { if (cards.children[i] !== node) cards.insertBefore(node, cards.children[i] || null); });
-    while (cards.children.length > wanted.length) cards.lastElementChild.remove();
+    wanted.forEach((node, i) => { if (grid.children[i] !== node) grid.insertBefore(node, grid.children[i] || null); });
+    while (grid.children.length > wanted.length) grid.lastElementChild.remove();
   }
   const focusName = (key) => { const n = nodeOf(key); const input = n && n.querySelector('input[data-field="name"]'); if (input) input.focus(); };
   home.onModel((p) => {
