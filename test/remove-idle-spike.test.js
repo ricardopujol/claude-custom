@@ -213,3 +213,26 @@ test('real PowerShell (G3, Miguel N4): a refusal is the reason only: no branch, 
     assert.ok(!e.includes(q.root) && !e.includes(p.root) && !/removed|spike\/x/i.test(e), e);
   }
 });
+
+// ---- PR #270 Dexter Q11 review ----------------------------------------------------------------------------------------------------
+
+test('real PowerShell (Dexter Q11-1): a git repository with an edit inside .venv or node_modules blocks; the edit stays', { skip }, () => {
+  for (const where of [['.venv', 'src', 'pkg'], ['node_modules', 'x']]) {
+    const p = project(Q11_IGNORE);
+    setup(p.dev, SETUP);
+    remakeable(p.spike);
+    const clone = path.join(p.spike, ...where);
+    fs.mkdirSync(clone, { recursive: true });
+    git(clone, 'init', '-q');
+    fs.writeFileSync(path.join(clone, 'module.py'), 'my edit, never committed');
+    const r = run(p.spike);
+    assert.strictEqual(r.code, 2, `${path.join(...where)}: ${r.err}`);
+    assert.strictEqual(r.err, `it has a git repository inside ${where[0]} (${path.join(...where, '.git')})`);
+    assert.strictEqual(fs.readFileSync(path.join(clone, 'module.py'), 'utf8'), 'my edit, never committed');
+  }
+  const w = project(Q11_IGNORE);                    // a .git FILE (a worktree of another repo) counts too
+  fs.mkdirSync(path.join(w.spike, 'node_modules', 'y'), { recursive: true });
+  fs.writeFileSync(path.join(w.spike, 'node_modules', 'y', '.git'), 'gitdir: C:/elsewhere/.git/worktrees/y');
+  assert.match(run(w.spike).err, /^it has a git repository inside node_modules /);
+  assert.ok(fs.existsSync(path.join(w.spike, 'node_modules', 'y', '.git')));
+});

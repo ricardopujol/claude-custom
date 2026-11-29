@@ -69,6 +69,28 @@ function Test-Remakeable([string]$Root, [string]$Entry, [string[]]$Copied) {
     return $true
 }
 
+# PR #270 Dexter Q11-1: a git repository (a `.git` folder or file: a clone, a worktree of another repo) anywhere inside a folder that
+# may go holds work that cannot be made again (`pip install -e git+...` clones into .venv\src\<pkg>; `--directory` shows only .venv/).
+# Walks the folder without following links (they are unlinked before the removal). Returns $null, or
+# @{ Kind = 'git' | 'unreadable'; Path = <full path> } for the first one found (a folder that cannot be listed is not known to be free
+# of one).
+function Find-NestedGit([string]$Dir) {
+    $top = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
+    if (-not $top -or -not $top.PSIsContainer -or ($top.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($top)
+    while ($stack.Count) {
+        $d = $stack.Pop()
+        try { $kids = $d.GetFileSystemInfos() } catch { return @{ Kind = 'unreadable'; Path = $d.FullName } }
+        foreach ($c in $kids) {
+            if ([string]::Equals($c.Name, '.git', [StringComparison]::OrdinalIgnoreCase)) { return @{ Kind = 'git'; Path = $c.FullName } }
+            if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($c -is [IO.DirectoryInfo]) { $stack.Push($c) }
+        }
+    }
+    return $null
+}
+
 try {
     . (Join-Path $ScriptsDir 'Worktree.ps1')
     $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
@@ -93,11 +115,21 @@ try {
         # can be made again does not block (Q11)
         $r = Invoke-GitRaw $full @('ls-files', '--others', '--ignored', '--exclude-standard', '--directory')
         if ($r.exit -ne 0) { throw "git ls-files failed in ${full}: $($r.err.Trim())" }
-        $ignored = @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ } | Where-Object {
+        $entries = @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ } | Where-Object {
             $item = Get-Item -LiteralPath (Join-Path $full ($_.TrimEnd('/'))) -Force -ErrorAction SilentlyContinue
             -not ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
-        } | Where-Object { -not (Test-Remakeable $full $_ $copied) })
+        })
+        $ignored = @($entries | Where-Object { -not (Test-Remakeable $full $_ $copied) })
         if ($ignored.Count) { return "it holds gitignored files that removing it would delete ($(($ignored | Select-Object -First 3) -join ', ')$(if ($ignored.Count -gt 3) { ', ...' }))" }
+        # Dexter Q11-1: an allowed folder with a git repository anywhere inside it blocks
+        foreach ($e in @($entries | Where-Object { $_.EndsWith('/') })) {
+            $g = Find-NestedGit (Join-Path $full ($e.TrimEnd('/')))
+            if ($g) {
+                $at = $g.Path.Substring($full.Length).TrimStart('\')
+                if ($g.Kind -eq 'git') { return "it has a git repository inside $($e.TrimEnd('/')) ($at)" }
+                return "it has a folder that cannot be read inside $($e.TrimEnd('/')) ($at)"
+            }
+        }
         if (Test-WorktreeLocked $dev $full) { return "it is locked (git worktree lock)" }
         return $null
     }
