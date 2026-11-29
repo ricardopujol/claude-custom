@@ -71,6 +71,9 @@ function Test-Remakeable([string]$Root, [string]$Entry, [string[]]$Copied) {
     @{ Kind = 'git' | 'unreadable' | 'missing'; Path = <full path> } for the first one found (a folder that cannot be listed, or that
     git listed and is not found, is not known to be free of one).
 #>
+# M1 (Dexter Q11 r2): pip's other VCS backends (hg+, svn+, bzr+) clone into the same <venv>\src; any of these, folder or file, blocks
+$script:RepositoryNames = @('.git', '.hg', '.svn', '.bzr', '_darcs')
+
 function Find-NestedGit([string]$Dir) {
     $top = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
     if (-not $top) { return @{ Kind = 'missing'; Path = $Dir } }       # M2: git listed it; not finding it is a doubt, never "clean"
@@ -81,7 +84,7 @@ function Find-NestedGit([string]$Dir) {
         $d = $stack.Pop()
         try { $kids = $d.GetFileSystemInfos() } catch { return @{ Kind = 'unreadable'; Path = $d.FullName } }
         foreach ($c in $kids) {
-            if (Test-SameName $c.Name '.git') { return @{ Kind = 'git'; Path = $c.FullName } }
+            if (@($script:RepositoryNames | Where-Object { Test-SameName $c.Name $_ }).Count -gt 0) { return @{ Kind = 'git'; Path = $c.FullName } }
             if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
             if ($c -is [IO.DirectoryInfo]) { $stack.Push($c) }
         }

@@ -230,13 +230,13 @@ test('real PowerShell (Dexter Q11-1): a git repository with an edit inside .venv
     fs.writeFileSync(path.join(clone, 'module.py'), 'my edit, never committed');
     const r = run(p.spike);
     assert.strictEqual(r.code, 2, `${path.join(...where)}: ${r.err}`);
-    assert.strictEqual(r.err, `it has a git repository inside ${where[0]} (${path.join(...where, '.git')})`);
+    assert.strictEqual(r.err, `it has a repository inside ${where[0]} (${path.join(...where, '.git')})`);
     assert.strictEqual(fs.readFileSync(path.join(clone, 'module.py'), 'utf8'), 'my edit, never committed');
   }
   const w = project(Q11_IGNORE);                    // a .git FILE (a worktree of another repo) counts too
   fs.mkdirSync(path.join(w.spike, 'node_modules', 'y'), { recursive: true });
   fs.writeFileSync(path.join(w.spike, 'node_modules', 'y', '.git'), 'gitdir: C:/elsewhere/.git/worktrees/y');
-  assert.match(run(w.spike).err, /^it has a git repository inside node_modules /);
+  assert.match(run(w.spike).err, /^it has a repository inside node_modules /);
   assert.ok(fs.existsSync(path.join(w.spike, 'node_modules', 'y', '.git')));
 });
 
@@ -358,4 +358,19 @@ test('real PowerShell (Dexter Q11 r2 M2): a non-ASCII folder (config\\café, a c
   assert.strictEqual(r.code, 2, r.err);
   assert.strictEqual(fs.readFileSync(path.join(cafe, 'notes.md'), 'utf8'), 'my notes');
   assert.ok(fs.existsSync(path.join(cafe, '.git')));
+});
+
+test('real PowerShell (Dexter Q11 r2 M1): another VCS checkout (.hg, .svn, .bzr, _darcs; folder or file) inside .venv blocks; the edit stays', { skip }, () => {
+  for (const [name, asFile] of [['.hg', false], ['.svn', false], ['.bzr', true], ['_darcs', false]]) {
+    const p = project(Q11_IGNORE);
+    const pkg = path.join(p.spike, '.venv', 'src', 'pkg');
+    fs.mkdirSync(pkg, { recursive: true });
+    if (asFile) fs.writeFileSync(path.join(pkg, name), 'x');
+    else fs.mkdirSync(path.join(pkg, name));
+    fs.writeFileSync(path.join(pkg, 'module.py'), 'my edit');
+    const r = run(p.spike);
+    assert.strictEqual(r.code, 2, `${name}: ${r.err}`);
+    assert.strictEqual(r.err, `it has a repository inside .venv (${path.join('.venv', 'src', 'pkg', name)})`);
+    assert.strictEqual(fs.readFileSync(path.join(pkg, 'module.py'), 'utf8'), 'my edit');
+  }
 });

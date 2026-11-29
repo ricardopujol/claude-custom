@@ -75,7 +75,7 @@ try {
             $g = Find-NestedGit (Join-Path $full ($e.TrimEnd('/')))
             if ($g) {
                 $at = $g.Path.Substring($full.Length).TrimStart('\')
-                if ($g.Kind -eq 'git') { return "it has a git repository inside $($e.TrimEnd('/')) ($at)" }
+                if ($g.Kind -eq 'git') { return "it has a repository inside $($e.TrimEnd('/')) ($at)" }
                 if ($g.Kind -eq 'missing') { return "it has a $($e.TrimEnd('/')) that could not be found" }
                 return "it has a folder that cannot be read inside $($e.TrimEnd('/')) ($at)"
             }
