@@ -12,7 +12,8 @@
         remove would delete them without a word). What CAN be made again is allowed (PR #270 Q11, Miguel N1):
         a top-level node_modules or .venv folder, and exactly the items dev\.claude-custom\worktree-setup.json "copy" puts into a new
         worktree (read as setup reads it; a manifest setup would refuse allows node_modules and .venv only). The rules are in
-        host\remove-idle-spike-rules.ps1; any allowed folder with a git repository inside it still blocks;
+        host\remove-idle-spike-rules.ps1; any allowed folder with a git repository inside it still blocks, and a copied item goes
+        only while it is byte-identical to dev's copy and dev has it (Q13, a design default);
       - it is `git worktree lock`ed;
       - something is using it (Test-FolderFree, with the skill's grace): on a busy folder git deletes files first and fails after.
     Then every directory link in it is unlinked first (Remove-DirectoryLinks: git follows a junction and would empty its target, such
@@ -66,6 +67,11 @@ try {
         })
         $ignored = @($entries | Where-Object { -not (Test-Remakeable $full $_ $copied) })
         if ($ignored.Count) { return "it holds gitignored files that removing it would delete ($(($ignored | Select-Object -First 3) -join ', ')$(if ($ignored.Count -gt 3) { ', ...' }))" }
+        # Dexter Q11-3 (Q13): a copied item goes only while it is the same as dev's copy, and dev has it
+        foreach ($e in $entries) {
+            $d = Get-CopiedDifference $full $dev $e $copied
+            if ($d) { return $d }
+        }
         # Dexter Q11-1: an allowed folder with a git repository anywhere inside it blocks
         foreach ($e in @($entries | Where-Object { $_.EndsWith('/') })) {
             $g = Find-NestedGit (Join-Path $full ($e.TrimEnd('/')))

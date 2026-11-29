@@ -80,3 +80,61 @@ function Find-NestedGit([string]$Dir) {
     }
     return $null
 }
+
+<#
+    PR #270 Dexter Q11-3 (Q13, a design default waiting for Ricardo): a copied item is "made again" only while it is byte-identical to
+    dev's copy and dev still has it. Setup never overwrites a file the worktree has, so an edited copy (a new .env key) is work, and
+    when dev lost its copy the spike's is the only one. A folder compares every file in it (links skipped: they are unlinked, never
+    followed). Returns $null, or the refusal: "it has a changed <item>", "dev has no <item>".
+#>
+function Compare-FileWithDev([string]$Mine, [string]$Theirs, [string]$Rel) {
+    $t = Get-Item -LiteralPath $Theirs -Force -ErrorAction SilentlyContinue
+    if (-not $t -or $t.PSIsContainer) { return "dev has no $Rel" }
+    $m = Get-Item -LiteralPath $Mine -Force -ErrorAction SilentlyContinue
+    if (-not $m) { return $null }                                        # gone meanwhile: nothing of it to lose
+    if ($m.Length -ne $t.Length) { return "it has a changed $Rel" }
+    try {
+        $a = (Get-FileHash -LiteralPath $Mine -Algorithm SHA256 -ErrorAction Stop).Hash
+        $b = (Get-FileHash -LiteralPath $Theirs -Algorithm SHA256 -ErrorAction Stop).Hash
+    } catch { return "it has a $Rel that cannot be read" }
+    if (-not [string]::Equals($a, $b, [StringComparison]::Ordinal)) { return "it has a changed $Rel" }
+    return $null
+}
+
+function Compare-ItemWithDev([string]$Root, [string]$DevPath, [string]$Rel) {
+    $win = $Rel.Replace('/', '\')
+    $mine = Get-Item -LiteralPath (Join-Path $Root $win) -Force -ErrorAction SilentlyContinue
+    if (-not $mine -or ($mine.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    $theirs = Join-Path $DevPath $win
+    if (-not $mine.PSIsContainer) { return Compare-FileWithDev $mine.FullName $theirs $Rel }
+    if (-not (Test-Path -LiteralPath $theirs -PathType Container)) { return "dev has no $Rel" }
+    $stack = New-Object System.Collections.Stack
+    $stack.Push($mine)
+    while ($stack.Count) {
+        $d = $stack.Pop()
+        try { $kids = $d.GetFileSystemInfos() } catch { return "it has a folder that cannot be read inside $Rel" }
+        foreach ($c in $kids) {
+            if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            if ($c -is [IO.DirectoryInfo]) { $stack.Push($c); continue }
+            $sub = $c.FullName.Substring($mine.FullName.Length).TrimStart('\')
+            $why = Compare-FileWithDev $c.FullName (Join-Path $theirs $sub) "$Rel/$($sub.Replace('\', '/'))"
+            if ($why) { return $why }
+        }
+    }
+    return $null
+}
+
+# The first difference from dev in an allowed gitignored entry ($null for node_modules / .venv, which are made again by their tools).
+function Get-CopiedDifference([string]$Root, [string]$DevPath, [string]$Entry, [string[]]$Copied) {
+    $rel = $Entry.TrimEnd('/')
+    if ($Entry.EndsWith('/') -and -not $rel.Contains('/') -and ((Test-SameName $rel 'node_modules') -or (Test-SameName $rel '.venv'))) { return $null }
+    if (@($Copied | Where-Object { Test-InItem $rel $_ }).Count -gt 0) { return Compare-ItemWithDev $Root $DevPath $rel }
+    # a folder that holds copied items (Test-Remakeable allowed it only when every ignored file in it is one): each of those files
+    $r = Invoke-GitRaw $Root @('ls-files', '--others', '--ignored', '--exclude-standard', '--', $rel)
+    if ($r.exit -ne 0) { return "it has gitignored files in $rel that could not be listed" }
+    foreach ($f in @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ })) {
+        $why = Compare-ItemWithDev $Root $DevPath $f
+        if ($why) { return $why }
+    }
+    return $null
+}

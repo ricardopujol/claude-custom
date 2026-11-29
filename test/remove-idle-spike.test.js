@@ -129,6 +129,9 @@ const Q11_IGNORE = 'node_modules/\n.venv/\n.harness/\ndocumentation/\nnode_modul
 function setup(dev, text) {
   fs.mkdirSync(path.join(dev, '.claude-custom'), { recursive: true });
   fs.writeFileSync(path.join(dev, '.claude-custom', 'worktree-setup.json'), text);
+  // dev's own copy of what setup copies (Dexter Q11-3: a spike's copy goes only while it is the same as dev's)
+  fs.mkdirSync(path.join(dev, '.harness'), { recursive: true });
+  fs.writeFileSync(path.join(dev, '.harness', 'hook-helper.exe'), 'copied by worktree-setup.json');
 }
 function remakeable(spike, { harness = true } = {}) {
   fs.mkdirSync(path.join(spike, 'node_modules', 'pkg'), { recursive: true });
@@ -309,4 +312,37 @@ test('real PowerShell (Dexter Q11-6): names compare ordinally: "node_modules" + 
   const r = run(p.spike);
   assert.strictEqual(r.code, 2, r.err);
   assert.strictEqual(fs.readFileSync(path.join(lookAlike, 'mine.txt'), 'utf8'), 'a person\'s files');
+});
+
+test('real PowerShell (Dexter Q11-3, Q13): a copied item goes only while it is the same as dev\'s, and dev has it', { skip }, () => {
+  const edited = project(Q11_MORE);
+  setup(edited.dev, JSON.stringify({ copy: ['.env'] }));
+  fs.writeFileSync(path.join(edited.dev, '.env'), 'A=1\n');
+  fs.writeFileSync(path.join(edited.spike, '.env'), 'A=1\nB=2\n');
+  const r = run(edited.spike);
+  assert.strictEqual(r.code, 2, r.err);
+  assert.strictEqual(r.err, 'it has a changed .env');
+  assert.strictEqual(fs.readFileSync(path.join(edited.spike, '.env'), 'utf8'), 'A=1\nB=2\n');
+
+  const lost = project(Q11_IGNORE);
+  setup(lost.dev, SETUP);
+  fs.rmSync(path.join(lost.dev, '.harness', 'hook-helper.exe'));
+  remakeable(lost.spike);
+  assert.strictEqual(run(lost.spike).err, 'dev has no .harness/hook-helper.exe');
+  assert.ok(fs.existsSync(path.join(lost.spike, '.harness', 'hook-helper.exe')), 'the only copy left stays');
+
+  const folder = project(Q11_IGNORE);                 // a copied FOLDER compares every file in it
+  setup(folder.dev, JSON.stringify({ copy: ['.harness'] }));
+  remakeable(folder.spike);
+  fs.writeFileSync(path.join(folder.spike, '.harness', 'hook-helper.exe'), 'rebuilt in the spike');
+  assert.strictEqual(run(folder.spike).err, 'it has a changed .harness/hook-helper.exe');
+
+  const same = project(Q11_MORE);
+  setup(same.dev, JSON.stringify({ copy: ['.env', '.harness'] }));
+  fs.writeFileSync(path.join(same.dev, '.env'), 'A=1\n');
+  fs.writeFileSync(path.join(same.spike, '.env'), 'A=1\n');
+  remakeable(same.spike);
+  const ok = run(same.spike);
+  assert.strictEqual(ok.code, 0, ok.err);
+  assert.ok(!fs.existsSync(same.spike), 'identical copies are removed');
 });
