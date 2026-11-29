@@ -10,11 +10,44 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 const { tmpDir } = require('./tmp-dir');
 const facts = require('../host/worktree-facts');
-const { readWorktreeFacts, listProjectWorktrees, briefName, makeGit } = facts;
+const { readWorktreeFacts, listProjectWorktrees, briefName, briefState, makeGit } = facts;
 
-test('briefName: CURRENT-<branch, / -> ->.md (the /handoff convention)', () => {
+test('briefName: CURRENT-<slug>.md, the remover\'s slug (Get-WorktreeDirName: \\ / : * ? " < > | and spaces -> -) (PR #270 Dexter 7 C)', () => {
   assert.strictEqual(briefName('feat/home-open-cleanup'), 'CURRENT-feat-home-open-cleanup.md');
   assert.strictEqual(briefName('spike/a/b'), 'CURRENT-spike-a-b.md');
+  assert.strictEqual(briefName('feat/a|b'), 'CURRENT-feat-a-b.md');
+  assert.strictEqual(briefName('feat/a  b:c'), 'CURRENT-feat-a-b-c.md');
+});
+
+// The remover's three places (Worktree.ps1 Get-LiveBrief), and a stat that fails with anything but "not there" is unknown
+const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+const eacces = () => Object.assign(new Error('EACCES'), { code: 'EACCES' });
+const fileAt = (want) => (q) => { if (want.includes(q)) return { isFile: () => true }; throw enoent(); };
+const dirent = (name, dir = true) => ({ name, isDirectory: () => dir });
+const W = { wt: 'C:\\p\\feat-x', dev: 'C:\\p\\dev', branch: 'feat/x' };
+
+test('Dexter 7 B: a brief in the worktree\'s own documentation\\handoffs counts', () => {
+  const at = path.join(W.wt, 'documentation', 'handoffs', 'CURRENT-feat-x.md');
+  assert.strictEqual(briefState(W, { stat: fileAt([at]), readdir: () => [dirent('documentation')], tempDir: 'C:\\T' }), true);
+});
+
+test('Dexter 7 B: dev\'s documentation folder, whatever its case; with none, %TEMP%\\CURRENT-<project>-<slug>.md', () => {
+  const inDev = path.join(W.dev, 'Documentation', 'handoffs', 'CURRENT-feat-x.md');
+  assert.strictEqual(briefState(W, { stat: fileAt([inDev]), readdir: () => [dirent('Documentation')], tempDir: 'C:\\T' }), true);
+  const inTemp = path.join('C:\\T', 'CURRENT-p-feat-x.md');
+  assert.strictEqual(briefState(W, { stat: fileAt([inTemp]), readdir: () => [dirent('src')], tempDir: 'C:\\T' }), true);
+  assert.strictEqual(briefState(W, { stat: fileAt([inTemp]), readdir: () => [dirent('Documentation')], tempDir: 'C:\\T' }), false,
+    'with a docs folder in dev, %TEMP% is not one of the places (as the remover)');
+  assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => [dirent('documentation', false)], tempDir: 'C:\\T' }), false, 'a FILE named documentation is no docs folder');
+});
+
+test('Dexter 7 A: a stat or a listing that fails with anything but "not there" is unknown (null), never "archived"', () => {
+  assert.strictEqual(briefState(W, { stat: () => { throw eacces(); }, readdir: () => [dirent('documentation')], tempDir: 'C:\\T' }), null);
+  assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => { throw eacces(); }, tempDir: 'C:\\T' }), null);
+  assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => [], tempDir: 'C:\\T' }), false, 'nothing anywhere: archived');
+  const found = path.join(W.wt, 'documentation', 'handoffs', 'CURRENT-feat-x.md');
+  assert.strictEqual(briefState(W, { stat: (q) => { if (q === found) return { isFile: () => true }; throw eacces(); }, readdir: () => [dirent('documentation')], tempDir: 'C:\\T' }), true,
+    'one place that has it is enough');
 });
 
 test('readWorktreeFacts: each fact from its own source; a failed read is null, never false or 0', async () => {
@@ -24,15 +57,15 @@ test('readWorktreeFacts: each fact from its own source; a failed read is null, n
     throw new Error('unexpected');
   };
   const f = await readWorktreeFacts({ path: 'C:\\p\\feat-x', branch: 'feat/x', dev: 'C:\\p\\dev' }, {
-    run, exists: (p) => p === path.join('C:\\p\\dev', 'documentation', 'handoffs', 'CURRENT-feat-x.md'), marker: () => ({ branch: 'feat/x' }),
+    run, briefOf: () => true, marker: () => ({ branch: 'feat/x' }),
   });
   assert.deepStrictEqual(f, { marker: true, brief: true, dirty: 2, lastCommitAt: 1795000000 * 1000, createdAt: null });
   const failing = await readWorktreeFacts({ path: 'C:\\p\\feat-x', branch: 'feat/x', dev: 'C:\\p\\dev' }, {
-    run: async () => { throw new Error('git'); }, exists: () => { throw new Error('EPERM'); }, marker: () => { throw new Error('x'); },
+    run: async () => { throw new Error('git'); }, briefOf: () => { throw new Error('EPERM'); }, marker: () => { throw new Error('x'); },
   });
   assert.deepStrictEqual(failing, { marker: null, brief: null, dirty: null, lastCommitAt: null, createdAt: null });
   const odd = await readWorktreeFacts({ path: 'C:\\p\\feat-x', branch: 'feat/x', dev: 'C:\\p\\dev' }, {
-    run: async (args) => (args[0] === 'log' ? 'not a time' : ''), exists: () => false, marker: () => null,
+    run: async (args) => (args[0] === 'log' ? 'not a time' : ''), briefOf: () => false, marker: () => null,
   });
   assert.deepStrictEqual(odd, { marker: false, brief: false, dirty: 0, lastCommitAt: null, createdAt: null });
 });
@@ -74,11 +107,11 @@ test('real git, on a scratch repo: the facts of a worktree', async () => {
 test('PR #270 Dexter 6 B: createdAt is when the worktree was made (its .git file\'s birth); a stat that fails is null', async () => {
   const run = async (args) => (args[0] === 'log' ? '1795000000\n' : '');
   const base = { path: 'C:\\p\\spike-x', branch: 'spike/x', dev: 'C:\\p\\dev' };
-  const f = await readWorktreeFacts(base, { run, exists: () => false, marker: () => null, stat: (p) => { assert.strictEqual(p, path.join('C:\\p\\spike-x', '.git')); return { birthtimeMs: 1794000000000 }; } });
+  const f = await readWorktreeFacts(base, { run, briefOf: () => false, marker: () => null, stat: (p) => { assert.strictEqual(p, path.join('C:\\p\\spike-x', '.git')); return { birthtimeMs: 1794000000000 }; } });
   assert.strictEqual(f.createdAt, 1794000000000);
-  const failed = await readWorktreeFacts(base, { run, exists: () => false, marker: () => null, stat: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } });
+  const failed = await readWorktreeFacts(base, { run, briefOf: () => false, marker: () => null, stat: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } });
   assert.strictEqual(failed.createdAt, null);
-  const zero = await readWorktreeFacts(base, { run, exists: () => false, marker: () => null, stat: () => ({ birthtimeMs: 0 }) });
+  const zero = await readWorktreeFacts(base, { run, briefOf: () => false, marker: () => null, stat: () => ({ birthtimeMs: 0 }) });
   assert.strictEqual(zero.createdAt, null, 'a 0 is no time');
 });
 

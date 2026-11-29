@@ -7,7 +7,8 @@
  *       `git -C <dev> worktree list --porcelain` through host/worktree-list.js: dev, then each direct sibling; null when git failed
  *   readWorktreeFacts({ path, branch, dev }, { run, exists, marker }) -> { marker, brief, dirty, lastCommitAt }
  *       marker        the claude-merged.json marker is valid for this branch (host/merged-marker.js)
- *       brief         dev\documentation\handoffs\CURRENT-<branch, / -> ->.md is still there (W3: a kept brief means more work)
+ *       brief         the branch's CURRENT-<slug>.md is still in one of the remover's three places (briefState; W3: a kept
+ *                     brief means more work; null when a place could not be read)
  *       dirty         uncommitted + untracked files (`git status --porcelain --untracked-files=all`, host/close-safety.js's args)
  *       lastCommitAt  the last commit's time, ms
  *       createdAt     when the worktree was made (its .git file's birth time), ms (PR #270 Dexter 6 B)
@@ -38,7 +39,40 @@ function makeGit({ exec = execFile, timeout = READ_TIMEOUT_MS } = {}) {
   });
 }
 
-const briefName = (branch) => `CURRENT-${String(branch).replace(/\//g, '-')}.md`;
+// The remover's slug (Worktree.ps1 Get-WorktreeDirName: \ / : * ? " < > | and white space -> -): PR #270 Dexter 7 C
+const briefSlug = (branch) => String(branch).replace(/[\\/:*?"<>|\s]+/g, '-');
+const briefName = (branch) => `CURRENT-${briefSlug(branch)}.md`;
+const NOT_THERE = new Set(['ENOENT', 'ENOTDIR']);
+
+/**
+ * Is the branch's handoff brief still there? (PR #270 Dexter 7) The remover's three places (Worktree.ps1 Get-LiveBrief): the
+ * worktree's own documentation\handoffs; dev's documentation folder (matched by name, any case) \handoffs; or, when dev has none,
+ * %TEMP%\CURRENT-<project>-<slug>.md. true when one holds it; null when a place could not be read (a stat or a listing that failed
+ * with anything but "not there": never "archived" on an error); else false.
+ */
+function briefState({ wt, dev, branch } = {}, { stat = fs.statSync, readdir = (d) => fs.readdirSync(d, { withFileTypes: true }), tempDir = require('os').tmpdir() } = {}) {
+  const name = briefName(branch);
+  const places = [path.join(wt, 'documentation', 'handoffs', name)];
+  let unknown = false;
+  let docs = null;
+  try {
+    const d = readdir(dev).find((e) => e && typeof e.name === 'string' && e.name.toLowerCase() === 'documentation' && e.isDirectory());
+    docs = d ? d.name : null;
+  } catch (err) {
+    if (!err || !NOT_THERE.has(err.code)) unknown = true;
+  }
+  if (docs) places.push(path.join(dev, docs, 'handoffs', name));
+  else if (!unknown) places.push(path.join(tempDir, `CURRENT-${path.basename(path.dirname(dev))}-${briefSlug(branch)}.md`));
+  for (const q of places) {
+    try {
+      const st = stat(q);
+      if (st && typeof st.isFile === 'function' ? st.isFile() : !!st) return true;
+    } catch (err) {
+      if (!err || !NOT_THERE.has(err.code)) unknown = true;
+    }
+  }
+  return unknown ? null : false;
+}
 
 async function listProjectWorktrees(container, { run = makeGit() } = {}) {
   const dev = path.join(container, 'dev');
@@ -51,13 +85,13 @@ async function listProjectWorktrees(container, { run = makeGit() } = {}) {
   });
 }
 
-async function readWorktreeFacts({ path: wt, branch, dev } = {}, { run = makeGit(), exists = fs.existsSync, marker = readMergedMarker, stat = fs.statSync } = {}) {
+async function readWorktreeFacts({ path: wt, branch, dev } = {}, { run = makeGit(), briefOf = briefState, marker = readMergedMarker, stat = fs.statSync } = {}) {
   // readMergedMarker answers null for "not merged" and for a marker it cannot trust: both are "not finished" (false). A reader that
   // THREW is a failed read (null).
   let markerFact;
   try { markerFact = marker(wt, branch) !== null; } catch { markerFact = null; }
   let briefThere;
-  try { briefThere = exists(path.join(dev, 'documentation', 'handoffs', briefName(branch))); } catch { briefThere = null; }
+  try { briefThere = briefOf({ wt, dev, branch }); } catch { briefThere = null; }
   const [dirty, lastCommitAt] = await Promise.all([
     run(STATUS_ARGS, wt).then((out) => (typeof out === 'string' ? out.split(/\r?\n/).filter((l) => l.length > 0).length : null), () => null),
     run(['log', '-1', '--format=%ct'], wt).then((out) => {
@@ -73,4 +107,4 @@ async function readWorktreeFacts({ path: wt, branch, dev } = {}, { run = makeGit
 
 // PR #270 Dexter 1-3, Miguel B1: an idle spike is never removed with a plain `git worktree remove` here; it goes through the skill's
 // guards (host/remove-idle-spike.ps1, host/worktree-ops.js removeSpike).
-module.exports = { readWorktreeFacts, listProjectWorktrees, briefName, makeGit, READ_TIMEOUT_MS };
+module.exports = { readWorktreeFacts, listProjectWorktrees, briefName, briefState, makeGit, READ_TIMEOUT_MS };
