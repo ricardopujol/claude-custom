@@ -115,6 +115,23 @@ test('PR #270 Dexter 6 B: createdAt is when the worktree was made (its .git file
   assert.strictEqual(zero.createdAt, null, 'a 0 is no time');
 });
 
+test('Dexter 10 A: strictKeyOf: the real path\'s key; a part not made yet climbs; any OTHER realpath error is null, never the spelling', () => {
+  const real = (map) => (p) => { if (map[p] instanceof Error) throw map[p]; if (map[p]) return map[p]; throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' }); };
+  const { strictKeyOf } = facts;
+  const map = { 'C:\\Users\\ricar\\p': 'C:\\Users\\Ricardo Pujol\\p', 'C:\\Users\\ricar\\busy': Object.assign(new Error('EPERM'), { code: 'EPERM' }) };
+  assert.strictEqual(strictKeyOf('C:\\Users\\ricar\\p', { realpath: real(map) }), 'c:\\users\\ricardo pujol\\p');
+  assert.strictEqual(strictKeyOf('C:\\Users\\ricar\\p\\new\\sub', { realpath: real(map) }), 'c:\\users\\ricardo pujol\\p\\new\\sub');
+  assert.strictEqual(strictKeyOf('C:\\Users\\ricar\\busy', { realpath: real(map) }), null);
+  assert.strictEqual(strictKeyOf('', { realpath: real(map) }), null);
+});
+
+test('Dexter 10: on this machine both spellings of the user folder give ONE strict key (skipped without the junction)', { skip: !fs.existsSync('C:\\Users\\ricar') || !fs.existsSync('C:\\Users\\Ricardo Pujol') ? 'no C:\\Users\\ricar junction here' : false }, () => {
+  const { strictKeyOf } = facts;
+  const a = strictKeyOf('C:\\Users\\ricar\\VibeCode');
+  const b = strictKeyOf('C:\\Users\\Ricardo Pujol\\VibeCode');
+  assert.ok(a && a === b, `${a} vs ${b}`);
+});
+
 test('PR #270 Dexter 1-3: this module removes nothing (no plain git worktree remove); a spike goes through host/remove-idle-spike.ps1', () => {
   assert.strictEqual(facts.removeSpikeWorktree, undefined);
   assert.doesNotMatch(fs.readFileSync(require.resolve('../host/worktree-facts'), 'utf8'), /'worktree', 'remove'/);

@@ -107,4 +107,29 @@ async function readWorktreeFacts({ path: wt, branch, dev } = {}, { run = makeGit
 
 // PR #270 Dexter 1-3, Miguel B1: an idle spike is never removed with a plain `git worktree remove` here; it goes through the skill's
 // guards (host/remove-idle-spike.ps1, host/worktree-ops.js removeSpike).
-module.exports = { readWorktreeFacts, listProjectWorktrees, briefName, briefState, makeGit, READ_TIMEOUT_MS };
+/**
+ * A STRICT real-path key for matching a session's folder to a worktree (PR #270 Dexter 10 A): realpath, climbing to the nearest
+ * existing parent only when a part is not there yet (ENOENT, ENOTDIR), lower case, no trailing separator. Any other realpath error
+ * (EPERM, EBUSY during a rename probe or a virus scan) is null, never the spelling: host/real-path.js falls back to the spelling, and
+ * then the junction spelling C:\Users\ricar and the real C:\Users\Ricardo Pujol would read as two folders, so "no session".
+ */
+function strictKeyOf(p, { realpath = (q) => fs.realpathSync.native(q) } = {}) {
+  if (typeof p !== 'string' || p === '') return null;
+  const rest = [];
+  let cur = path.resolve(p);
+  for (;;) {
+    try {
+      const real = realpath(cur);
+      if (typeof real !== 'string' || real === '') return null;
+      return (rest.length ? path.join(real, ...rest.reverse()) : real).replace(/[\\/]+$/, '').toLowerCase();
+    } catch (err) {
+      if (!err || !NOT_THERE.has(err.code)) return null;
+      const up = path.dirname(cur);
+      if (up === cur) return null;
+      rest.push(path.basename(cur));
+      cur = up;
+    }
+  }
+}
+
+module.exports = { readWorktreeFacts, listProjectWorktrees, briefName, briefState, strictKeyOf, makeGit, READ_TIMEOUT_MS };

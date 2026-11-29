@@ -66,6 +66,8 @@ test('main wires the cleanup: the record\'s containers, fresh sessions, the real
   // a probe (PROBE_PORT) may clean nothing outside the temp folder: never a real worktree
   assert.match(MAIN, /allowed: PROBE_PORT \? allowedUnder\(os\.tmpdir\(\), normPath\) : \(\) => true,/);
   assert.match(MAIN, /cleanup: worktreeCleanup,/);
+  // PR #270 Dexter 10: sessions are matched to folders with the STRICT real-path key (null on an error, never the spelling)
+  assert.match(MAIN, /now: \(\) => Date\.now\(\), keyOf: normPath, matchKeyOf: \(p\) => strictKeyOf\(p\),/);
   // the scan moments (design §3 default): Home shown (its Removed lines go first), a project window opened
   // PR #270 Miguel Y3: the scan runs once Home's forced refresh has landed, so the idle offers use recents read now
   assert.match(MAIN, /function showHome\(\{ hidden = false \} = \{\}\) \{\s*homeWindow\.show\(\{ hidden \}\);\s*worktreeCleanup\.clearRemoved\(\);\s*homeController\.refresh\(\{ force: true \}\)\.catch\(\(\) => \{\}\)\.then\(\(\) => worktreeCleanup\.scan\(\)\)\.catch\(\(\) => \{\}\);\s*\}/);

@@ -307,6 +307,14 @@ test('Miguel Y4: a scan reads the sessions ONCE, and only when some worktree is 
   assert.strictEqual(reads, 1 + 2, 'one for the scan, one fresh per removal');
 });
 
+test('Dexter 10 A: the cleanup matches sessions with its STRICT key (matchKeyOf): a session folder it cannot key blocks the removal', async () => {
+  const t = rig({ matchKeyOf: (p) => (/feat-a\\src/.test(p) ? null : keyOf(p)) });
+  t.s.sessions = { tabs: ['C:\\Users\\ricar\\elsewhere\\feat-a\\src'], hosts: { ok: true, rows: [], doubts: [] } };
+  await t.c.scan();
+  assert.deepStrictEqual(t.s.removed, []);
+  assert.ok(t.c.linesFor('c:\\p').blocked.includes('feat/a is merged but its sessions could not be checked.'), JSON.stringify(t.c.linesFor('c:\\p')));
+});
+
 test('Miguel G6: "already removed" adds no Removed line, and a line never repeats', async () => {
   const t = rig();
   t.s.removeAnswer = () => ({ ok: true, already: true });

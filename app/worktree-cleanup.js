@@ -38,6 +38,8 @@ const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
 function createWorktreeCleanup(deps) {
   const { projects, list, facts, sessions, recents, keep, setKeep, remove, removeSpike, allowed, now, keyOf } = deps;
   const log = deps.log || (() => {});
+  // PR #270 Dexter 10: the STRICT key that matches sessions to folders (host/worktree-facts.js strictKeyOf); keyOf by default
+  const matchKeyOf = typeof deps.matchKeyOf === 'function' ? deps.matchKeyOf : keyOf;
   // the model (app/worktree-cleanup-model.js); a test hands in a wrong one to prove the guards below hold on their own
   const planCleanup = typeof deps.plan === 'function' ? deps.plan : planModel;
   const changed = () => { try { deps.onChange(); } catch (err) { log(`[main] cleanup: onChange threw: ${err && err.message}`); } };
@@ -66,7 +68,7 @@ function createWorktreeCleanup(deps) {
   async function freshPlan(r, dev) {
     const [f, s] = await Promise.all([readFacts(r, dev), readSessions()]);
     const key = keyOf(r.path);
-    return { plan: planCleanup({ worktrees: [r], facts: f ? { [key]: f } : {}, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf })[0] || null, f, s };
+    return { plan: planCleanup({ worktrees: [r], facts: f ? { [key]: f } : {}, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf, matchKeyOf })[0] || null, f, s };
   }
 
   async function removeOne(r, dev, out, key) {
@@ -107,7 +109,7 @@ function createWorktreeCleanup(deps) {
     // PR #270 Miguel Y4: the sessions (two powershell.exe runs) are read once per scan, and only when a merged worktree needs them;
     // each removal still reads them fresh right before it
     const s = Object.values(fs).some((f) => f && f.marker === true) ? await sessionsOnce() : null;
-    const plan = planCleanup({ worktrees: rows, facts: fs, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf });
+    const plan = planCleanup({ worktrees: rows, facts: fs, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf, matchKeyOf });
     const out = { blocked: [], spikes: [] };
     for (const item of plan) {
       if (item.kind === 'blocked') out.blocked.push(`${item.branch} is merged but ${item.reason}.`);
@@ -187,7 +189,7 @@ function createWorktreeCleanup(deps) {
       if (!r) return { ok: false, error: `${offer.branch} is no longer a worktree of this project. Nothing was removed.` };
       const { plan: again, f, s } = await freshPlan(r, offer.dev);
       if (!again || again.kind !== 'spike' || r.branch !== offer.branch) return { ok: false, error: `${offer.branch} is not idle now (it changed since the offer). Nothing was removed.` };
-      const { known, running } = sessionsState(s, offer.path, keyOf);
+      const { known, running } = sessionsState(s, offer.path, matchKeyOf);
       const reasons = blockersOf({ dirty: f ? f.dirty : null, running, sessionsKnown: known, locked: false });
       if (reasons.length > 0) return { ok: false, error: `${offer.branch} ${reasons[0]}` };
       let ok = false;

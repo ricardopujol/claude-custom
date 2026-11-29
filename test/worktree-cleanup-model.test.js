@@ -190,3 +190,28 @@ test('property (Dexter 4): adding recents rows never turns a non-offer into an o
     assert.ok(!offered(null));
   }));
 });
+
+// ---- PR #270 Dexter 10: a session's folder whose real path could not be read is never "no session" --------------------------
+test('Dexter 10 A: a session whose real key could not be made (matchKeyOf null) makes the sessions unknown: blocked, never removed', () => {
+  const w = wt('feat-x');
+  const sessions = { tabs: ['C:\\Users\\ricar\\p\\feat-x'], hosts: idleHosts };
+  const matchKeyOf = (p) => (/ricar/.test(p) ? null : keyOf(p));          // EPERM on the junction spelling
+  const r = plan([w], factsFor([[w, done]]), { sessions, matchKeyOf });
+  assert.deepStrictEqual(r, [{ path: w.path, branch: 'feat/x', kind: 'blocked', reason: 'its sessions could not be checked' }]);
+});
+
+test('Dexter 10 B: a session below a junction INSIDE the folder is in it by its spelling, even when its real key is elsewhere', () => {
+  const w = wt('feat-x');
+  const sessions = { tabs: ['C:\\p\\feat-x\\node_modules\\pkg'], hosts: idleHosts };
+  const matchKeyOf = (p) => (/node_modules/.test(p) ? 'c:\\p\\dev\\node_modules\\pkg' : keyOf(p));   // the junction points into dev
+  assert.strictEqual(plan([w], factsFor([[w, done]]), { sessions, matchKeyOf })[0].reason, 'has a running session');
+});
+
+test('Dexter 10: either spelling of the junction matches when the real keys agree', () => {
+  const w = { ...wt('feat-x'), path: 'C:\\Users\\Ricardo Pujol\\p\\feat-x' };
+  const real = (p) => keyOf(String(p).replace(/\\ricar\\/i, '\\Ricardo Pujol\\'));
+  for (const cwd of ['C:\\Users\\ricar\\p\\feat-x', 'C:\\Users\\Ricardo Pujol\\p\\feat-x\\src']) {
+    const r = plan([w], factsFor([[w, done]]), { sessions: { tabs: [cwd], hosts: idleHosts }, matchKeyOf: real, keyOf: real });
+    assert.strictEqual(r[0].reason, 'has a running session', cwd);
+  }
+});

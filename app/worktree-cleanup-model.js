@@ -11,6 +11,8 @@
  *                and the host list's doubts (app/home-controller.js sessionFacts' rule: a doubt counts against the folder it names)
  *     recents    Claude Code's history rows [{ path, lastUsed }] (host/recent.js): a session in a spike is activity
  *     keep       { [keyOf(path)]: when Keep was pressed } (uiStore)
+ *     matchKeyOf a STRICT real-path key for matching sessions to folders (null when the real path could not be read: PR #270
+ *                Dexter 10; then the sessions are "could not be checked"); defaults to keyOf
  *   kind
  *     'remove'   finished (W1, W3, W5): merged (the marker), brief archived, nothing unsaved, no session, not locked
  *     'blocked'  finished but something stops the removal: `reason` ("has 1 unsaved file", "has a running session", ...). Never removed.
@@ -30,13 +32,20 @@ const listOf = (v) => (Array.isArray(v) ? v : []);
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /** `p` is the folder itself or inside it, by keyOf (junctions, case, separators); never a sibling with a longer name. */
+// as spelled, with no disk call: case and separators folded, a trailing separator dropped (PR #270 Dexter 10 B: a cwd below a
+// junction INSIDE the folder is in it by its spelling, whatever its real path)
+const spelled = (p) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
+const under = (k, f) => k === f || k.startsWith(`${f}\\`) || k.startsWith(`${f}/`);
 function insideFolder(p, folder, keyOf) {
   if (typeof p !== 'string' || !p || typeof folder !== 'string' || !folder) return false;
+  if (under(spelled(p), spelled(folder))) return true;
   let k; let f;
   try { k = keyOf(p); f = keyOf(folder); } catch { return false; }
   if (typeof k !== 'string' || typeof f !== 'string' || !k || !f) return false;
-  return k === f || k.startsWith(`${f}\\`) || k.startsWith(`${f}/`);
+  return under(k, f);
 }
+// a path whose real key could not be made (PR #270 Dexter 10 A: an EPERM on the junction spelling): it could be inside anything
+const unkeyed = (p, keyOf) => { try { const k = keyOf(p); return typeof k !== 'string' || !k; } catch { return true; } };
 
 /** The reasons that stop a removal, in this order; [] when nothing does. */
 function blockersOf({ dirty, running, sessionsKnown, locked } = {}) {
@@ -54,7 +63,10 @@ function sessionsState(sessions, path, keyOf) {
   const hosts = s && s.hosts && typeof s.hosts === 'object' ? s.hosts : null;
   const doubts = hosts ? listOf(hosts.doubts) : [];
   // a host list that could not be read, or a doubt that names no folder, could be about this one
-  const known = !!hosts && hosts.ok === true && doubts.every((d) => typeof d === 'string' && d);
+  const cwds = s ? [...listOf(s.tabs), ...(hosts ? listOf(hosts.rows) : []), ...doubts].filter((c) => typeof c === 'string' && c) : [];
+  // ...and a session folder, or this folder, whose real key could not be made, and that is not inside it by its spelling
+  const known = !!hosts && hosts.ok === true && doubts.every((d) => typeof d === 'string' && d)
+    && !unkeyed(path, keyOf) && !cwds.some((c) => unkeyed(c, keyOf) && !insideFolder(c, path, () => null));
   const near = (c) => insideFolder(c, path, keyOf);
   const running = known && (listOf(s.tabs).some(near) || listOf(hosts.rows).some(near) || doubts.some(near));
   return { known, running };
@@ -73,7 +85,7 @@ function lastActive(path, f, recents, keyOf) {
   return t;
 }
 
-function planCleanup({ worktrees, facts, sessions, recents, keep, now, keyOf, idleMs = IDLE_SPIKE_MS } = {}) {
+function planCleanup({ worktrees, facts, sessions, recents, keep, now, keyOf, matchKeyOf = keyOf, idleMs = IDLE_SPIKE_MS } = {}) {
   const out = [];
   const fs = facts && typeof facts === 'object' ? facts : {};
   const kept = keep && typeof keep === 'object' ? keep : {};
@@ -86,7 +98,7 @@ function planCleanup({ worktrees, facts, sessions, recents, keep, now, keyOf, id
     if (!f) continue;
     if (f.marker === true) {
       if (f.brief !== false) continue;                     // W3: a kept brief means more work on it (or it could not be told)
-      const { known, running } = sessionsState(sessions, w.path, keyOf);
+      const { known, running } = sessionsState(sessions, w.path, matchKeyOf);
       const reasons = blockersOf({ dirty: f.dirty, running, sessionsKnown: known, locked: w.locked });
       out.push(reasons.length === 0 ? { path: w.path, branch: w.branch, kind: 'remove' }
         : { path: w.path, branch: w.branch, kind: 'blocked', reason: reasons[0] });
