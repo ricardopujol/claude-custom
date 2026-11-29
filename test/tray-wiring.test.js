@@ -74,7 +74,7 @@ test('the tray follows the shell and goes with the app', () => {
 test('the menu actions: Stop is the ▾ menu\'s own (it asks), Quit is app.quit, Hide hides, Show is focusWindow', () => {
   const actions = bodyOf(/function startTray\(\)/);
   // single-instance PR 3: one tray for every window. Stop's question sits on the session's project window when open, else the window used last
-  assert.match(actions, /const w = \(p && registry\.get\(p\.root\)\) \|\| registry\.lastUsed\(\);\s*if \(!w\) return;\s*w\.focusWindow\(\);\s*w\.backgroundActions\.stop\(row\)/);
+  assert.match(actions, /const w = \(p && registry\.get\(p\.root\)\) \|\| registry\.lastUsed\(\);\s*if \(!w\) return null;\s*w\.focusWindow\(\);\s*return w\.backgroundActions\.stop\(row\)/);
   assert.doesNotMatch(actions, /trayWindow\(\)/, 'no window is "the" tray\'s any more');
   assert.match(actions, /focusWindow: \(root, key\) => \{ const w = registry\.get\(root\); if \(!w\) return; if \(key && w\.tabShell\) w\.tabShell\.select\(key\); w\.focusWindow\(\); \}/);
   assert.match(actions, /windows: \(\) => registry\.list\(\)\.map\(/);
@@ -125,7 +125,8 @@ test('the preload and the Style tab: the DESIRED state goes out, the saved answe
 test('found by a probe run: main imports menuModel, which appBackgroundModel calls (the tray said "menuModel is not defined" and listed no windowless session)', () => {
   // PR #265 Dexter R2-1: the call moved into backgroundModelOf(list), which Home's Stop also uses on a list it read itself
   // fix/tray-menu-speed: through the one shared read of the list (app/shared-read.js)
-  assert.match(MAIN, /async function appBackgroundModel\(\) \{ return backgroundModelOf\(await sharedBackground\.refresh\(\)\); \}/);
+  // `opts`: { fresh } for an ask made after a Stop (PR #267 Dexter 1)
+  assert.match(MAIN, /async function appBackgroundModel\(opts\) \{ return backgroundModelOf\(await sharedBackground\.refresh\(opts\)\); \}/);
   assert.match(bodyOf(/function backgroundModelOf\(list\)/), /return menuModel\(list, \{ now: Date\.now\(\), tabsByPort, projectRoot: null \}\);/);
   // main.js ALONE (this file's MAIN also holds app/project-window.js, which has its own import)
   assert.match(require('./main-source').mainOnly(), /^const \{ menuModel \} = require\('\.\/background-menu'\);/m);
@@ -135,11 +136,20 @@ test('fix/tray-menu-speed: ONE shared read of the list for the tray and Home\'s 
   const only = require('./main-source').mainOnly();
   assert.strictEqual((only.match(/createSharedRead\(/g) || []).length, 1, 'one shared read for the process');
   assert.match(MAIN, /const sharedBackground = createSharedRead\(\{ read: \(\) => listBackground\(\) \}\);/);
-  // the last read's LIST, made a model now: the tab ports are this moment's, so a session that got a tab since is not "windowless"
-  assert.match(MAIN, /function appBackgroundModelNow\(\) \{ const l = sharedBackground\.latest\(\); return l \? backgroundModelOf\(l\.value\) : null; \}/);
-  assert.match(bodyOf(/function startTray\(\)/), /backgroundNow: \(\) => appBackgroundModelNow\(\),/);
-  // Home's cards read through it (homeWindowlessRows -> appBackgroundModel), so their read and the tray's are one
-  assert.match(MAIN, /async function homeWindowlessRows\(\) \{ return windowlessItems\(await appBackgroundModel\(\)\)\.map\(\(it\) => it\.row\); \}/);
+  // the kept read's LIST, made a model now (the tab ports are this moment's, so a session that got a tab since is not "windowless"),
+  // with the time it landed and whether the last read failed: the tray's age limit reads them (PR #267 Miguel Y2)
+  assert.match(MAIN, /function lastBackgroundModel\(\) \{ const l = sharedBackground\.latest\(\); return l \? \{ model: backgroundModelOf\(l\.value\), at: l\.at, failed: l\.failed \} : null; \}/);
+  const tray = bodyOf(/function startTray\(\)/);
+  assert.match(tray, /lastBackground: \(\) => lastBackgroundModel\(\),/);
+  // PR #267 Dexter 2: a Stop from the menu that ended a session drops its row from the kept list, and a read that starts after it follows
+  assert.match(tray, /backgroundStopped: \(row\) => \{ sharedBackground\.forget\(\(list\) => withoutHost\(list, row\)\); sharedBackground\.refresh\(\{ fresh: true \}\)\.catch\(\(\) => \{\}\); \},/);
+  assert.match(require('./main-source').mainOnly(), /const \{ listBackgroundHosts, installsBeside, identitiesIn, withoutHost \} = require\('\.\.\/host\/background-hosts'\);/);
+  // the tray's Stop hands back the outcome (the controller tells backgroundStopped only on an ended session)
+  assert.match(tray, /w\.focusWindow\(\);\s*return w\.backgroundActions\.stop\(row\)\.catch\(\(\) => null\);/);
+  // Home's cards read through it (homeWindowlessRows -> appBackgroundModel), so their read and the tray's are one; a forced Home refresh
+  // (after a Stop) asks it fresh, never the read in flight (PR #267 Dexter 1, Miguel Y1)
+  assert.match(MAIN, /async function homeWindowlessRows\(opts\) \{ return windowlessItems\(await appBackgroundModel\(opts\)\)\.map\(\(it\) => it\.row\); \}/);
+  assert.match(MAIN, /windowless: async \(\{ force \} = \{\}\) => \(await homeWindowlessRows\(\{ fresh: force === true \}\)\)\.map\(\(r\) => \(\{ cwd: r\.cwd \}\)\),/);
   // Home's Stop decides on a list it reads NOW (with its own `verified`), never a kept one
   assert.match(MAIN, /readList: \(\) => listBackground\(\),/);
 });

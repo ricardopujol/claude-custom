@@ -40,7 +40,7 @@
  * flips the pins and the order (PR #262 Dexter 5).
  *
  * deps: record { readFresh, pin, remove } (app/home-record.js), readRecents() -> Promise<list | null>, windows() -> the model's windows,
- * windowless() -> Promise<[{ cwd }]>, projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
+ * windowless({ force }) -> Promise<[{ cwd }]> (force: a read that starts after the ask, never one in flight), projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
  * closeWindow(root), showInExplorer(root), chooseFolder(), askStop(key), stopSessions(key, token), newLane(root, branch)
  * (app/home-actions.js) }, now(), log; optional defer(fn), onSourcesChanged().
  */
@@ -167,7 +167,8 @@ function createHomeController(deps) {
         }, (err) => log(`[main] home: the recents read failed: ${err && err.message}`)));
       }
       if (force || stale(sessionsAt)) {
-        reads.push(Promise.resolve().then(windowless).then((w) => { if (Array.isArray(w)) { sessions = w; sessionsAt = now(); } },
+        // `force` goes down: the read is shared with the tray, and a forced one must never be a read that started before (PR #267 Dexter 1)
+        reads.push(Promise.resolve().then(() => windowless({ force: force === true })).then((w) => { if (Array.isArray(w)) { sessions = w; sessionsAt = now(); } },
           (err) => log(`[main] home: the windowless sessions read failed: ${err && err.message}`)));
       }
       await Promise.all(reads);

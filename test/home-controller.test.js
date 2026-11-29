@@ -100,6 +100,36 @@ test('PR #265 Dexter 3, 5: the ask is main\'s: stop-ask answers the count and a 
   assert.deepStrictEqual(await t.c.act({ action: 'stop-ask', key: 'c:\\b' }), { ok: false, error: 'that card does not offer stop-sessions' });
 });
 
+// PR #267 Dexter 1 / Miguel Y1: the windowless read is shared with the tray (app/shared-read.js), so a forced refresh must SAY it is
+// forced: main then never hands it a read that started before the Stop.
+test('a forced refresh asks windowless() for a fresh read ({ force: true }); an unforced one does not', async () => {
+  const asks = [];
+  const t = rig({ windowless: async (opts) => { asks.push(opts); return []; } });
+  await t.c.refresh();
+  t.s.time += 1;
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(asks, [{ force: false }, { force: true }]);
+});
+
+test('after a Stop, the awaited re-read is a forced one: its windowless read is asked fresh', async () => {
+  const asks = [];
+  const calls = [];
+  const rec = rig({
+    windowless: async (opts) => { asks.push(opts); return calls.length ? [] : [{ cwd: 'C:\\a\\dev' }]; },
+    effects: {
+      open() {}, goTo() {}, closeWindow() {}, showInExplorer() {}, chooseFolder() {},
+      askStop: async () => ({ ok: true, token: 'tok', count: 1 }),
+      stopSessions: async () => { calls.push('stop'); return { ok: true, asked: 1, stopped: 1, kept: 0, texts: [] }; },
+      newLane: async () => ({ ok: true }),
+    },
+  });
+  await rec.c.refresh({ force: true });
+  asks.length = 0;
+  assert.strictEqual((await rec.c.act({ action: 'stop-sessions', key: 'c:\\a', token: 'tok' })).ok, true);
+  assert.deepStrictEqual(asks, [{ force: true }], 'the one re-read after the stop was asked fresh');
+  assert.strictEqual(rec.last().cards.find((c) => c.key === 'c:\\a').state, 'closed');
+});
+
 test('an ask main refused (no session now, a stop running) is said; the page gets no token', async () => {
   const { t } = stopRig(null, { askAnswer: { ok: false, error: 'no session of this project runs with no window now' } });
   await t.c.refresh({ force: true });
