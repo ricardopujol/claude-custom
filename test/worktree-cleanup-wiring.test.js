@@ -5,7 +5,21 @@
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const { cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle } = require('../app/worktree-cleanup');
+const { cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle, cleanupFence } = require('../app/worktree-cleanup');
+
+test('Dexter 12: ANY probe or headless switch fences the cleanup to the temp folder; only a run with none may clean anywhere', () => {
+  const keyOf2 = (p) => (typeof p === 'string' && p ? p.replace(/[\\/]+$/, '').toLowerCase() : null);
+  const real = 'C:\\Users\\ricar\\VibeCode\\viral\\feat-done';
+  const scratch = 'C:\\Temp\\cc-probe-x\\omega\\feat-done';
+  for (const k of ['CLAUDE_CUSTOM_TABS_PROBE', 'CLAUDE_CUSTOM_SCREENSHOT', 'CLAUDE_CUSTOM_VAULT_PROBE', 'CLAUDE_CUSTOM_TRAY_PROBE', 'CLAUDE_CUSTOM_ONE_WINDOW_PROBE', 'CLAUDE_CUSTOM_CANVAS_PROBE_HOSTS', 'CLAUDE_CUSTOM_SINGLE_INSTANCE_PROBE']) {
+    const allowed = cleanupFence({ [k]: '1' }, 'C:\\Temp', keyOf2);
+    assert.strictEqual(allowed(real), false, `${k}: never a real worktree`);
+    assert.strictEqual(allowed(scratch), true, `${k}: its own temp folder`);
+  }
+  assert.strictEqual(cleanupFence({ CLAUDE_CUSTOM_SCREENSHOT: '' }, 'C:\\Temp', keyOf2)(real), true, 'an empty switch is no switch');
+  assert.strictEqual(cleanupFence({ CLAUDE_CUSTOM_CONPTY: 'builtin' }, 'C:\\Temp', keyOf2)(real), true, 'a user setting is no probe');
+  assert.strictEqual(cleanupFence({}, 'C:\\Temp', keyOf2)(real), true);
+});
 
 test('Miguel Y3: recentsForIdle: not read yet is null; a list cut at its limit whose oldest row is inside the idle window is null', () => {
   const DAY = 86_400_000;
@@ -63,8 +77,9 @@ test('main wires the cleanup: the record\'s containers, fresh sessions, the real
   // PR #270 Dexter 1-3, Miguel B1: an idle spike goes through the skill's guards (host/remove-idle-spike.ps1) and the removal gate
   assert.match(MAIN, /removeSpike: \(o\) => cleanupOps\.removeSpike\(\{ path: o\.path, branch: o\.branch \}\),/);
   assert.doesNotMatch(MAIN, /removeSpikeWorktree/, 'never a plain git worktree remove');
-  // a probe (PROBE_PORT) may clean nothing outside the temp folder: never a real worktree
-  assert.match(MAIN, /allowed: PROBE_PORT \? allowedUnder\(os\.tmpdir\(\), normPath\) : \(\) => true,/);
+  // any probe or headless switch (PR #270 Dexter 12) fences the cleanup to the temp folder: never a real worktree
+  assert.match(MAIN, /allowed: cleanupFence\(process\.env, os\.tmpdir\(\), normPath\),/);
+  assert.doesNotMatch(MAIN, /allowed: PROBE_PORT/);
   assert.match(MAIN, /cleanup: worktreeCleanup,/);
   // PR #270 Dexter 10: sessions are matched to folders with the STRICT real-path key (null on an error, never the spelling)
   assert.match(MAIN, /now: \(\) => Date\.now\(\), keyOf: normPath, matchKeyOf: \(p\) => strictKeyOf\(p\),/);

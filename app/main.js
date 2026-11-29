@@ -33,7 +33,7 @@ const { createProjectLifecycle } = require('./project-lifecycle');
 const { anyWindowHidden, needsYouKeys, windowlessItems, hidesOnClose, startsHidden } = require('./tray-model');
 const { createHomeWindow } = require('./home-window');
 const { createHomeController, windowFacts, sessionFacts } = require('./home-controller');
-const { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle } = require('./worktree-cleanup');
+const { createWorktreeCleanup, cleanupProjects, cleanupSessions, recentsForIdle, cleanupFence } = require('./worktree-cleanup');
 const { IDLE_SPIKE_MS } = require('./worktree-cleanup-model');
 const { listProjectWorktrees, readWorktreeFacts, strictKeyOf } = require('../host/worktree-facts');
 const { createOps, scriptsDir } = require('../host/worktree-ops');
@@ -530,8 +530,9 @@ const worktreeCleanup = createWorktreeCleanup({
   }),
   remove: (p) => cleanupOps.remove({ path: p }),
   removeSpike: (o) => cleanupOps.removeSpike({ path: o.path, branch: o.branch }),
-  // a probe may clean nothing outside the temp folder: never one of Ricardo's real worktrees
-  allowed: PROBE_PORT ? allowedUnder(os.tmpdir(), normPath) : () => true,
+  // a run with ANY probe or headless switch may clean nothing outside the temp folder: never one of Ricardo's real worktrees
+  // (app/worktree-cleanup.js cleanupFence, PR #270 Dexter 12)
+  allowed: cleanupFence(process.env, os.tmpdir(), normPath),
   now: () => Date.now(), keyOf: normPath, matchKeyOf: (p) => strictKeyOf(p),
   log: (l) => console.log(l),
   onChange: () => { if (homeWindow.isOpen()) homeController.syncSoon(); },

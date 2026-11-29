@@ -266,4 +266,17 @@ function recentsForIdle(list, limit, now, idleMs) {
   return now - Math.min(...times) >= idleMs ? list : null;
 }
 
-module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle };
+/**
+ * Where the cleanup may remove anything (PR #270 Dexter 12): a run with ANY probe or headless switch (a non-empty
+ * CLAUDE_CUSTOM_*PROBE* or CLAUDE_CUSTOM_*SCREENSHOT* variable: the tabs, tray, vault, canvas, one-window and single-instance probes,
+ * the screenshot run) may clean nothing outside the temp folder, so a probe on real user data can never reach a real worktree. A run
+ * with none may clean anywhere.
+ */
+const PROBE_SWITCH = /^CLAUDE_CUSTOM_[A-Z0-9_]*(PROBE|SCREENSHOT)[A-Z0-9_]*$/;
+function cleanupFence(env, tempDir, keyOf) {
+  const e = env && typeof env === 'object' ? env : {};
+  const probe = Object.keys(e).some((k) => PROBE_SWITCH.test(k) && typeof e[k] === 'string' && e[k] !== '');
+  return probe ? allowedUnder(tempDir, keyOf) : () => true;
+}
+
+module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle, cleanupFence };
