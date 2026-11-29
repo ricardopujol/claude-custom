@@ -180,7 +180,9 @@ function createHomeController(deps) {
       }
       if (hold && held.size > 0 && !holdReadQueued) {
         holdReadQueued = true;
-        later(LEAVE_HOLD_MS, () => { holdReadQueued = false; if (held.size > 0) readSessionsSoon(); });
+        // a read in flight settles the card itself (its build queues the next timer): never a second read chained after it, which
+        // would meet a Stop's own read (two powershell.exe runs each, 5 s timeouts: measured in verify/probe-home.js 4b)
+        later(LEAVE_HOLD_MS, () => { holdReadQueued = false; if (held.size > 0 && !inFlight) readSessionsSoon(); });
       }
     }
     built = homeCards({

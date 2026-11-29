@@ -517,6 +517,21 @@ test('O1: its host still runs with a window count not yet 0: held, and read agai
   assert.strictEqual(t.timers.length, 0, 'nothing held: no read queued');
 });
 
+test('O1: the hold\'s timer reads nothing while a read is in flight (that read settles the card; its build queues the next timer)', async () => {
+  const t = holdRig();
+  await closeB(t);
+  t.s.time += LEAVE_HOLD_MS;
+  t.s.windowless = { windowless: [{ cwd: 'C:\\b\\dev' }], running: [{ cwd: 'C:\\b\\dev' }] };
+  const before = t.s.windowlessReads;
+  const forced = t.c.refresh({ force: true });        // Home shown: a read in flight when the timer fires
+  for (const [, fn] of t.timers.splice(0)) fn();
+  await forced;
+  for (let i = 0; i < 6; i++) await flush();
+  assert.strictEqual(t.s.windowlessReads - before, 1, 'one read, not a second one chained after it');
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'windowless');
+  assert.strictEqual(t.timers.length, 0, 'settled: nothing queued');
+});
+
 test('O1: a read after the close that lists no host of the project lets the card go (its sessions ended); opened again, it joins the end', async () => {
   const t = holdRig();
   await closeB(t, []);
