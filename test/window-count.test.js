@@ -23,6 +23,10 @@ const entries = async (targets, out) => {
 };
 
 // The English words netstat prints for a TCP row that is not an open connection (MIB_TCP_STATE), stated here on their own.
+// Built, not typed: a literal no-break space in source is invisible (test/renderer-scope.test.js).
+const NBSP = String.fromCharCode(0xa0);
+const O_UML = String.fromCharCode(0xd6);
+
 const NOT_OPEN_WORDS = ['LISTENING', 'CLOSED', 'SYN_SENT', 'SYN_RECEIVED', 'FIN_WAIT_1', 'FIN_WAIT_2', 'CLOSE_WAIT',
   'CLOSING', 'LAST_ACK', 'TIME_WAIT', 'DELETE_TCB'];
 
@@ -124,12 +128,12 @@ test('windowCounts: a listener, or a connection closing or not yet open, is not 
 // listed as "has a window".
 test('windowCounts: state text it does not know (a translated Windows), one word or several, counts as a window', async () => {
   const out = table(
-    row('127.0.0.1:7701', '0.0.0.0:0', 'ABHÖREN', 101),            // a translated LISTENING: still a listener (:0)
+    row('127.0.0.1:7701', '0.0.0.0:0', `ABH${O_UML}REN`, 101),            // a translated LISTENING: still a listener (:0)
     conn(7701, 50200, 101, 'HERGESTELLT'),                              // German ESTABLISHED
     conn(7701, 50201, 101, 'ESTABLECIDO'),                              // Spanish ESTABLISHED
     conn(7701, 50202, 101, 'established'),                              // case is not a meaning
     conn(7701, 50203, 101, 'EN ESPERA'),                                // two words (PR #268 Dexter 2 / Miguel Y1)
-    conn(7701, 50204, 101, 'SCHLIESSEN WARTEN'),                   // a no-break space, which \s also matches
+    conn(7701, 50204, 101, `SCHLIESSEN${NBSP}WARTEN`),                   // a no-break space, which \s also matches
   );
   assert.deepStrictEqual(await entries([{ pid: 101, port: 7701 }], out), [[101, 5]]);
 });
@@ -204,7 +208,7 @@ const PORTS = [7701, 7702, 50001];
 const PIDS = [101, 202, 303, 0];
 // Any text but a line break: a state is on one line. Empty after trimming is not a state netstat prints.
 const stateText = fc.oneof(
-  fc.constantFrom(...NOT_OPEN_WORDS, 'ESTABLISHED', 'HERGESTELLT', 'EN ESPERA', 'A B'),
+  fc.constantFrom(...NOT_OPEN_WORDS, 'ESTABLISHED', 'HERGESTELLT', 'EN ESPERA', `A${NBSP}B`),
   fc.string({ unit: 'binary', minLength: 1, maxLength: 12 }).map(s => s.replace(/[\r\n]/g, 'x')),
 ).filter(s => s.trim() !== '');
 const tcpRow = fc.record({
