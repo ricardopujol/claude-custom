@@ -6,7 +6,7 @@
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const { createHomeController, pagePayload, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS } = require('../app/home-controller');
+const { createHomeController, pagePayload, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS } = require('../app/home-controller');
 
 const keyOf = (p) => (typeof p === 'string' && p ? p.replace(/[\\/]+$/, '').toLowerCase() : null);
 const labelOf = (root) => String(root).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
@@ -493,10 +493,10 @@ test('O1: the filter never changes the kept order (the order is built from every
 
 // A host lists itself windowless 3 to over 10 s after its window went: the card stays in its slot, closed, while main reads the
 // sessions every LEAVE_HOLD_MS. The read answers { windowless, running } (running: every host, with a window or not).
-function holdRig() {
+function holdRig(over = {}) {
   const timers = [];
   const deferred = [];
-  const t = rig({ defer: (fn) => deferred.push(fn), later: (ms, fn) => timers.push([ms, fn]) });
+  const t = rig({ defer: (fn) => deferred.push(fn), later: (ms, fn) => timers.push([ms, fn]), ...over });
   t.s.record = { projects: [{ root: 'C:\\a', lastOpened: 1 }, { root: 'C:\\b', lastOpened: 1 }, { root: 'C:\\c', lastOpened: 1 }], pins: [], removed: [] };
   t.s.windowless = { windowless: [], running: [], told: true };
   return { ...t, timers, deferred };
@@ -584,6 +584,37 @@ test('Dexter R2-1: a doubt never hides a PROVEN row: a held card whose lane is p
   for (let ms = 0; ms <= LEAVE_HOLD_MAX_MS; ms += LEAVE_HOLD_MS) await tick(t, LEAVE_HOLD_MS);
   assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'still there after the hold cap: it is live, not held');
   assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless');
+});
+
+test('Dexter R2-2: a doubted project keeps its last proven rows KEPT_FACTS_MAX_MS (5 min) after the read that proved them, then follows the read', async () => {
+  const t = holdRig();
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\dev' }], running: [{ cwd: 'C:\\a\\dev' }], unknown: [], told: true };
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless');
+  assert.strictEqual(KEPT_FACTS_MAX_MS, 5 * 60_000);
+  // its host died and a protected process took its pid: every read now doubts a\dev and proves no row of a
+  t.s.windowless = { windowless: [], running: [], unknown: [{ cwd: 'C:\\a\\dev' }], told: true };
+  t.s.time += KEPT_FACTS_MAX_MS - 1;
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless', 'within the limit: the last facts stand');
+  t.s.time += 1;
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'closed', 'past it: a follows the read (no session), so Stop and Remove work again');
+  assert.deepStrictEqual(openKeys(t.last()), []);
+});
+
+test('Dexter R2-3: a doubt that names no folder tells nothing about ANY card: every card follows the read (Stop\'s rule)', async () => {
+  const modelOf = (l) => ({ items: l.rows.map((row) => ({ row })) });
+  const windowlessOf = (m) => m.items.filter((it) => it.row.windows === 0);
+  const t = holdRig({ windowless: async () => t.s.answer });
+  t.s.answer = sessionFacts({ rows: [{ cwd: 'C:\\b\\dev', windows: 0 }], verified: true, doubts: [] }, modelOf, windowlessOf);
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'windowless');
+  // an unreadable host file (a deny ACL) on every read: { install, cwd: null, file }
+  t.s.answer = sessionFacts({ rows: [{ cwd: 'C:\\c\\dev', windows: 0 }], verified: false, doubts: [{ install: 'X', cwd: null, file: 'X\\.harness\\hosts\\1.json' }] }, modelOf, windowlessOf);
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'closed', 'b ended: it follows the read');
+  assert.strictEqual(stateOf(t.last(), 'c:\\c'), 'windowless', 'c started: it shows');
 });
 
 test('Miguel Y4: while a card is held, every sessions read asks a FRESH one (never a shared read that started before the close)', async () => {
@@ -681,8 +712,10 @@ test('Dexter 1: sessionFacts: a doubt or an unread window count makes ITS projec
     { windowless: [{ cwd: 'C:\\a' }], running: [{ cwd: 'C:\\a' }], unknown: [{ cwd: 'C:\\z\\dev' }], told: true }, 'the doubt is about z only');
   assert.deepStrictEqual(facts(list([], false, [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\b\\dev' }])).unknown, [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\b\\dev' }],
     'an OS timeout (startTimes null): every claim is a doubt, so every project is unknown');
-  assert.strictEqual(facts(list([], false, [{ cwd: null }])).told, false, 'a doubt that names no folder: nothing to go on');
-  assert.strictEqual(facts(list([], false)).told, false, 'unverified with no doubt named');
+  // Dexter R2-3: a doubt that names no folder tells nothing about ANY card (Stop's rule): every card follows the read
+  assert.deepStrictEqual(facts(list([{ cwd: 'C:\a', windows: 0 }], false, [{ cwd: null, file: 'x.json' }])),
+    { windowless: [{ cwd: 'C:\a' }], running: [{ cwd: 'C:\a' }], unknown: [], told: true }, 'a doubt that names no folder');
+  assert.strictEqual(facts(list([], false)).told, true, 'unverified with no doubt named: the rows as read');
   assert.deepStrictEqual(facts(list([{ cwd: 'C:\\a', windows: null }])),
     { windowless: [], running: [{ cwd: 'C:\\a' }], unknown: [{ cwd: 'C:\\a' }], told: true }, 'a window count that timed out (null is never 0)');
   assert.strictEqual(facts(null).told, false);

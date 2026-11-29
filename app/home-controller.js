@@ -64,6 +64,9 @@ const RECENTS_MAX_AGE_MS = 60_000;
 // read every LEAVE_HOLD_MS while a card is held (never at once: each read costs two powershell.exe runs), at most LEAVE_HOLD_MAX_MS.
 const LEAVE_HOLD_MS = 10_000;
 const LEAVE_HOLD_MAX_MS = 60_000;
+// PR #269 Dexter R2-2: how long a doubted project keeps its last proven rows after the read that proved them (a design default:
+// a host that died windowless, whose pid a protected process took, would else show "1 session" until a reboot)
+const KEPT_FACTS_MAX_MS = 5 * 60_000;
 const MAX_FILTER = 200;
 const EMPTY_TEXT = 'No projects yet. Choose a folder to open one.';
 const WIRED_ACTIONS = Object.freeze(['open', 'go-to', 'close-window', 'pin', 'unpin', 'remove', 'show-in-explorer', 'stop-sessions', 'new-lane']);
@@ -113,7 +116,8 @@ function windowFacts(projectWindows, needsYouKeys) {
  * the rule Stop already uses (app/home-actions.js: a doubt counts against the folder it names):
  *   unknown   the folders of the read's doubts (host/background-hosts.js), and of every row whose window count could not be read
  *             (null, never a 0): those projects keep the cards' last facts, everything else follows the read
- *   told      false when the read is unverified and a doubt names no folder (or there is no doubt to go on): nothing changes
+ *   told      false only when there is no list at all. A doubt that names no folder tells nothing about ANY card (PR #269 Dexter
+ *             R2-3, Stop's rule): it is left out, and every card follows the read.
  * Measured on Raider: every read carried one doubt about another install's host, so "unverified means nothing" froze Home.
  *   list         listBackground()'s { rows, verified, doubts }
  *   modelOf      list -> { items: [{ row }] } (main's backgroundModelOf)
@@ -124,7 +128,7 @@ function sessionFacts(list, modelOf, windowlessOf) {
   const rows = Array.isArray(list.rows) ? list.rows : [];
   const doubts = Array.isArray(list.doubts) ? list.doubts : [];
   const named = (d) => isObj(d) && typeof d.cwd === 'string' && d.cwd;
-  const told = list.verified === true || (doubts.length > 0 && doubts.every(named));
+  const told = true;
   const m = modelOf(list);
   const cwds = (items) => (Array.isArray(items) ? items : []).filter((it) => it && isObj(it.row) && typeof it.row.cwd === 'string')
     .map((it) => ({ cwd: it.row.cwd }));
@@ -166,6 +170,7 @@ function createHomeController(deps) {
   let sessionsDirty = false;   // the next refresh reads the sessions, fresh or not
   let sessionsReadFrom = null; // when the last sessions read that answered a list started
   let runningKeys = null;      // the card keys with a running host at that read, or null (not told)
+  const provenAt = new Map();  // card key -> clock() at the start of the last read that proved its windowless rows (Dexter R2-2)
   let shown = true;            // false from closed() until main syncs or refreshes again
   let stopReads = 0;           // a Stop's own host-list reads in flight (an ask, a stop): the hold reads none meanwhile (Dexter 3)
 
@@ -304,7 +309,11 @@ function createHomeController(deps) {
           // PR #269 Dexter R2-1: a doubt only ADDS "maybe running" for its folder; it never hides a row the read PROVES (a doubt is about
           // one claim, one pid). Every proven row is used as read; a doubted project keeps its last rows only where no proven row of it is.
           const proven = new Set(list.map(keyOfRow).filter((k) => k !== null));
-          sessions = [...list, ...sessions.filter((r) => { const k = keyOfRow(r); return unsure.has(k) && !proven.has(k); })];
+          // ...and only for KEPT_FACTS_MAX_MS after the read that proved them (Dexter R2-2); then it follows the read
+          const kept = (k) => unsure.has(k) && !proven.has(k) && provenAt.has(k) && from - provenAt.get(k) < KEPT_FACTS_MAX_MS;
+          sessions = [...list, ...sessions.filter((r) => kept(keyOfRow(r)))];
+          for (const k of proven) provenAt.set(k, from);
+          for (const k of [...provenAt.keys()]) if (!proven.has(k) && !kept(k)) provenAt.delete(k);
           runningKeys = isObj(w) && Array.isArray(w.running) ? new Set([...keysOfRows(w.running), ...unsure]) : null;
           sessionsAt = now();
           sessionsReadFrom = from;
@@ -444,4 +453,4 @@ function createHomeController(deps) {
   return { sync, syncSoon, track, refresh, act, model, closed };
 }
 
-module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, MAX_FILTER, NOT_WRITTEN };
+module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS, MAX_FILTER, NOT_WRITTEN };
