@@ -1,0 +1,209 @@
+'use strict';
+/**
+ * app/worktree-cleanup.js: W-PR2's effects with EVERY fact and effect faked. No test here runs git, touches a folder, or can reach a
+ * real worktree: remove() and removeSpike() are recorders.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const { createWorktreeCleanup } = require('../app/worktree-cleanup');
+
+const keyOf = (p) => (typeof p === 'string' && p ? p.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase() : null);
+const DAY = 86_400_000;
+const NOW = Date.UTC(2026, 10, 29, 12);
+const done = { marker: true, brief: false, dirty: 0, lastCommitAt: NOW - DAY };
+const row = (name, over = {}) => ({ path: `C:\\p\\${name}`, branch: name === 'dev' ? 'develop' : name.replace('-', '/'), isDev: name === 'dev', locked: false, prunable: false, ...over });
+const flush = () => new Promise((r) => setImmediate(r));
+
+function rig(over = {}) {
+  const s = {
+    rows: [row('dev'), row('feat-a'), row('feat-b')],
+    facts: { 'c:\\p\\feat-a': { ...done }, 'c:\\p\\feat-b': { ...done, dirty: 2 } },
+    sessions: { tabs: [], hosts: { ok: true, rows: [], doubts: [] } },
+    removed: [], spikesRemoved: [], kept: {}, changes: 0, removeAnswer: () => ({ ok: true }), inFlight: 0, maxInFlight: 0,
+  };
+  const c = createWorktreeCleanup({
+    projects: () => [{ key: 'c:\\p', container: 'C:\\p' }],
+    list: async () => s.rows.map((r) => ({ ...r })),
+    facts: async (r) => ({ ...(s.facts[keyOf(r.path)] || { marker: false, brief: false, dirty: 0, lastCommitAt: null }) }),
+    sessions: async () => s.sessions,
+    recents: () => [],
+    keep: () => s.kept,
+    setKeep: (k, at) => { s.kept = { ...s.kept, [k]: at }; },
+    remove: async (p) => {
+      s.inFlight++; s.maxInFlight = Math.max(s.maxInFlight, s.inFlight);
+      await flush();
+      s.inFlight--;
+      s.removed.push(p);
+      return s.removeAnswer(p);
+    },
+    removeSpike: async ({ path }) => { s.spikesRemoved.push(path); return { ok: true }; },
+    allowed: () => true,
+    now: () => NOW, keyOf, log: () => {}, onChange: () => { s.changes++; },
+    ...over,
+  });
+  return { c, s };
+}
+
+test('a scan removes the finished worktree and lists the blocked one with its reason; dev is never asked', async () => {
+  const t = rig();
+  await t.c.scan();
+  assert.deepStrictEqual(t.s.removed, ['C:\\p\\feat-a']);
+  assert.deepStrictEqual(t.c.linesFor('c:\\p'), {
+    removed: ['Removed feat/a: merged, nothing unsaved.'],
+    blocked: ['feat/b is merged but has 2 unsaved files.'],
+    spikes: [],
+  });
+  assert.ok(t.s.changes > 0, 'Home is told');
+});
+
+test('removals run ONE at a time, never two at once', async () => {
+  const t = rig();
+  t.s.rows = [row('dev'), row('feat-a'), row('feat-b'), row('feat-c')];
+  t.s.facts = { 'c:\\p\\feat-a': done, 'c:\\p\\feat-b': done, 'c:\\p\\feat-c': done };
+  await t.c.scan();
+  assert.strictEqual(t.s.removed.length, 3);
+  assert.strictEqual(t.s.maxInFlight, 1);
+});
+
+test('each worktree is checked AGAIN right before its removal: a file saved or a session started meanwhile stops it', async () => {
+  const t = rig();
+  t.s.rows = [row('dev'), row('feat-a'), row('feat-c')];
+  t.s.facts = { 'c:\\p\\feat-a': done, 'c:\\p\\feat-c': done };
+  let calls = 0;
+  t.c = createWorktreeCleanup({
+    projects: () => [{ key: 'c:\\p', container: 'C:\\p' }],
+    list: async () => t.s.rows,
+    facts: async (r) => (keyOf(r.path) === 'c:\\p\\feat-c' && ++calls > 1 ? { ...done, dirty: 1 } : { ...done }),
+    sessions: async () => t.s.sessions, recents: () => [], keep: () => ({}), setKeep() {},
+    remove: async (p) => { t.s.removed.push(p); return { ok: true }; }, removeSpike: async () => ({ ok: true }),
+    allowed: () => true, now: () => NOW, keyOf, log: () => {}, onChange() {},
+  });
+  await t.c.scan();
+  assert.deepStrictEqual(t.s.removed, ['C:\\p\\feat-a'], 'feat-c got an unsaved file between the plan and its removal');
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').blocked, ['feat/c is merged but has 1 unsaved file.']);
+});
+
+test('the remover\'s own refusal is a blocked line with its words; its failure or timeout too; nothing is retried at once', async () => {
+  const t = rig();
+  t.s.removeAnswer = () => ({ ok: false, kept: true, reason: 'kept: the branch still has a handoff brief' });
+  await t.c.scan();
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').blocked, ['feat/b is merged but has 2 unsaved files.', 'feat/a is merged but was not removed: kept: the branch still has a handoff brief.']);
+  const u = rig();
+  u.s.removeAnswer = () => ({ ok: false, error: "remove-worktree.ps1 didn't finish in time; it may still be running, and the tab closes if it removes the folder." });
+  await u.c.scan();
+  assert.match(u.c.linesFor('c:\\p').blocked[1], /^feat\/a is merged but was not removed: remove-worktree\.ps1 didn't finish in time/);
+  assert.deepStrictEqual(u.c.linesFor('c:\\p').removed, []);
+});
+
+test('a path the guard does not allow is never handed to the remover (the probe allows only its own scratch folder)', async () => {
+  const t = rig({ allowed: () => false });
+  await t.c.scan();
+  assert.deepStrictEqual(t.s.removed, []);
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').blocked, ['feat/b is merged but has 2 unsaved files.', 'feat/a is merged but was not removed: it is outside the folders this Jiandu may clean.']);
+});
+
+test('a dev folder is never handed to the remover, even with facts that say finished and no isDev flag', async () => {
+  const t = rig();
+  t.s.rows = [row('dev', { isDev: false, branch: 'feat/x' })];
+  t.s.facts = { 'c:\\p\\dev': done };
+  await t.c.scan();
+  assert.deepStrictEqual(t.s.removed, []);
+});
+
+test('a project whose worktree list could not be read is left as it was', async () => {
+  const t = rig({ list: async () => null });
+  await t.c.scan();
+  assert.deepStrictEqual(t.s.removed, []);
+  assert.strictEqual(t.c.linesFor('c:\\p'), null);
+});
+
+test('a scan asked while one runs runs once more after it, not twice at once', async () => {
+  const t = rig();
+  const a = t.c.scan();
+  const b = t.c.scan();
+  const c = t.c.scan();
+  await Promise.all([a, b, c]);
+  assert.strictEqual(t.s.maxInFlight, 1);
+  assert.deepStrictEqual(t.s.removed, ['C:\\p\\feat-a', 'C:\\p\\feat-a'], 'the second scan asks again (the remover answers "already removed" in real life)');
+});
+
+test('clearRemoved: the Removed lines go (Home shown again: the design default); blocked and spikes stay', async () => {
+  const t = rig();
+  await t.c.scan();
+  t.c.clearRemoved();
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').removed, []);
+  assert.strictEqual(t.c.linesFor('c:\\p').blocked.length, 1);
+});
+
+// ---- W4: the idle spike offer --------------------------------------------------------------------------------------------------
+function spikeRig(over = {}) {
+  const t = rig(over);
+  t.s.rows = [row('dev'), row('spike-z')];
+  t.s.facts = { 'c:\\p\\spike-z': { marker: false, brief: false, dirty: 0, lastCommitAt: NOW - 17 * DAY } };
+  return t;
+}
+
+test('W4: an idle spike is offered "Remove spike/z? (idle 17 days)"; nothing is removed by itself', async () => {
+  const t = spikeRig();
+  await t.c.scan();
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').spikes, [{ branch: 'spike/z', path: 'C:\\p\\spike-z', idleDays: 17, text: 'Remove spike/z? (idle 17 days)' }]);
+  assert.deepStrictEqual(t.s.removed, []);
+  assert.deepStrictEqual(t.s.spikesRemoved, []);
+});
+
+test('W4: Keep remembers the spike (uiStore) and hides the offer', async () => {
+  const t = spikeRig();
+  await t.c.scan();
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'keep'), { ok: true });
+  assert.deepStrictEqual(t.s.kept, { 'c:\\p\\spike-z': NOW });
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').spikes, []);
+  await t.c.scan();
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').spikes, [], 'still hidden at the next scan');
+});
+
+test('W4: Remove checks again first: unsaved files or a running session refuse it, with the reason; nothing is removed', async () => {
+  const t = spikeRig();
+  await t.c.scan();
+  t.s.facts['c:\\p\\spike-z'] = { ...t.s.facts['c:\\p\\spike-z'], dirty: 1 };
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z has 1 unsaved file' });
+  t.s.facts['c:\\p\\spike-z'].dirty = 0;
+  t.s.sessions = { tabs: ['C:\\p\\spike-z'], hosts: { ok: true, rows: [], doubts: [] } };
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z has a running session' });
+  assert.deepStrictEqual(t.s.spikesRemoved, []);
+});
+
+test('W4: Remove on a clean, quiet spike removes its folder (the branch stays) and says so', async () => {
+  const t = spikeRig();
+  await t.c.scan();
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: true });
+  assert.deepStrictEqual(t.s.spikesRemoved, ['C:\\p\\spike-z']);
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').spikes, []);
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').removed, ['Removed spike/z: idle, nothing unsaved. Its branch stays.']);
+});
+
+test('W4: only a spike Home offered, by its exact path; anything else is refused', async () => {
+  const t = spikeRig();
+  await t.c.scan();
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\feat-a', 'remove'), { ok: false, error: 'no such spike offer' });
+  assert.deepStrictEqual(await t.c.spike('c:\\q', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'no such spike offer' });
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'delete'), { ok: false, error: 'no such spike action' });
+  assert.deepStrictEqual(t.s.spikesRemoved, []);
+});
+
+test('the guards hold on their own: a WRONG plan that says "remove dev" still never reaches the remover', async () => {
+  const wrong = ({ worktrees }) => worktrees.map((w) => ({ path: w.path, branch: w.branch, kind: 'remove' }));
+  const t = rig({ plan: wrong });
+  t.s.rows = [row('dev'), row('dev', { isDev: false, branch: 'feat/x', path: 'C:\\p\\dev\\' })];
+  t.s.facts = { 'c:\\p\\dev': done };
+  await t.c.scan();
+  assert.deepStrictEqual(t.s.removed, []);
+});
+
+test('dev\'s facts are never even read for a cleanup (its flag, or its folder name)', async () => {
+  const read = [];
+  const t = rig({ facts: async (r) => { read.push(r.path); return { ...done }; } });
+  t.s.rows = [row('dev'), row('dev', { isDev: false, branch: 'feat/x', path: 'C:\\p\\dev\\' }), row('feat-a')];
+  await t.c.scan();
+  assert.ok(read.every((p) => !/[\\/]dev[\\/]?$/i.test(p)), JSON.stringify(read));
+  assert.ok(read.includes('C:\\p\\feat-a'));
+});

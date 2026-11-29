@@ -1,0 +1,169 @@
+'use strict';
+/**
+ * W-PR2's effects (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md W1-W5, §2): finished worktrees leave the disk by themselves, blocked
+ * ones are listed with their reason, idle spikes are offered Remove / Keep. The decisions are app/worktree-cleanup-model.js's; this
+ * reads the facts, calls the removers, and keeps each project's lines for Home's card. No Electron: main hands in every fact and
+ * effect, so no test here can reach a real worktree.
+ *
+ *   createWorktreeCleanup(deps) -> { scan(), linesFor(key), clearRemoved(), spike(key, path, action) }
+ *     scan()          every project main lists (the Home record's containers): its worktrees, their facts, one plan; then each
+ *                     finished worktree, ONE AT A TIME, is checked AGAIN (its facts and every session, read fresh) and only then
+ *                     handed to the remover (remove-worktree.ps1, which checks again under its own lock). A scan asked while one
+ *                     runs runs once more after it. A project whose worktree list could not be read keeps its lines.
+ *     linesFor(key)   { removed: [text], blocked: [text], spikes: [{ branch, path, idleDays, text }] } | null
+ *     clearRemoved()  the "Removed ..." lines go (Home shown again: the design's default); blocked lines and spikes stay
+ *     spike(key, path, 'keep' | 'remove')
+ *                     only a spike this project is offering, by its exact path. keep: remembered (setKeep), the offer goes.
+ *                     remove: checked again first (unsaved files, a session: refused with the reason), then its folder only
+ *                     (removeSpike: git worktree remove without --force; the branch stays)
+ *
+ * NEVER: a dev folder (the model's flag and name rule, and again here), a path `allowed()` refuses (the probe allows its own scratch
+ * folder only), two removals at once (one chain for every removal), a removal on facts older than the removal.
+ *
+ * deps: projects() -> [{ key, container }], list(container) -> Promise<rows | null> (host/worktree-facts.js listProjectWorktrees),
+ * facts(row, dev) -> Promise<facts> (readWorktreeFacts), sessions() -> Promise<{ tabs, hosts }>, recents() -> rows, keep() -> {},
+ * setKeep(key, at), remove(path) -> Promise<host/worktree-ops.js parseRemove's answer>, removeSpike({ dev, path }) -> Promise<{ ok }>,
+ * allowed(path) -> bool, now(), keyOf, log, onChange(); optional plan (the model; a test seam).
+ */
+
+const path = require('path');
+const { planCleanup: planModel, blockersOf, sessionsState } = require('./worktree-cleanup-model');
+
+const isDevPath = (p) => typeof p !== 'string' || /[\\/]dev[\\/]?$/i.test(p);
+const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
+
+function createWorktreeCleanup(deps) {
+  const { projects, list, facts, sessions, recents, keep, setKeep, remove, removeSpike, allowed, now, keyOf } = deps;
+  const log = deps.log || (() => {});
+  // the model (app/worktree-cleanup-model.js); a test hands in a wrong one to prove the guards below hold on their own
+  const planCleanup = typeof deps.plan === 'function' ? deps.plan : planModel;
+  const changed = () => { try { deps.onChange(); } catch (err) { log(`[main] cleanup: onChange threw: ${err && err.message}`); } };
+  const lines = new Map();      // project key -> { removed, blocked, spikes }
+  let scanning = null;
+  let again = false;
+  let chain = Promise.resolve(); // EVERY removal goes through it: never two at once
+
+  const serial = (fn) => { const run = chain.then(fn, fn); chain = run.catch(() => {}); return run; };
+  const linesOf = (key) => { if (!lines.has(key)) lines.set(key, { removed: [], blocked: [], spikes: [] }); return lines.get(key); };
+  const safeRecents = () => { try { const r = recents(); return Array.isArray(r) ? r : []; } catch { return []; } };
+  const safeKeep = () => { try { const k = keep(); return k && typeof k === 'object' ? k : {}; } catch { return {}; } };
+  const readSessions = async () => { try { return await sessions(); } catch { return null; } };
+  const readFacts = async (r, dev) => { try { return await facts(r, dev); } catch { return null; } };
+
+  // one worktree's plan, on facts and sessions read NOW
+  async function freshPlan(r, dev) {
+    const [f, s] = await Promise.all([readFacts(r, dev), readSessions()]);
+    const key = keyOf(r.path);
+    return { plan: planCleanup({ worktrees: [r], facts: f ? { [key]: f } : {}, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf })[0] || null, f, s };
+  }
+
+  async function removeOne(r, dev, out) {
+    const { plan } = await freshPlan(r, dev);
+    if (!plan || plan.kind !== 'remove') {
+      if (plan && plan.kind === 'blocked') out.blocked.push(`${r.branch} is merged but ${plan.reason}.`);
+      return;
+    }
+    let ok = false;
+    try { ok = allowed(r.path) === true; } catch { ok = false; }
+    if (!ok || isDevPath(r.path)) {
+      out.blocked.push(`${r.branch} is merged but was not removed: it is outside the folders this Jiandu may clean.`);
+      return;
+    }
+    let res;
+    try { res = await remove(r.path); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
+    if (res && res.ok === true) {
+      out.removed.push(`Removed ${r.branch}: merged, nothing unsaved.`);
+      log(`[main] cleanup: removed ${r.path} (${r.branch})`);
+      return;
+    }
+    const why = res && typeof res.reason === 'string' && res.reason ? res.reason : res && typeof res.error === 'string' && res.error ? res.error : 'the remover gave no answer';
+    out.blocked.push(sentence(`${r.branch} is merged but was not removed: ${why.replace(/\.+$/, '')}`));
+    log(`[main] cleanup: ${r.path} not removed: ${why}`);
+  }
+
+  async function scanProject(p) {
+    const rows = await Promise.resolve().then(() => list(p.container)).catch(() => null);
+    if (!Array.isArray(rows)) return;
+    const dev = path.join(p.container, 'dev');
+    const s = await readSessions();
+    const fs = {};
+    for (const r of rows) {
+      if (!r || r.isDev === true || isDevPath(r.path) || typeof r.branch !== 'string') continue;
+      const f = await readFacts(r, dev);
+      if (f) fs[keyOf(r.path)] = f;
+    }
+    const plan = planCleanup({ worktrees: rows, facts: fs, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf });
+    const prev = lines.get(p.key);
+    const out = { removed: prev ? prev.removed.slice() : [], blocked: [], spikes: [] };
+    for (const item of plan) {
+      if (item.kind === 'blocked') out.blocked.push(`${item.branch} is merged but ${item.reason}.`);
+      if (item.kind === 'spike') out.spikes.push({ branch: item.branch, path: item.path, dev, idleDays: item.idleDays, text: `Remove ${item.branch}? (idle ${item.idleDays} day${item.idleDays === 1 ? '' : 's'})` });
+    }
+    for (const item of plan) {
+      if (item.kind !== 'remove') continue;
+      const r = rows.find((x) => x.path === item.path);
+      await serial(() => removeOne(r, dev, out));
+    }
+    lines.set(p.key, out);
+    changed();
+  }
+
+  async function runScan() {
+    let list0 = [];
+    try { list0 = projects(); } catch { list0 = []; }
+    for (const p of Array.isArray(list0) ? list0 : []) {
+      if (!p || typeof p.key !== 'string' || typeof p.container !== 'string') continue;
+      try { await scanProject(p); } catch (err) { log(`[main] cleanup: the scan of ${p.container} failed: ${err && err.message}`); }
+    }
+  }
+
+  function scan() {
+    if (scanning) { again = true; return scanning; }
+    scanning = (async () => {
+      do { again = false; await runScan(); } while (again);
+    })().finally(() => { scanning = null; });
+    return scanning;
+  }
+
+  function linesFor(key) {
+    const l = lines.get(key);
+    return l ? { removed: l.removed.slice(), blocked: l.blocked.slice(), spikes: l.spikes.map(({ dev, ...rest }) => rest) } : null;
+  }
+
+  function clearRemoved() { for (const l of lines.values()) l.removed = []; }
+
+  async function spike(key, p, action) {
+    if (action !== 'keep' && action !== 'remove') return { ok: false, error: 'no such spike action' };
+    const l = lines.get(key);
+    const offer = l && typeof p === 'string' ? l.spikes.find((x) => x.path === p) : null;
+    if (!offer) return { ok: false, error: 'no such spike offer' };
+    if (action === 'keep') {
+      try { setKeep(keyOf(offer.path), now()); } catch (err) { return { ok: false, error: `the Keep was not saved: ${err && err.message}` }; }
+      l.spikes = l.spikes.filter((x) => x !== offer);
+      changed();
+      return { ok: true };
+    }
+    return serial(async () => {
+      const r = { path: offer.path, branch: offer.branch, isDev: false, locked: false, prunable: false };
+      const [f, s] = await Promise.all([readFacts(r, offer.dev), readSessions()]);
+      const { known, running } = sessionsState(s, offer.path, keyOf);
+      const reasons = blockersOf({ dirty: f ? f.dirty : null, running, sessionsKnown: known, locked: false });
+      if (reasons.length > 0) return { ok: false, error: `${offer.branch} ${reasons[0]}` };
+      let ok = false;
+      try { ok = allowed(offer.path) === true; } catch { ok = false; }
+      if (!ok || isDevPath(offer.path)) return { ok: false, error: `${offer.branch} is outside the folders this Jiandu may clean` };
+      let res;
+      try { res = await removeSpike({ dev: offer.dev, path: offer.path }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
+      if (!res || res.ok !== true) return { ok: false, error: res && typeof res.error === 'string' && res.error ? res.error : 'the spike was not removed' };
+      l.spikes = l.spikes.filter((x) => x !== offer);
+      l.removed.push(`Removed ${offer.branch}: idle, nothing unsaved. Its branch stays.`);
+      log(`[main] cleanup: removed the idle spike ${offer.path} (${offer.branch}); its branch stays`);
+      changed();
+      return { ok: true };
+    });
+  }
+
+  return { scan, linesFor, clearRemoved, spike };
+}
+
+module.exports = { createWorktreeCleanup };
