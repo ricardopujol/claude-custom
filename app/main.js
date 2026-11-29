@@ -479,7 +479,12 @@ const homeWindow = createHomeWindow({
   log: (l) => console.log(l),
 });
 // The sessions with no window, as host rows: ONE read for the cards' counts and for Stop's choice (app/home-actions.js selectRows).
-async function homeWindowlessRows() { return windowlessItems(await appBackgroundModel()).map((it) => it.row); }
+// O1: the same read's every running host too (with a window or not), so a card held after its window closed knows when its sessions
+// ended (app/home-controller.js).
+async function homeSessionRows() {
+  const m = await appBackgroundModel();
+  return { windowless: windowlessItems(m).map((it) => it.row), running: (m && Array.isArray(m.items) ? m.items : []).filter((it) => it && it.row).map((it) => it.row) };
+}
 const homeActions = createHomeActions({
   // the raw list (with `verified`), then the same menu model and windowless filter the cards count through
   readList: () => listBackground(),
@@ -496,7 +501,7 @@ const homeController = createHomeController({
   readRecents: () => readRecentsOffThread({ projectsDir: readSeams(process.env).projectsDir || undefined, limit: HOME_RECENTS }),
   // each LIVE project window's tabs, needs and lanes (app/home-controller.js windowFacts; a dead registered window is closed: Dexter 8)
   windows: () => windowFacts(registry.list(), needsYouKeys),
-  windowless: async () => (await homeWindowlessRows()).map((r) => ({ cwd: r.cwd })),
+  windowless: async () => { const r = await homeSessionRows(); const cwds = (rows) => rows.map((row) => ({ cwd: row.cwd })); return { windowless: cwds(r.windowless), running: cwds(r.running) }; },
   projectOf: homePaths.projectOf, exists: homePaths.exists, keyOf: normPath, labelOf: (root) => projectLabel(root),
   push: (payload) => homeWindow.send(payload),
   onSourcesChanged: () => homePaths.clear(),

@@ -24,6 +24,9 @@
  *   6c New lane on B: a form on the card, a name typed; the stand-in new-worktree.ps1 makes B\feat-probe-lane, B's window opens on it
  *      and the card says so; B's window then closes from Home
  *   6d (PR #265) a real double click (mouse input) on B's Stop its sessions: only the question shows, nothing stops
+ *   O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md, "Open now"): B (windowless) in Open now, C and D in Other projects; Open on D,
+ *      then on C: each joins the END of Open now (B, D, C) though H7 would put the newest first, and C keeps its place in Other
+ *      projects meanwhile; Close window on D, whose session runs on: D keeps its slot (B, D, C, not B, C, D); C's window closes
  *
  * SAFE. Scratch projects in a temp folder (never dev\), the hosts' `claude` is cmd.exe (CLAUDE_CUSTOM_BIN), Claude Code's history is an empty
  * temp folder (CLAUDE_CUSTOM_GIT_PROJECTS_DIR), the UI state (the Home record, app.json, the crash record) is the probe's own folder, and
@@ -213,15 +216,25 @@ const windowsOf = async (app) => { const r = await command(app, { cmd: 'windows'
 const runKeys = new Set();
 const ours = (h) => (h && h.dom ? h.dom.cards.filter((c) => runKeys.has(c.key)) : []);
 const keysOf = (h) => ours(h).map((c) => c.key);
+// O1: B, C and D, by section, in the page's order
+const o1Keys = new Set();
+const o1Section = (h, s) => (h && h.dom ? h.dom.cards.filter((c) => o1Keys.has(c.key) && c.section === s).map((c) => c.key) : []);
 
 async function main() {
   const A = makeProject('alpha');
   const B = makeProject('beta');
   runKeys.add(A.key);
   runKeys.add(B.key);
+  // O1's own two projects, older than A and B; the checks before O1 look at A and B only (`ours`)
+  const C = makeProject('gamma');
+  const D = makeProject('delta');
+  o1Keys.add(B.key);
+  o1Keys.add(C.key);
+  o1Keys.add(D.key);
   const now = Date.now();
   fs.writeFileSync(path.join(uiState, 'home-projects.json'), JSON.stringify({
-    version: 1, projects: [{ root: A.container, lastOpened: now - 1000 }, { root: B.container, lastOpened: now - 2000 }], pins: [], removed: [],
+    version: 1, projects: [{ root: A.container, lastOpened: now - 1000 }, { root: B.container, lastOpened: now - 2000 },
+      { root: C.container, lastOpened: now - 3000 }, { root: D.container, lastOpened: now - 4000 }], pins: [], removed: [],
   }));
 
   // 1
@@ -281,10 +294,11 @@ async function main() {
       strip: ((await command(app, { cmd: 'state', window: aRoot })) || {}).stripDom }));
 
   // 3c (Dexter 1): A's window keeps the process while Home is closed
-  const typedZz = await command(app, { cmd: 'homeType', text: 'zz' });
+  // '#none#': the temp folder's random name is letters and digits, so it can never hold the text (a run's folder was "...-zzhxym")
+  const typedZz = await command(app, { cmd: 'homeType', text: '#none#' });
   // 30 s (PR #265 Miguel G7): right after 3b, main is busy with A's host start and the windowless reads
   const h3c = await waitFor(async () => { const h = await homeOf(app); return h && h.dom && h.dom.empty ? h : null; }, 30000, 200);
-  check('3c: a filter that matches nothing says so', !!h3c && /No project matches "zz"/.test(h3c.dom.empty),
+  check('3c: a filter that matches nothing says so', !!h3c && /No project matches "#none#"/.test(h3c.dom.empty),
     JSON.stringify({ typed: typedZz, dom: h3c ? h3c.dom : ((await homeOf(app)) || {}).dom }));
   await command(app, { cmd: 'homeClose' });
   const shut = await waitFor(async () => { const h = await command(app, { cmd: 'home' }); return h && h.ok && h.open === false ? h : null; }, 10000, 200);
@@ -298,12 +312,14 @@ async function main() {
   const closed = await command(app, { cmd: 'homeClick', key: A.key, act: 'close-window' });
   check('4: a real click on Close window', !!closed && closed.ok === true, JSON.stringify(closed));
   const w4 = await waitFor(async () => { const w = await windowsOf(app); return w && w.windows.length === 0 ? w : null; }, 60000, 500);
+  const closedAt4 = Date.now();
   check('4: ...the project window closed and left the registry', !!w4, JSON.stringify(await windowsOf(app)));
   await sleep(1500);
   const h4 = await homeOf(app);
   check('4: ...Home and the process stay', !app.exited && !!h4 && h4.open === true, app.out.slice(-400));
   const c4 = h4 && h4.dom ? h4.dom.cards.find((x) => x.key === A.key) : null;
-  check('4: ...and the card is closed again', !!c4 && c4.state === 'closed', JSON.stringify(c4));
+  // O1: Home reads the sessions again when a window closes, so the card may already say its session runs on with no window
+  check('4: ...and the card has no window again', !!c4 && (c4.state === 'closed' || c4.state === '1 session, no window'), JSON.stringify(c4));
 
   // 4b (H-PR3, H8): A's session outlived its window. Home shown again reads the windowless sessions: A has one.
   const aHostPid = aHost && Number.isInteger(aHost.pid) ? aHost.pid : null;
@@ -316,9 +332,10 @@ async function main() {
     const c = await cardA();
     return c && c.state === '1 session, no window' ? c : null;
   }, 60000, 1000);
-  check('4b: A\'s session runs with no window, and its card says so', !!w4b, JSON.stringify(await cardA()));
+  check('4b: A\'s session runs with no window, and its card says so', !!w4b, `${Date.now() - closedAt4} ms after the close; ${JSON.stringify(await cardA())}`);
   await command(app, { cmd: 'homeClick', key: A.key, act: 'stop-sessions' });
-  const asked = await waitFor(async () => { const c = await cardA(); return c && c.ask ? c : null; }, 5000, 200);
+  // 20 s: the ask reads the hosts (two powershells), and since O1 Home also reads the sessions again after a window closes
+  const asked = await waitFor(async () => { const c = await cardA(); return c && c.ask ? c : null; }, 20000, 200);
   check('4b: Stop its sessions asks on the card first (H8, no popup)', !!asked && asked.ask === 'Stop 1 session in alpha?', JSON.stringify(asked || (await cardA())));
   await command(app, { cmd: 'homeClick', key: A.key, act: 'stop-cancel' });
   await sleep(2000);
@@ -326,7 +343,7 @@ async function main() {
   check('4b: ...Cancel stops nothing: no question, the session and its host still there',
     !!kept && !kept.ask && kept.state === '1 session, no window' && aHostPid !== null && alive(aHostPid), JSON.stringify(kept));
   await command(app, { cmd: 'homeClick', key: A.key, act: 'stop-sessions' });
-  await waitFor(async () => { const c = await cardA(); return c && c.ask ? c : null; }, 5000, 200);
+  await waitFor(async () => { const c = await cardA(); return c && c.ask ? c : null; }, 20000, 200);
   const stop = await command(app, { cmd: 'homeClick', key: A.key, act: 'stop-confirm' });
   check('4b: a real click on Stop', !!stop && stop.ok === true, JSON.stringify(stop));
   const stopped = await waitFor(async () => { const c = await cardA(); return c && c.note === 'Stopped 1 session.' && c.state === 'closed' ? c : null; }, 90000, 500);
@@ -344,8 +361,9 @@ async function main() {
 
   // 6
   await command(app, { cmd: 'homeClick', key: B.key, act: 'pin' });
-  const h6 = await waitFor(async () => { const h = await homeOf(app); return h && h.dom && h.dom.cards[0] && h.dom.cards[0].key === B.key ? h : null; }, 10000, 200);
-  check('6: Pin puts the card first, marked pinned', !!h6 && /\bpinned\b/.test(h6.dom.cards[0].cls), JSON.stringify(h6 && h6.dom.cards));
+  // ours: a host another lane's probe left running is a windowless card of its own, now in "Open now" above every closed card (O1)
+  const h6 = await waitFor(async () => { const h = await homeOf(app); const o = ours(h); return o[0] && o[0].key === B.key ? h : null; }, 10000, 200);
+  check('6: Pin puts the card first, marked pinned', !!h6 && /\bpinned\b/.test(ours(h6)[0].cls), JSON.stringify(h6 && h6.dom.cards));
   const rec = readJson(path.join(uiState, 'home-projects.json'));
   check('6: ...and the pin is in the record', !!rec && Array.isArray(rec.pins) && rec.pins.some((p) => normPath(p) === B.key), JSON.stringify(rec));
 
@@ -398,6 +416,65 @@ async function main() {
   const rec6 = readJson(path.join(uiState, 'home-projects.json'));
   check('6b: ...the record has it removed, and its folder is still there',
     !!rec6 && Array.isArray(rec6.removed) && rec6.removed.some((p) => normPath(p) === A.key) && fs.existsSync(A.dev), JSON.stringify(rec6));
+
+  // O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): B runs windowless (6d), so it is in Open now; C and D are closed, in Other
+  // projects by H7 (C the more recent). Open on D (the least recent: H7 would now put it FIRST, its lastOpened the newest) must put
+  // it at the END of Open now. A window closing while its session runs on keeps its card in its slot: D's (B, D either way), then
+  // B's, which tells: without the hold B would leave Open now and come back after D.
+  const openRoots = async () => { const w = await windowsOf(app); return w && Array.isArray(w.windows) ? w.windows.map((x) => normPath(x.root)) : []; };
+  const cardOf = (h, key) => (h && h.dom ? h.dom.cards.find((x) => x.key === key) || null : null);
+  const sameKeys = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const hostsNamed = (name) => hostsOfThisRun().filter((id) => new RegExp(`[\\\\/]${name}([\\\\/]|$)`, 'i').test(id.cwd)).map((id) => ({ pid: id.pid, alive: alive(id.pid) }));
+  const hO = await waitFor(async () => { const h = await homeOf(app); return sameKeys(o1Section(h, 'open'), [B.key]) ? h : null; }, 20000, 300);
+  check('O1: two sections: B (windowless) in Open now, C then D in Other projects, each section with its head',
+    !!hO && sameKeys(o1Section(hO, 'other'), [C.key, D.key]) && /^Open now · \d+$/.test(hO.dom.heads[0] || '')
+      && /^Other projects · \d+$/.test(hO.dom.heads[1] || ''), JSON.stringify(hO ? { cards: hO.dom.cards, heads: hO.dom.heads } : ((await homeOf(app)) || {}).dom));
+  await command(app, { cmd: 'homeClick', key: D.key, act: 'open' });
+  const wD = await waitFor(async () => ((await openRoots()).includes(D.key) ? true : null), 120000, 500);
+  check('O1: Open on D opens its window', wD === true, JSON.stringify(await windowsOf(app)));
+  const hD = await waitFor(async () => { const h = await homeOf(app); return sameKeys(o1Section(h, 'open'), [B.key, D.key]) ? h : null; }, 20000, 300);
+  check('O1: ...D joins the END of Open now (B keeps its place), C keeps its place in Other projects',
+    !!hD && sameKeys(o1Section(hD, 'other'), [C.key]), JSON.stringify(((await homeOf(app)) || {}).dom));
+
+  // D's window, the only one, closes once its session is up (its host, its tab page and terminal: as 3b): it runs on, as A's in 4b
+  const winRootOf = async (key) => { const w = await windowsOf(app); const x = w && Array.isArray(w.windows) ? w.windows.find((y) => normPath(y.root) === key) : null; return x ? x.root : undefined; };
+  const termUp = async (key) => { const st = await command(app, { cmd: 'state', window: await winRootOf(key) }); const v = st && st.viewDom; return v && v.hasTerm === true && v.xterm > 0 ? true : null; };
+  const dHost = await waitFor(() => hostsOfThisRun().find((id) => normPath(id.cwd) === normPath(D.dev)) || null, 60000, 500);
+  const dUp = await waitFor(() => termUp(D.key), 60000, 300);
+  check('O1: ...D\'s session is up (its host, its terminal)', !!dHost && dUp === true, JSON.stringify(hostsNamed('delta')));
+  await sleep(1500);
+  await command(app, { cmd: 'homeClick', key: D.key, act: 'close-window' });
+  const goneD = await waitFor(async () => ((await openRoots()).length === 0 ? true : null), 60000, 300);
+  const closedAtD = Date.now();
+  const heldD = await homeOf(app);
+  check('O1: Close window on D: right away, D stays in its Open now slot (held while main reads its sessions)',
+    goneD === true && sameKeys(o1Section(heldD, 'open'), [B.key, D.key]), JSON.stringify(heldD && heldD.dom));
+  const runsD = await waitFor(async () => { const h = await homeOf(app); const d = cardOf(h, D.key); return d && d.state === '1 session, no window' && sameKeys(o1Section(h, 'open'), [B.key, D.key]) ? h : null; }, 70000, 300);
+  check('O1: ...then D says its session runs with no window, still in its slot', !!runsD,
+    `${Date.now() - closedAtD} ms after the close; hosts ${JSON.stringify(hostsNamed('delta'))}; ${JSON.stringify(((await homeOf(app)) || {}).dom)}`);
+
+  // B gets a window again (Open on a windowless card) and keeps its slot; then its window, the only one, closes
+  await command(app, { cmd: 'homeClick', key: B.key, act: 'open' });
+  const wB = await waitFor(async () => ((await openRoots()).includes(B.key) ? true : null), 120000, 500);
+  const hB = await waitFor(async () => { const h = await homeOf(app); const b = cardOf(h, B.key); return b && /^open/.test(b.state) && sameKeys(o1Section(h, 'open'), [B.key, D.key]) ? h : null; }, 20000, 300);
+  check('O1: Open on windowless B gives it a window, and B keeps its slot (first)', wB === true && !!hB, JSON.stringify(((await homeOf(app)) || {}).dom));
+  const bUp = await waitFor(() => termUp(B.key), 60000, 300);
+  check('O1: ...B\'s window has its terminal up', bUp === true);
+  await sleep(1500);
+  await command(app, { cmd: 'homeClick', key: B.key, act: 'close-window' });
+  const goneB = await waitFor(async () => ((await openRoots()).length === 0 ? true : null), 60000, 300);
+  const closedAtB = Date.now();
+  const sawOrder = [];
+  const runsB = await waitFor(async () => {
+    const h = await homeOf(app);
+    const o = o1Section(h, 'open');
+    if (!sawOrder.length || !sameKeys(sawOrder[sawOrder.length - 1], o)) sawOrder.push(o);
+    const b = cardOf(h, B.key);
+    return b && /sessions?, no window$/.test(b.state) && sameKeys(o, [B.key, D.key]) ? h : null;
+  }, 70000, 300);
+  check('O1: Close window on B: B never leaves its slot; its sessions run on with no window, and Open now is B, D (not D, B)',
+    goneB === true && !!runsB && sawOrder.every((o) => sameKeys(o, [B.key, D.key])),
+    `${Date.now() - closedAtB} ms after the close; Open now seen as ${JSON.stringify(sawOrder)}; hosts ${JSON.stringify(hostsNamed('beta'))}`);
 
   // 7
   const bye = await command(app, { cmd: 'homeClose' });

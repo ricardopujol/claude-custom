@@ -7,8 +7,8 @@
  *     sync()      build the cards (app/home-model.js homeCards) from the record, the cached recents, the windows and the cached windowless
  *                 sessions, and push the page its payload. Main calls it at every shell change (windowsChanged) while Home is open.
  *                 O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): every build carries Open now's order of entry to the next. A
- *                 card whose window closed stays in its slot, closed, until the sessions are read again LEAVE_HOLD_MS later, so a
- *                 project that runs on windowless never jumps to the end (nor out of Open now and back).
+ *                 card whose window closed stays in its slot, closed, while the sessions are read again (every LEAVE_HOLD_MS, at
+ *                 most LEAVE_HOLD_MAX_MS), so a project that runs on windowless never jumps to the end (nor out of Open now and back).
  *     track()     Home is not open: the same build, to keep the order of entry, with no push and no sessions read.
  *     syncSoon()  sync() once in the next turn, however many times it is asked in this one (`defer`, setImmediate). Main calls it at the
  *                 tray's other sync moment, every strip push, so "needs you" and the tab counts are live (PR #263 Miguel Y1).
@@ -44,7 +44,7 @@
  * flips the pins and the order (PR #262 Dexter 5).
  *
  * deps: record { readFresh, pin, remove } (app/home-record.js), readRecents() -> Promise<list | null>, windows() -> the model's windows,
- * windowless() -> Promise<[{ cwd }]>, projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
+ * windowless() -> Promise<[{ cwd }] | { windowless: [{ cwd }], running: [{ cwd }] }> (running: every host, window or not), projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
  * closeWindow(root), showInExplorer(root), chooseFolder(), askStop(key), stopSessions(key, token), newLane(root, branch)
  * (app/home-actions.js) }, now(), log; optional defer(fn), later(ms, fn) (an unref'd setTimeout), onSourcesChanged().
  */
@@ -54,10 +54,11 @@ const { homeCards, filterCards, nextOpenOrder, sessionKeyOf } = require('./home-
 const { checkBranch } = require('../host/worktree-ops');
 
 const RECENTS_MAX_AGE_MS = 60_000;
-// O1: how long a card whose window closed keeps its Open now slot while main reads whether its sessions run on. A host lists itself
-// windowless 3 to 8 s after its window went (measured in a real window, verify/probe-home.js 4b), so the sessions are read once,
-// LEAVE_HOLD_MS after the close (one read: each costs two powershell.exe runs); a read that started that late settles the card.
+// O1: a card whose window closed keeps its Open now slot while main reads whether its sessions run on. A host lists itself
+// windowless 3 to over 10 s after its window went (measured in a real window, verify/probe-home.js 4b and O1), so the sessions are
+// read every LEAVE_HOLD_MS while a card is held (never at once: each read costs two powershell.exe runs), at most LEAVE_HOLD_MAX_MS.
 const LEAVE_HOLD_MS = 10_000;
+const LEAVE_HOLD_MAX_MS = 60_000;
 const MAX_FILTER = 200;
 const EMPTY_TEXT = 'No projects yet. Choose a folder to open one.';
 const WIRED_ACTIONS = Object.freeze(['open', 'go-to', 'close-window', 'pin', 'unpin', 'remove', 'show-in-explorer', 'stop-sessions', 'new-lane']);
@@ -128,6 +129,8 @@ function createHomeController(deps) {
   const held = new Map();      // key -> when its window closed: its slot waits for a sessions read (build)
   let sessionsDirty = false;   // the next refresh reads the sessions, fresh or not
   let sessionsReadFrom = null; // when the last sessions read that answered a list started
+  let runningKeys = null;      // the card keys with a running host at that read, or null (not told)
+  let holdReadQueued = false;  // the next LEAVE_HOLD_MS read for a held card is queued
 
   function readRecord() {
     let r = null;
@@ -136,15 +139,20 @@ function createHomeController(deps) {
     return lastGood || EMPTY_RECORD();
   }
 
+  // The card keys of host rows ([{ cwd }]), by the rule the cards count windowless sessions by (sessionKeyOf).
+  const keysOfRows = (rows) => new Set((Array.isArray(rows) ? rows : []).filter((s) => isObj(s) && typeof s.cwd === 'string' && s.cwd)
+    .map((s) => sessionKeyOf(s.cwd, { projectOf, keyOf })).filter((k) => k !== null));
+
   // A sessions read once the refresh in flight (if any) is done; `sessionsDirty` makes it read the sessions whatever their age.
   const readSessionsSoon = () => { sessionsDirty = true; Promise.resolve(inFlight).catch(() => {}).then(() => refresh()).catch(() => {}); };
 
   // O1: Open now's order of entry, from build to build (homeCards takes it, nextOpenOrder gives the next). A windows read that threw
   // shows every card closed for that build, so it changes neither the order nor the windowed set.
   // `hold` (Home is open): a card whose window just closed may run on windowless, which the cached sessions do not know yet (a host
-  // lists itself windowless 3 to 8 s after its window went). It is held from the build that sees the window gone: it stays in its
-  // Open now slot, closed (homeCards `holding`), and the sessions are read once more LEAVE_HOLD_MS later. It is let go when it is
-  // live again, or after a read that started LEAVE_HOLD_MS or more after the close (then it goes to Other projects).
+  // lists itself windowless 3 to over 10 s after its window went, measured). It is held from the build that sees the window gone: it
+  // stays in its Open now slot, closed (homeCards `holding`), and the sessions are read every LEAVE_HOLD_MS while anything is held.
+  // It is let go (to Other projects) when it is live again, when a read that started after the close lists no running host of its
+  // project (its sessions ended with the window), or LEAVE_HOLD_MAX_MS after the close.
   function build({ hold = true } = {}) {
     let wins = [];
     let winsRead = true;
@@ -158,17 +166,21 @@ function createHomeController(deps) {
       }
       const left = [...lastWindowed].filter((k) => !nowWindowed.has(k));
       lastWindowed = nowWindowed;
-      if (hold && left.length > 0) {
+      if (hold) {
         const at = now();
         for (const k of left) if (!held.has(k)) held.set(k, at);
-        later(LEAVE_HOLD_MS, () => { if (held.size > 0) readSessionsSoon(); });
       }
-      // let go: live again (a window, or a windowless session by the rule the cards count by), or a read settled it
-      const windowlessKeys = new Set((Array.isArray(sessions) ? sessions : []).filter((s) => isObj(s) && typeof s.cwd === 'string' && s.cwd)
-        .map((s) => sessionKeyOf(s.cwd, { projectOf, keyOf })));
+      // let go: live again (a window, or a windowless session by the rule the cards count by), its sessions ended, or the limit
+      const windowlessKeys = keysOfRows(sessions);
       for (const [k, leftAt] of held) {
-        const settled = sessionsReadFrom !== null && sessionsReadFrom - leftAt >= LEAVE_HOLD_MS;
-        if (nowWindowed.has(k) || windowlessKeys.has(k) || settled) held.delete(k);
+        const readSince = sessionsReadFrom !== null && sessionsReadFrom > leftAt;
+        const ended = readSince && runningKeys !== null && !runningKeys.has(k);
+        const limit = sessionsReadFrom !== null && sessionsReadFrom - leftAt >= LEAVE_HOLD_MAX_MS;
+        if (nowWindowed.has(k) || windowlessKeys.has(k) || ended || limit) held.delete(k);
+      }
+      if (hold && held.size > 0 && !holdReadQueued) {
+        holdReadQueued = true;
+        later(LEAVE_HOLD_MS, () => { holdReadQueued = false; if (held.size > 0) readSessionsSoon(); });
       }
     }
     built = homeCards({
@@ -225,8 +237,15 @@ function createHomeController(deps) {
         sessionsDirty = false;
         const from = now();
         // a held slot is weighed against when the read STARTED (build); a failed read keeps the last list and releases nothing
-        reads.push(Promise.resolve().then(windowless).then((w) => { if (Array.isArray(w)) { sessions = w; sessionsAt = now(); sessionsReadFrom = from; } },
-          (err) => log(`[main] home: the windowless sessions read failed: ${err && err.message}`)));
+        // a list (the windowless rows), or { windowless, running } (O1: every running host too, so a hold knows a session ended)
+        reads.push(Promise.resolve().then(windowless).then((w) => {
+          const list = Array.isArray(w) ? w : isObj(w) && Array.isArray(w.windowless) ? w.windowless : null;
+          if (list === null) return;
+          sessions = list;
+          runningKeys = isObj(w) && Array.isArray(w.running) ? keysOfRows(w.running) : null;
+          sessionsAt = now();
+          sessionsReadFrom = from;
+        }, (err) => log(`[main] home: the windowless sessions read failed: ${err && err.message}`)));
       }
       await Promise.all(reads);
       if (force || pathsOf(recents, 'path') + pathsOf(sessions, 'cwd') !== before) sourcesChanged();
@@ -355,4 +374,4 @@ function createHomeController(deps) {
   return { sync, syncSoon, track, refresh, act, model, closed };
 }
 
-module.exports = { createHomeController, pagePayload, windowFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, MAX_FILTER, NOT_WRITTEN };
+module.exports = { createHomeController, pagePayload, windowFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, MAX_FILTER, NOT_WRITTEN };
