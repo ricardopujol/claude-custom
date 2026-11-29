@@ -288,6 +288,25 @@ test('Dexter 9 B: a spike removed while a scan replaced the lines leaves the CUR
   assert.ok(l.removed.includes('Removed spike/z: idle, nothing unsaved. Its branch stays.'), JSON.stringify(l));
 });
 
+test('Miguel Y4: a scan reads the sessions ONCE, and only when some worktree is merged; each removal still reads them fresh', async () => {
+  let reads = 0;
+  const projects = () => [{ key: 'c:\\p', container: 'C:\\p' }, { key: 'c:\\q', container: 'C:\\q' }];
+  const quiet = rig({ projects, sessions: async () => { reads++; return { tabs: [], hosts: { ok: true, rows: [], doubts: [] } }; } });
+  quiet.s.facts = {};                                 // nothing merged anywhere
+  await quiet.c.scan();
+  assert.strictEqual(reads, 0, 'no merged worktree: no powershell for the sessions');
+  reads = 0;
+  const busy = rig({
+    projects,
+    list: async (container) => [row('dev'), { ...row('feat-a'), path: `${container}\\feat-a` }],
+    sessions: async () => { reads++; return { tabs: [], hosts: { ok: true, rows: [], doubts: [] } }; },
+  });
+  busy.s.facts = { 'c:\\p\\feat-a': done, 'c:\\q\\feat-a': done };
+  await busy.c.scan();
+  assert.strictEqual(busy.s.removed.length, 2);
+  assert.strictEqual(reads, 1 + 2, 'one for the scan, one fresh per removal');
+});
+
 test('Miguel G6: "already removed" adds no Removed line, and a line never repeats', async () => {
   const t = rig();
   t.s.removeAnswer = () => ({ ok: true, already: true });

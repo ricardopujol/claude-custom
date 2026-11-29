@@ -94,17 +94,19 @@ function createWorktreeCleanup(deps) {
     log(`[main] cleanup: ${r.path} not removed: ${why}`);
   }
 
-  async function scanProject(p) {
+  async function scanProject(p, sessionsOnce) {
     const rows = await Promise.resolve().then(() => list(p.container)).catch(() => null);
     if (!Array.isArray(rows)) return;
     const dev = path.join(p.container, 'dev');
-    const s = await readSessions();
     const fs = {};
     for (const r of rows) {
       if (!r || r.isDev === true || isDevPath(r.path) || typeof r.branch !== 'string') continue;
       const f = await readFacts(r, dev);
       if (f) fs[keyOf(r.path)] = f;
     }
+    // PR #270 Miguel Y4: the sessions (two powershell.exe runs) are read once per scan, and only when a merged worktree needs them;
+    // each removal still reads them fresh right before it
+    const s = Object.values(fs).some((f) => f && f.marker === true) ? await sessionsOnce() : null;
     const plan = planCleanup({ worktrees: rows, facts: fs, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf });
     const out = { blocked: [], spikes: [] };
     for (const item of plan) {
@@ -123,9 +125,11 @@ function createWorktreeCleanup(deps) {
   async function runScan() {
     let list0 = [];
     try { list0 = projects(); } catch { list0 = []; }
+    let read = null;
+    const sessionsOnce = () => { if (!read) read = readSessions(); return read; };
     for (const p of Array.isArray(list0) ? list0 : []) {
       if (!p || typeof p.key !== 'string' || typeof p.container !== 'string') continue;
-      try { await scanProject(p); } catch (err) { log(`[main] cleanup: the scan of ${p.container} failed: ${err && err.message}`); }
+      try { await scanProject(p, sessionsOnce); } catch (err) { log(`[main] cleanup: the scan of ${p.container} failed: ${err && err.message}`); }
     }
   }
 
