@@ -34,7 +34,7 @@ const { anyWindowHidden, needsYouKeys, windowlessItems, hidesOnClose, startsHidd
 const { createHomeWindow } = require('./home-window');
 const { createHomeController, windowFacts, sessionFacts } = require('./home-controller');
 const { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder } = require('./worktree-cleanup');
-const { listProjectWorktrees, readWorktreeFacts, removeSpikeWorktree } = require('../host/worktree-facts');
+const { listProjectWorktrees, readWorktreeFacts } = require('../host/worktree-facts');
 const { createOps, scriptsDir } = require('../host/worktree-ops');
 const { createProjectRecords } = require('./project-records');
 const { armQuitWatchdog } = require('./quit-watchdog');
@@ -528,7 +528,7 @@ const worktreeCleanup = createWorktreeCleanup({
     return { ...p, keptSpikes: { ...(p.keptSpikes && typeof p.keptSpikes === 'object' ? p.keptSpikes : {}), [k]: at } };
   }),
   remove: (p) => cleanupOps.remove({ path: p }),
-  removeSpike: (o) => removeSpikeWorktree(o),
+  removeSpike: (o) => cleanupOps.removeSpike({ path: o.path, branch: o.branch }),
   // a probe may clean nothing outside the temp folder: never one of Ricardo's real worktrees
   allowed: PROBE_PORT ? allowedUnder(os.tmpdir(), normPath) : () => true,
   now: () => Date.now(), keyOf: normPath,

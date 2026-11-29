@@ -11,9 +11,6 @@
  *       dirty         uncommitted + untracked files (`git status --porcelain --untracked-files=all`, host/close-safety.js's args)
  *       lastCommitAt  the last commit's time, ms
  *     A read that failed is null, never false or 0 (the model reads null as "not finished" or "blocked").
- *   removeSpikeWorktree({ dev, path }, { run }) -> { ok } | { ok: false, error }
- *       `git worktree remove <path>` from dev, WITHOUT --force: git itself refuses a folder with modified or untracked files. The
- *       branch stays (its commits are not lost). Never dev. Its runner has NO timeout: a removal is never killed half way.
  *
  * Reads never take an optional lock (GIT_OPTIONAL_LOCKS=0, as host/close-safety.js), so a read cannot make a commit fail.
  */
@@ -70,16 +67,6 @@ async function readWorktreeFacts({ path: wt, branch, dev } = {}, { run = makeGit
   return { marker: markerFact, brief: typeof briefThere === 'boolean' ? briefThere : null, dirty, lastCommitAt };
 }
 
-async function removeSpikeWorktree({ dev, path: wt } = {}, { run = makeGit({ timeout: 0 }) } = {}) {
-  if (typeof dev !== 'string' || !dev || typeof wt !== 'string' || !wt) return { ok: false, error: 'no worktree to remove' };
-  if (samePath(dev, wt) || /[\\/]dev[\\/]?$/i.test(wt)) return { ok: false, error: 'dev is never removed' };
-  try {
-    await run(['worktree', 'remove', wt], dev);
-    return { ok: true };
-  } catch (err) {
-    const line = String((err && err.stderr) || (err && err.message) || err).trim().split(/\r?\n/).filter(Boolean).pop() || 'git worktree remove failed';
-    return { ok: false, error: line };
-  }
-}
-
-module.exports = { readWorktreeFacts, listProjectWorktrees, removeSpikeWorktree, briefName, makeGit, READ_TIMEOUT_MS };
+// PR #270 Dexter 1-3, Miguel B1: an idle spike is never removed with a plain `git worktree remove` here; it goes through the skill's
+// guards (host/remove-idle-spike.ps1, host/worktree-ops.js removeSpike).
+module.exports = { readWorktreeFacts, listProjectWorktrees, briefName, makeGit, READ_TIMEOUT_MS };

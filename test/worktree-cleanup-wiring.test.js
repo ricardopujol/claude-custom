@@ -44,7 +44,9 @@ test('main wires the cleanup: the record\'s containers, fresh sessions, the real
   // every tab of every window, and a host list read AFTER the ask (never the tray's read in flight)
   assert.match(MAIN, /sessions: async \(\) => cleanupSessions\(await sharedBackground\.refresh\(\{ fresh: true \}\)\.catch\(\(\) => null\), registry\.list\(\)\.flatMap\(\(p\) => \(p\.tabShell \? p\.tabShell\.snapshot\(\)\.tabs : \[\]\)\)\),/);
   assert.match(MAIN, /remove: \(p\) => cleanupOps\.remove\(\{ path: p \}\),/);
-  assert.match(MAIN, /removeSpike: \(o\) => removeSpikeWorktree\(o\),/);
+  // PR #270 Dexter 1-3, Miguel B1: an idle spike goes through the skill's guards (host/remove-idle-spike.ps1) and the removal gate
+  assert.match(MAIN, /removeSpike: \(o\) => cleanupOps\.removeSpike\(\{ path: o\.path, branch: o\.branch \}\),/);
+  assert.doesNotMatch(MAIN, /removeSpikeWorktree/, 'never a plain git worktree remove');
   // a probe (PROBE_PORT) may clean nothing outside the temp folder: never a real worktree
   assert.match(MAIN, /allowed: PROBE_PORT \? allowedUnder\(os\.tmpdir\(\), normPath\) : \(\) => true,/);
   assert.match(MAIN, /cleanup: worktreeCleanup,/);

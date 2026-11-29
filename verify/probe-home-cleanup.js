@@ -91,6 +91,10 @@ fs.writeFileSync(path.join(scriptsDir, 'remove-worktree.ps1'), [
   '[Console]::Out.WriteLine("removed: $full")',
   'exit 0',
 ].join('\r\n') + '\r\n');
+// PR #270: an idle spike is removed by host/remove-idle-spike.ps1, which dot-sources the skill's Worktree.ps1 for its guards. The
+// installed one is copied here, so the probe runs the REAL guards (links unlinked, ignored files refused, the folder-in-use check)
+// on its own scratch repo.
+fs.copyFileSync(path.join(require(path.join(ROOT, 'host', 'worktree-ops')).scriptsDir({}), 'Worktree.ps1'), path.join(scriptsDir, 'Worktree.ps1'));
 for (const name of ['new-worktree.ps1', 'setup-worktree.ps1']) {
   fs.writeFileSync(path.join(scriptsDir, name), 'param([string]$Project, [string]$Branch, [string]$Path)\r\n[Console]::Error.WriteLine("not used by this probe"); exit 1\r\n');
 }

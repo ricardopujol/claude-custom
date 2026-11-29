@@ -14,15 +14,18 @@
  *     clearRemoved()  the "Removed ..." lines go (Home shown again: the design's default); blocked lines and spikes stay
  *     spike(key, path, 'keep' | 'remove')
  *                     only a spike this project is offering, by its exact path. keep: remembered (setKeep), the offer goes.
- *                     remove: checked again first (unsaved files, a session: refused with the reason), then its folder only
- *                     (removeSpike: git worktree remove without --force; the branch stays)
+ *                     remove: the folder listed and planned AGAIN (the same branch, still idle: PR #270 Dexter 5), unsaved files
+ *                     and sessions checked, then its folder only, through the skill's guards (removeSpike: host/worktree-ops.js
+ *                     removeSpike, host/remove-idle-spike.ps1: directory links unlinked first, ignored files and nested worktrees
+ *                     refused, the folder-in-use check under the folder's lock; the branch stays: PR #270 Dexter 1-3, Miguel B1)
  *
- * NEVER: a dev folder (the model's flag and name rule, and again here), a path `allowed()` refuses (the probe allows its own scratch
- * folder only), two removals at once (one chain for every removal), a removal on facts older than the removal.
+ * NEVER: a dev folder (the model's flag and name rule, and again here), a path `allowed()` refuses (in a probe, main allows nothing
+ * outside the temp folder: PR #270 Miguel G2), two removals at once (one chain here, and host/worktree-ops.js's process-wide gate for
+ * every remover), a removal on facts older than the removal.
  *
  * deps: projects() -> [{ key, container }], list(container) -> Promise<rows | null> (host/worktree-facts.js listProjectWorktrees),
  * facts(row, dev) -> Promise<facts> (readWorktreeFacts), sessions() -> Promise<{ tabs, hosts }>, recents() -> rows, keep() -> {},
- * setKeep(key, at), remove(path) -> Promise<host/worktree-ops.js parseRemove's answer>, removeSpike({ dev, path }) -> Promise<{ ok }>,
+ * setKeep(key, at), remove(path) -> Promise<host/worktree-ops.js parseRemove's answer>, removeSpike({ dev, path, branch }) -> Promise<{ ok }>,
  * allowed(path) -> bool, now(), keyOf, log, onChange(); optional plan (the model; a test seam).
  */
 
@@ -97,7 +100,7 @@ function createWorktreeCleanup(deps) {
     const out = { removed: prev ? prev.removed.slice() : [], blocked: [], spikes: [] };
     for (const item of plan) {
       if (item.kind === 'blocked') out.blocked.push(`${item.branch} is merged but ${item.reason}.`);
-      if (item.kind === 'spike') out.spikes.push({ branch: item.branch, path: item.path, dev, idleDays: item.idleDays, text: `Remove ${item.branch}? (idle ${item.idleDays} day${item.idleDays === 1 ? '' : 's'})` });
+      if (item.kind === 'spike') out.spikes.push({ branch: item.branch, path: item.path, dev, container: p.container, idleDays: item.idleDays, text: `Remove ${item.branch}? (idle ${item.idleDays} day${item.idleDays === 1 ? '' : 's'})` });
     }
     for (const item of plan) {
       if (item.kind !== 'remove') continue;
@@ -127,7 +130,7 @@ function createWorktreeCleanup(deps) {
 
   function linesFor(key) {
     const l = lines.get(key);
-    return l ? { removed: l.removed.slice(), blocked: l.blocked.slice(), spikes: l.spikes.map(({ dev, ...rest }) => rest) } : null;
+    return l ? { removed: l.removed.slice(), blocked: l.blocked.slice(), spikes: l.spikes.map(({ dev, container, ...rest }) => rest) } : null;
   }
 
   function clearRemoved() { for (const l of lines.values()) l.removed = []; }
@@ -144,8 +147,14 @@ function createWorktreeCleanup(deps) {
       return { ok: true };
     }
     return serial(async () => {
-      const r = { path: offer.path, branch: offer.branch, isDev: false, locked: false, prunable: false };
-      const [f, s] = await Promise.all([readFacts(r, offer.dev), readSessions()]);
+      // PR #270 Dexter 5: the offer is as old as the scan that made it. The folder is listed AGAIN (the branch it holds now: another
+      // one, or a detached HEAD with commits, is not this spike) and the model planned again on facts read now: still the same idle
+      // spike, or nothing is removed. host/remove-idle-spike.ps1 checks the branch once more under the folder's lock.
+      const rows = await Promise.resolve().then(() => list(offer.container)).catch(() => null);
+      const r = Array.isArray(rows) ? rows.find((x) => x && typeof x.path === 'string' && keyOf(x.path) === keyOf(offer.path)) : null;
+      if (!r) return { ok: false, error: `${offer.branch} is no longer a worktree of this project. Nothing was removed.` };
+      const { plan: again, f, s } = await freshPlan(r, offer.dev);
+      if (!again || again.kind !== 'spike' || r.branch !== offer.branch) return { ok: false, error: `${offer.branch} is not idle now (it changed since the offer). Nothing was removed.` };
       const { known, running } = sessionsState(s, offer.path, keyOf);
       const reasons = blockersOf({ dirty: f ? f.dirty : null, running, sessionsKnown: known, locked: false });
       if (reasons.length > 0) return { ok: false, error: `${offer.branch} ${reasons[0]}` };
@@ -153,7 +162,7 @@ function createWorktreeCleanup(deps) {
       try { ok = allowed(offer.path) === true; } catch { ok = false; }
       if (!ok || isDevPath(offer.path)) return { ok: false, error: `${offer.branch} is outside the folders this Jiandu may clean` };
       let res;
-      try { res = await removeSpike({ dev: offer.dev, path: offer.path }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
+      try { res = await removeSpike({ dev: offer.dev, path: offer.path, branch: offer.branch }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
       if (!res || res.ok !== true) return { ok: false, error: res && typeof res.error === 'string' && res.error ? res.error : 'the spike was not removed' };
       l.spikes = l.spikes.filter((x) => x !== offer);
       l.removed.push(`Removed ${offer.branch}: idle, nothing unsaved. Its branch stays.`);

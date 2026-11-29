@@ -9,7 +9,8 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const { tmpDir } = require('./tmp-dir');
-const { readWorktreeFacts, listProjectWorktrees, removeSpikeWorktree, briefName, makeGit } = require('../host/worktree-facts');
+const facts = require('../host/worktree-facts');
+const { readWorktreeFacts, listProjectWorktrees, briefName, makeGit } = facts;
 
 test('briefName: CURRENT-<branch, / -> ->.md (the /handoff convention)', () => {
   assert.strictEqual(briefName('feat/home-open-cleanup'), 'CURRENT-feat-home-open-cleanup.md');
@@ -49,19 +50,7 @@ test('listProjectWorktrees: dev first, then the siblings, each with its lock and
   assert.strictEqual(await listProjectWorktrees('C:\\p', { run: async () => { throw new Error('git'); } }), null);
 });
 
-test('removeSpikeWorktree: git worktree remove WITHOUT --force, from dev; the branch stays; never dev itself', async () => {
-  const calls = [];
-  const r = await removeSpikeWorktree({ dev: 'C:\\p\\dev', path: 'C:\\p\\spike-y' }, { run: async (args, cwd) => { calls.push([args, cwd]); return ''; } });
-  assert.deepStrictEqual(r, { ok: true });
-  assert.deepStrictEqual(calls, [[['worktree', 'remove', 'C:\\p\\spike-y'], 'C:\\p\\dev']]);
-  assert.ok(!calls[0][0].includes('--force') && !calls[0][0].includes('-f'));
-  assert.deepStrictEqual(await removeSpikeWorktree({ dev: 'C:\\p\\dev', path: 'C:\\p\\dev' }, { run: async () => '' }),
-    { ok: false, error: 'dev is never removed' });
-  const refused = await removeSpikeWorktree({ dev: 'C:\\p\\dev', path: 'C:\\p\\spike-y' }, { run: async () => { const e = new Error('x'); e.stderr = "fatal: 'C:/p/spike-y' contains modified or untracked files, use --force to delete it\n"; throw e; } });
-  assert.deepStrictEqual(refused, { ok: false, error: "fatal: 'C:/p/spike-y' contains modified or untracked files, use --force to delete it" });
-});
-
-test('real git, on a scratch repo: the facts of a worktree, and a spike removed only while it is clean', async () => {
+test('real git, on a scratch repo: the facts of a worktree', async () => {
   const root = tmpDir('cc-wt-facts-');
   const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
   const dev = path.join(root, 'proj', 'dev');
@@ -80,11 +69,9 @@ test('real git, on a scratch repo: the facts of a worktree, and a spike removed 
   assert.ok(f.lastCommitAt > 0);
   fs.writeFileSync(path.join(spike, 'notes.txt'), 'unsaved');
   assert.strictEqual((await readWorktreeFacts({ path: spike, branch: 'spike/y', dev }, { run })).dirty, 1);
-  const refused = await removeSpikeWorktree({ dev, path: spike }, { run });
-  assert.strictEqual(refused.ok, false, 'an untracked file: git refuses without --force');
-  assert.ok(fs.existsSync(spike));
-  fs.unlinkSync(path.join(spike, 'notes.txt'));
-  assert.deepStrictEqual(await removeSpikeWorktree({ dev, path: spike }, { run }), { ok: true });
-  assert.ok(!fs.existsSync(spike), 'the folder is gone');
-  assert.match(git(dev, 'branch', '--list', 'spike/y'), /spike\/y/, 'the branch stays: its commits are not lost');
+});
+
+test('PR #270 Dexter 1-3: this module removes nothing (no plain git worktree remove); a spike goes through host/remove-idle-spike.ps1', () => {
+  assert.strictEqual(facts.removeSpikeWorktree, undefined);
+  assert.doesNotMatch(fs.readFileSync(require.resolve('../host/worktree-facts'), 'utf8'), /'worktree', 'remove'/);
 });

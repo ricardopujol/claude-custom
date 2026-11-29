@@ -1,0 +1,124 @@
+'use strict';
+/**
+ * host/remove-idle-spike.ps1 (PR #270 Dexter 1-3, 5, Miguel B1): an idle spike's folder is removed only with the worktree skill's own
+ * guards. REAL PowerShell and REAL git, on scratch repos this test makes under tmpDir(): never a real worktree. It dot-sources the
+ * skill's installed Worktree.ps1 (the one Jiandu uses), so it is skipped when that is not installed.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { execFileSync, spawn, spawnSync } = require('child_process');
+const { tmpDir } = require('./tmp-dir');
+const { scriptsDir } = require('../host/worktree-ops');
+
+const SCRIPT = path.join(__dirname, '..', 'host', 'remove-idle-spike.ps1');
+const SKILL = scriptsDir(process.env);
+const skip = fs.existsSync(path.join(SKILL, 'Worktree.ps1')) ? false : `the worktree skill is not installed (${SKILL})`;
+const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { cwd, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
+
+function project(ignore = 'node_modules/\ndocumentation/\nnotes.txt\n') {
+  const root = tmpDir('cc-spike-rm-');
+  const container = path.join(root, 'proj');
+  const dev = path.join(container, 'dev');
+  fs.mkdirSync(dev, { recursive: true });
+  git(dev, 'init', '-q', '-b', 'develop');
+  fs.writeFileSync(path.join(dev, '.gitignore'), ignore);
+  git(dev, 'add', '.gitignore');
+  git(dev, 'commit', '-q', '-m', 'init');
+  const spike = path.join(container, 'spike-x');
+  git(dev, 'worktree', 'add', '-q', spike, '-b', 'spike/x');
+  git(spike, 'commit', '-q', '--allow-empty', '-m', 'spike work');
+  return { root, container, dev, spike };
+}
+function run(p, branch = 'spike/x', extra = []) {
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-File', SCRIPT, `-Path:${p}`, `-Branch:${branch}`, `-ScriptsDir:${SKILL}`, ...extra],
+    { encoding: 'utf8', windowsHide: true, timeout: 120_000 });
+  return { code: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() };
+}
+const branchThere = (dev, b) => git(dev, 'branch', '--list', b).trim() !== '';
+
+test('real PowerShell: a clean, quiet spike is removed; its branch stays', { skip }, () => {
+  const p = project();
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 0, r.err);
+  assert.match(r.out, /^removed: /);
+  assert.ok(!fs.existsSync(p.spike));
+  assert.ok(branchThere(p.dev, 'spike/x'), 'its commits are not lost');
+});
+
+test('real PowerShell (Dexter 1): a junction in the spike into a "dev" folder is unlinked first: its target survives', { skip }, () => {
+  const p = project();
+  const target = path.join(p.dev, 'node_modules');
+  fs.mkdirSync(target);
+  fs.writeFileSync(path.join(target, 'keep.txt'), 'dev\'s own copy');
+  execFileSync('cmd.exe', ['/c', 'mklink', '/J', path.join(p.spike, 'node_modules'), target], { stdio: 'pipe', windowsHide: true });
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 0, r.err);
+  assert.ok(!fs.existsSync(p.spike));
+  assert.strictEqual(fs.readFileSync(path.join(target, 'keep.txt'), 'utf8'), 'dev\'s own copy');
+});
+
+test('real PowerShell (Dexter 2): a gitignored notes file or documentation folder blocks; nothing is removed', { skip }, () => {
+  const p = project();
+  fs.writeFileSync(path.join(p.spike, 'notes.txt'), 'my notes');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 2);
+  assert.match(r.err, /holds gitignored files that removing it would delete \(notes\.txt\)/);
+  assert.ok(fs.existsSync(path.join(p.spike, 'notes.txt')));
+  const q = project();
+  fs.mkdirSync(path.join(q.spike, 'documentation'));
+  fs.writeFileSync(path.join(q.spike, 'documentation', 'plan.md'), '# plan');
+  assert.strictEqual(run(q.spike).code, 2);
+  assert.ok(fs.existsSync(path.join(q.spike, 'documentation', 'plan.md')));
+});
+
+test('real PowerShell (Dexter 2): another worktree inside the spike blocks', { skip }, () => {
+  const p = project();
+  git(p.dev, 'worktree', 'add', '-q', path.join(p.spike, 'inner'), '-b', 'feat/inner');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 2);
+  assert.match(r.err, /another worktree inside it|unsaved file/);
+  assert.ok(fs.existsSync(path.join(p.spike, 'inner')));
+});
+
+test('real PowerShell (Dexter 3, Miguel B1): a folder in use (a process working in it) blocks; every file stays', { skip }, async () => {
+  const p = project();
+  fs.writeFileSync(path.join(p.spike, 'a.txt'), 'tracked');
+  git(p.spike, 'add', 'a.txt');
+  git(p.spike, 'commit', '-q', '-m', 'a');
+  const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { cwd: p.spike, stdio: 'ignore', windowsHide: true });
+  try {
+    await new Promise((r) => setTimeout(r, 500));
+    const r = run(p.spike);
+    assert.strictEqual(r.code, 2, r.err);
+    assert.match(r.err, /is in use/);
+    assert.ok(fs.existsSync(path.join(p.spike, 'a.txt')), 'no file was deleted');
+  } finally {
+    holder.kill();          // kill-ok(held-handle): this test's own child
+  }
+});
+
+test('real PowerShell (Dexter 5): a detached HEAD with new commits, or another branch, blocks', { skip }, () => {
+  const p = project();
+  git(p.spike, 'checkout', '-q', '--detach');
+  git(p.spike, 'commit', '-q', '--allow-empty', '-m', 'on no branch');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 2);
+  assert.match(r.err, /is on a detached HEAD now, not spike\/x/);
+  assert.ok(fs.existsSync(p.spike));
+  const q = project();
+  git(q.spike, 'checkout', '-q', '-b', 'feat/real');
+  assert.match(run(q.spike).err, /is on feat\/real now, not spike\/x/);
+});
+
+test('real PowerShell: dev, a non-spike branch, and the remover\'s own folder are refused; a folder already gone is "already removed"', { skip }, () => {
+  const p = project();
+  assert.strictEqual(run(p.dev, 'spike/x').code, 2, 'dev');
+  assert.strictEqual(run(p.spike, 'feat/x').code, 2, 'not spike/*');
+  assert.match(run(p.spike, 'spike/x', [`-CurrentPath:${path.join(p.spike, 'sub')}`]).err, /is the folder this remover runs in/);
+  assert.ok(fs.existsSync(p.spike));
+  const gone = run(path.join(p.container, 'spike-gone'));
+  assert.strictEqual(gone.code, 0);
+  assert.match(gone.out, /^already removed: /);
+});

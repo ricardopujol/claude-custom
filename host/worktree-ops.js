@@ -129,7 +129,11 @@ function jsonLine(stdout) {
  * never rejects. `code` is null when the process hasn't exited (timeout), was
  * ended by a signal, or never started.
  */
-function runScript({ script, args = [], timeoutMs, spawn = childProcess.spawn, graceMs = STREAM_GRACE_MS, exe = POWERSHELL } = {}) {
+function runScript({ script, args = [], timeoutMs, spawn = childProcess.spawn, graceMs = STREAM_GRACE_MS, exe = POWERSHELL, onExit = () => {} } = {}) {
+  // onExit: called ONCE when the child is gone (its exit, its close, an error) or never started; the removal gate waits on it, not on
+  // the settle, so a remover past its deadline still holds the gate until it really ends (PR #270 Dexter 8)
+  let gone = false;
+  const ended = () => { if (gone) return; gone = true; try { onExit(); } catch { /* the caller's */ } };
   return new Promise((resolve) => {
     const stdout = streamTail();
     const stderr = streamTail();
@@ -158,19 +162,22 @@ function runScript({ script, args = [], timeoutMs, spawn = childProcess.spawn, g
         windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (err) {
+      ended();
       return settle({ spawnError: message(err) });
     }
 
     if (child.stdout) child.stdout.on('data', (d) => stdout.push(d));
     if (child.stderr) child.stderr.on('data', (d) => stderr.push(d));
-    child.on('error', (err) => settle({ spawnError: message(err) }));
+    child.on('error', (err) => { ended(); settle({ spawnError: message(err) }); });
     child.on('exit', (c) => {
       exited = true;
+      ended();
       code = Number.isInteger(c) ? c : null;
       grace = setTimeout(() => settle(), graceMs);
     });
     child.on('close', (c) => {
       if (!exited) code = Number.isInteger(c) ? c : null;
+      ended();
       settle();
     });
     timer = setTimeout(() => (exited ? settle() : settle({ timedOut: true })), timeoutMs);
@@ -237,6 +244,34 @@ function parseRemove(run) {
   return { ok: false, error: unrun(SCRIPTS.remove, r) };
 }
 
+// PR #270 Miguel Y1, Dexter 8: ONE remover at a time in this process, whichever createOps made it (the tab strip's merged-tab remover,
+// Home's cleanup, an idle spike's remover). A removal waits for the previous remover to EXIT (not merely to settle: one past its
+// deadline is never killed and may still run); if that takes longer than waitMs, it answers "nothing was removed" WITHOUT starting,
+// so no caller is ever wedged behind a hung child.
+let removalTail = Promise.resolve();
+const GATE_BUSY = 'an earlier removal is still running, so nothing was removed. It is tried again at the next scan.';
+async function throughRemovalGate(waitMs, run) {
+  const turn = removalTail;
+  let release;
+  const mine = new Promise((r) => { release = r; });
+  removalTail = turn.then(() => mine);
+  let timer = null;
+  const free = await Promise.race([turn.then(() => true), new Promise((r) => { timer = setTimeout(() => r(false), waitMs); if (timer.unref) timer.unref(); })]);
+  clearTimeout(timer);
+  if (!free) { release(); return { gateBusy: true }; }
+  return run(release);
+}
+
+const SPIKE_SCRIPT = path.join(__dirname, 'remove-idle-spike.ps1');
+/** host/remove-idle-spike.ps1's answer: removed / already removed (exit 0), refused with its words (exit 2), failed, timed out. */
+function parseRemoveSpike(run) {
+  const r = run || {};
+  if (r.timedOut) return { ok: false, error: "remove-idle-spike.ps1 didn't finish in time; it may still be running, and the card says so once it is gone." };
+  if (!r.spawnError && r.code === 0) return { ok: true, already: /^already removed:/m.test(String(r.stdout || '').replace(BOM_AT_START, '')) };
+  if (!r.spawnError && r.code === 2) return { ok: false, refused: true, error: cleanStderr(r.stderr) || 'the spike was not removed' };
+  return { ok: false, error: unrun('remove-idle-spike.ps1', r) };
+}
+
 /** `<git-dir of the worktree>\claude-setup.log`, or null. */
 function setupLogPath(worktree) {
   const gitDir = resolveWorktreeGitDir(path.join(worktree, '.git'));
@@ -277,6 +312,7 @@ function createOps({
   dir, spawn = childProcess.spawn, exists = fs.existsSync, pollMs = LOG_POLL_MS,
   logPath = setupLogPath, readFile = (p) => fs.readFileSync(p, 'utf8'),
   syncDir = syncDocsScriptsDir(),
+  removeTimeoutMs = TIMEOUT_MS.remove, gateWaitMs = TIMEOUT_MS.remove,
 } = {}) {
   const scriptPath = (k) => path.join(dir, SCRIPTS[k]);
   const missing = (k) => `${SCRIPTS[k]} isn't installed (looked in ${dir}).`;
@@ -308,8 +344,19 @@ function createOps({
 
     async remove({ path: wt } = {}) {
       if (!available(dir, exists).remove) return { ok: false, error: missing('remove') };
-      const r = await runScript({ script: scriptPath('remove'), timeoutMs: TIMEOUT_MS.remove, spawn, args: [psArg('Path', wt)] });
-      return parseRemove(r);
+      const r = await throughRemovalGate(gateWaitMs, (onExit) => runScript({ script: scriptPath('remove'), timeoutMs: removeTimeoutMs, spawn, args: [psArg('Path', wt)], onExit }));
+      return r.gateBusy ? { ok: false, error: GATE_BUSY } : parseRemove(r);
+    },
+
+    /** An idle spike's FOLDER, with the skill's guards (host/remove-idle-spike.ps1); its branch stays. Through the same gate. */
+    async removeSpike({ path: wt, branch } = {}) {
+      if (typeof wt !== 'string' || !wt || typeof branch !== 'string' || !branch) return { ok: false, error: 'no spike to remove' };
+      if (!exists(path.join(dir, 'Worktree.ps1'))) return { ok: false, error: `Worktree.ps1 isn't installed (looked in ${dir}).` };
+      const r = await throughRemovalGate(gateWaitMs, (onExit) => runScript({
+        script: SPIKE_SCRIPT, timeoutMs: removeTimeoutMs, spawn, onExit,
+        args: [psArg('Path', wt), psArg('Branch', branch), psArg('ScriptsDir', dir)],
+      }));
+      return r.gateBusy ? { ok: false, error: GATE_BUSY } : parseRemoveSpike(r);
     },
 
     async setup({ path: wt, onLine = () => {} } = {}) {
@@ -339,6 +386,6 @@ function createOps({
 }
 
 module.exports = {
-  scriptsDir, syncDocsScriptsDir, parseBriefPath, available, psArg, checkBranch, cleanStderr, runScript, parseCreate, parseSetup, parseRemove,
+  scriptsDir, syncDocsScriptsDir, parseBriefPath, available, psArg, checkBranch, cleanStderr, runScript, parseCreate, parseSetup, parseRemove, parseRemoveSpike,
   setupLogPath, lastLine, createOps, STREAM_GRACE_MS, SCRIPTS, STREAM_KEEP, LINE_SHOWN_MAX, TIMEOUT_MS,
 };

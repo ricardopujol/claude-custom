@@ -36,7 +36,7 @@ function rig(over = {}) {
       s.removed.push(p);
       return s.removeAnswer(p);
     },
-    removeSpike: async ({ path }) => { s.spikesRemoved.push(path); return { ok: true }; },
+    removeSpike: async ({ path, branch, dev }) => { s.spikesRemoved.push(path); s.spikeAsks = [...(s.spikeAsks || []), { path, branch, dev }]; return { ok: true }; },
     allowed: () => true,
     now: () => NOW, keyOf, log: () => {}, onChange: () => { s.changes++; },
     ...over,
@@ -179,6 +179,27 @@ test('W4: Remove on a clean, quiet spike removes its folder (the branch stays) a
   assert.deepStrictEqual(t.s.spikesRemoved, ['C:\\p\\spike-z']);
   assert.deepStrictEqual(t.c.linesFor('c:\\p').spikes, []);
   assert.deepStrictEqual(t.c.linesFor('c:\\p').removed, ['Removed spike/z: idle, nothing unsaved. Its branch stays.']);
+  assert.deepStrictEqual(t.s.spikeAsks, [{ path: 'C:\\p\\spike-z', branch: 'spike/z', dev: 'C:\\p\\dev' }], 'the guarded remover, told the branch it must hold');
+});
+
+test('Dexter 5: the click checks the folder AGAIN: a new commit, another branch, or a detached HEAD refuses it; nothing is removed', async () => {
+  const fresh = spikeRig();
+  await fresh.c.scan();
+  fresh.s.facts['c:\\p\\spike-z'] = { ...fresh.s.facts['c:\\p\\spike-z'], lastCommitAt: NOW - DAY };
+  assert.deepStrictEqual(await fresh.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z is not idle now (it changed since the offer). Nothing was removed.' });
+  const other = spikeRig();
+  await other.c.scan();
+  other.s.rows = [row('dev'), row('spike-z', { branch: 'feat/real' })];
+  assert.deepStrictEqual(await other.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z is not idle now (it changed since the offer). Nothing was removed.' });
+  const detached = spikeRig();
+  await detached.c.scan();
+  detached.s.rows = [row('dev'), row('spike-z', { branch: null })];
+  assert.deepStrictEqual((await detached.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove')).ok, false);
+  const gone = spikeRig();
+  await gone.c.scan();
+  gone.s.rows = [row('dev')];
+  assert.deepStrictEqual(await gone.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z is no longer a worktree of this project. Nothing was removed.' });
+  for (const t of [fresh, other, detached, gone]) assert.deepStrictEqual(t.s.spikesRemoved, []);
 });
 
 test('W4: only a spike Home offered, by its exact path; anything else is refused', async () => {
