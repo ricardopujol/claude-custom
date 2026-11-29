@@ -72,7 +72,7 @@ test('clickTarget names the spike\'s path for Remove and Keep', () => {
 });
 
 test('the page: Remove and Keep ask main; a refusal is said on the card, word for word', async () => {
-  const p = livePage((m) => (m.action === 'spike-remove' ? { ok: false, error: 'spike/z has 1 unsaved file' } : { ok: true }));
+  const p = livePage((m) => (m.action === 'spike-remove' ? { ok: false, error: 'it has 1 unsaved file' } : { ok: true }));
   const doc = p.dom.window.document;
   p.onModel(payload([card({ cleanup: lines({ spikes: [spike] }) })]));
   doc.querySelector('[data-act="spike-remove"]').click();
@@ -80,7 +80,7 @@ test('the page: Remove and Keep ask main; a refusal is said on the card, word fo
   assert.deepStrictEqual(p.acts.pop(), { action: 'spike-remove', key: 'c:\\p', lane: 'C:\\p\\spike-z' });
   // found by its attribute's value, not a CSS selector (a selector reads the key's backslash as an escape)
   const node = [...doc.querySelectorAll('.card')].find((n) => n.getAttribute('data-key') === 'c:\\p');
-  assert.strictEqual(node.querySelector('.card-note').textContent, 'spike/z was not removed: spike/z has 1 unsaved file.');
+  assert.strictEqual(node.querySelector('.card-note').textContent, 'spike/z was not removed: it has 1 unsaved file.');
   doc.querySelector('[data-act="spike-keep"]').click();
   await settle();
   assert.deepStrictEqual(p.acts.pop(), { action: 'spike-keep', key: 'c:\\p', lane: 'C:\\p\\spike-z' });

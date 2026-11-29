@@ -69,7 +69,8 @@ test('Miguel N3: while a remover that TIMED OUT is still alive, a later removal 
   const t0 = Date.now();
   const next = await opsWith(s, slow).removeSpike({ path: 'C:\\p\\spike-x', branch: 'spike/x' });
   assert.ok(Date.now() - t0 < 1_000, `answered in ${Date.now() - t0} ms, not after the 5 s wait`);
-  assert.deepStrictEqual(next, { ok: false, error: 'an earlier removal is still running, so nothing was removed.' });
+  // PR #270 G3: for a spike, the reason only (the page adds "was not removed")
+  assert.deepStrictEqual(next, { ok: false, error: 'an earlier removal is still running' });
   assert.strictEqual(s.calls.length, 1);
   finish(s.calls[0].child, 0);
   await tick();
@@ -108,5 +109,6 @@ test('parseRemoveSpike: removed, already removed, refused (exit 2, its words), f
   assert.deepStrictEqual(parseRemoveSpike(run({ code: 2, stderr: 'C:\\x is in use (a session, a terminal or an open file). Nothing was removed.\r\n' })),
     { ok: false, refused: true, error: 'C:\\x is in use (a session, a terminal or an open file). Nothing was removed.' });
   assert.deepStrictEqual(parseRemoveSpike(run({ code: 1, stderr: 'git failed\n' })), { ok: false, error: 'git failed' });
+  assert.deepStrictEqual(parseRemoveSpike(run({ code: 2 })), { ok: false, refused: true, error: 'the remover gave no reason' }, 'G3: never "not removed" twice');
   assert.match(parseRemoveSpike(run({ code: null, timedOut: true })).error, /didn't finish in time; it may still be running/);
 });

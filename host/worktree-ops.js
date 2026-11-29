@@ -254,6 +254,7 @@ const GATE_BUSY = 'an earlier removal is still running, so nothing was removed.'
 // PR #270 Miguel N3: removers that timed out and have not exited yet. While one is alive, a removal answers GATE_BUSY at once
 // instead of holding its caller for the whole wait.
 let hungRemovers = 0;
+const SPIKE_GATE_BUSY = 'an earlier removal is still running';
 async function throughRemovalGate(waitMs, run) {
   if (hungRemovers > 0) return { gateBusy: true };
   const turn = removalTail;
@@ -279,7 +280,7 @@ function parseRemoveSpike(run) {
   // PR #270 Miguel N2: only what is known (nothing updates the card when the child exits later)
   if (r.timedOut) return { ok: false, error: "remove-idle-spike.ps1 didn't finish in time; it may still be running." };
   if (!r.spawnError && r.code === 0) return { ok: true, already: /^already removed:/m.test(String(r.stdout || '').replace(BOM_AT_START, '')) };
-  if (!r.spawnError && r.code === 2) return { ok: false, refused: true, error: cleanStderr(r.stderr) || 'the spike was not removed' };
+  if (!r.spawnError && r.code === 2) return { ok: false, refused: true, error: cleanStderr(r.stderr) || 'the remover gave no reason' };
   return { ok: false, error: unrun('remove-idle-spike.ps1', r) };
 }
 
@@ -367,7 +368,8 @@ function createOps({
         script: SPIKE_SCRIPT, timeoutMs: removeTimeoutMs, spawn, onExit,
         args: [psArg('Path', wt), psArg('Branch', branch), psArg('ScriptsDir', dir)],
       }));
-      return r.gateBusy ? { ok: false, error: GATE_BUSY } : parseRemoveSpike(r);
+      // PR #270 G3: the page adds "was not removed" itself
+      return r.gateBusy ? { ok: false, error: SPIKE_GATE_BUSY } : parseRemoveSpike(r);
     },
 
     async setup({ path: wt, onLine = () => {} } = {}) {

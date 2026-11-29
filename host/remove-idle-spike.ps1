@@ -19,7 +19,8 @@
     as dev\node_modules), and `git worktree remove` runs, never --force.
 
     Success: exit 0, "removed: <path>" (or "already removed: <path>" when the folder is gone). Refused: exit 2, one stderr line, the
-    reason. Failure: exit 1, one stderr line. Either way nothing else is touched.
+    reason only, about "it" (PR #270 G3, Miguel N4: Home says "<branch> was not removed: <reason>.", so the reason names neither the
+    branch, nor the full path, nor "not removed"). Failure: exit 1, one stderr line. Either way nothing else is touched.
 .EXAMPLE
     & host\remove-idle-spike.ps1 -Path C:\Users\ricar\VibeCode\p\spike-x -Branch spike/x -ScriptsDir C:\Users\ricar\.claude\skills\worktree\scripts
 #>
@@ -72,24 +73,22 @@ try {
     . (Join-Path $ScriptsDir 'Worktree.ps1')
     $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
     if (-not (Test-Path -LiteralPath $full -PathType Container)) { [Console]::Out.WriteLine("already removed: $full"); exit 0 }
-    if (-not $Branch.StartsWith('spike/')) { Write-Refusal "$Branch is not a spike/* branch. Nothing was removed." }
+    if (-not $Branch.StartsWith('spike/')) { Write-Refusal "it is not a spike/* branch" }
     $container = Get-ProjectContainer $full
-    if (-not $container) { Write-Refusal "$full is not a worktree of a project (no dev\.git above it). Nothing was removed." }
+    if (-not $container) { Write-Refusal "it is not a worktree of a project (no dev\.git above it)" }
     $dev = Get-DevPath $container
-    if (Test-SamePath $full $dev) { Write-Refusal "dev is never removed." }
+    if (Test-SamePath $full $dev) { Write-Refusal "it is the project's dev folder" }
     $copied = @(Get-CopiedItems $dev)
 
     $refusal = {
         if (-not (Test-Path -LiteralPath $full -PathType Container)) { return 'gone' }
-        if (Test-PathInside $CurrentPath $full) { return "$full is the folder this remover runs in. Nothing was removed." }
+        if (Test-PathInside $CurrentPath $full) { return "it is the folder this remover runs in" }
         $now = (Invoke-Git $full branch --show-current) -join ''
-        if ($now -cne $Branch) {
-            return "$full is on $(if ($now) { $now } else { 'a detached HEAD' }) now, not $Branch. Nothing was removed."
-        }
+        if ($now -cne $Branch) { return "it is on $(if ($now) { $now } else { 'a detached HEAD' }) now" }
         $changes = @(Get-WorktreeChanges $full)
-        if ($changes.Count) { return "$full has $($changes.Count) unsaved file$(if ($changes.Count -ne 1) { 's' }). Nothing was removed." }
+        if ($changes.Count) { return "it has $($changes.Count) unsaved file$(if ($changes.Count -ne 1) { 's' })" }
         $inner = @(Get-NestedWorktrees $dev $full)
-        if ($inner.Count) { return "$full has another worktree inside it ($($inner -join ', ')). Nothing was removed." }
+        if ($inner.Count) { return "it has another worktree inside it ($(($inner | ForEach-Object { Split-Path $_ -Leaf }) -join ', '))" }
         # Every gitignored entry, collapsed to its top folder; a directory link is not a file of the spike (it is unlinked below); what
         # can be made again does not block (Q11)
         $r = Invoke-GitRaw $full @('ls-files', '--others', '--ignored', '--exclude-standard', '--directory')
@@ -98,8 +97,8 @@ try {
             $item = Get-Item -LiteralPath (Join-Path $full ($_.TrimEnd('/'))) -Force -ErrorAction SilentlyContinue
             -not ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
         } | Where-Object { -not (Test-Remakeable $full $_ $copied) })
-        if ($ignored.Count) { return "$full holds gitignored files that removing it would delete ($(($ignored | Select-Object -First 3) -join ', ')$(if ($ignored.Count -gt 3) { ', ...' })). Nothing was removed." }
-        if (Test-WorktreeLocked $dev $full) { return "$full is locked (git worktree lock). Nothing was removed." }
+        if ($ignored.Count) { return "it holds gitignored files that removing it would delete ($(($ignored | Select-Object -First 3) -join ', ')$(if ($ignored.Count -gt 3) { ', ...' }))" }
+        if (Test-WorktreeLocked $dev $full) { return "it is locked (git worktree lock)" }
         return $null
     }
 
@@ -108,7 +107,7 @@ try {
         if ($why -eq 'gone') { return 'already-removed' }
         if ($why) { return "refused:$why" }
         if (-not (Test-FolderFree $full -GraceSeconds $script:BusyGraceSeconds)) {
-            return "refused:$full is in use (a session, a terminal or an open file). Nothing was removed."
+            return "refused:it is in use (a session, a terminal or an open file)"
         }
         Remove-DirectoryLinks $full
         Invoke-Git $dev worktree remove $full | Out-Null    # never --force
@@ -120,7 +119,7 @@ try {
     if ($result.StartsWith('refused:')) { Write-Refusal $result.Substring(8) }
     [Console]::Error.WriteLine("the spike removal gave no answer ($result)"); exit 1
 } catch {
-    if ($_.Exception.Data['reason'] -eq 'busy') { Write-Refusal $_.Exception.Message }
+    if ($_.Exception.Data['reason'] -eq 'busy') { Write-Refusal "another removal of it is still running" }
     [Console]::Error.WriteLine($_.Exception.Message)
     exit 1
 }

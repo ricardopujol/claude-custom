@@ -105,11 +105,11 @@ test('real PowerShell (Dexter 5): a detached HEAD with new commits, or another b
   git(p.spike, 'commit', '-q', '--allow-empty', '-m', 'on no branch');
   const r = run(p.spike);
   assert.strictEqual(r.code, 2);
-  assert.match(r.err, /is on a detached HEAD now, not spike\/x/);
+  assert.match(r.err, /^it is on a detached HEAD now$/);
   assert.ok(fs.existsSync(p.spike));
   const q = project();
   git(q.spike, 'checkout', '-q', '-b', 'feat/real');
-  assert.match(run(q.spike).err, /is on feat\/real now, not spike\/x/);
+  assert.match(run(q.spike).err, /^it is on feat\/real now$/);
 });
 
 test('real PowerShell: dev, a non-spike branch, and the remover\'s own folder are refused; a folder already gone is "already removed"', { skip }, () => {
@@ -160,7 +160,7 @@ test('real PowerShell (Q11): an ignored documentation\notes.md still blocks, bes
   fs.writeFileSync(path.join(p.spike, 'documentation', 'notes.md'), '# notes');
   const r = run(p.spike);
   assert.strictEqual(r.code, 2, r.err);
-  assert.match(r.err, /holds gitignored files that removing it would delete \(documentation\/\)\. Nothing was removed\.$/);
+  assert.match(r.err, /^it holds gitignored files that removing it would delete \(documentation\/\)$/);
   assert.strictEqual(fs.readFileSync(path.join(p.spike, 'documentation', 'notes.md'), 'utf8'), '# notes');
 });
 
@@ -199,3 +199,17 @@ test('real PowerShell (Q11): a worktree-setup.json that cannot be read allows no
   assert.ok(!fs.existsSync(q.spike));
 });
 
+test('real PowerShell (G3, Miguel N4): a refusal is the reason only: no branch, no full path, no "removed"', { skip }, () => {
+  const p = project();
+  fs.writeFileSync(path.join(p.spike, 'notes.txt'), 'my notes');
+  fs.writeFileSync(path.join(p.spike, 'draft.md'), 'untracked');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 2);
+  assert.strictEqual(r.err, 'it has 1 unsaved file');
+  const q = project();
+  git(q.spike, 'checkout', '-q', '-b', 'feat/real');
+  assert.strictEqual(run(q.spike).err, 'it is on feat/real now');
+  for (const e of [r.err, run(q.spike, 'feat/x').err, run(q.dev).err]) {
+    assert.ok(!e.includes(q.root) && !e.includes(p.root) && !/removed|spike\/x/i.test(e), e);
+  }
+});

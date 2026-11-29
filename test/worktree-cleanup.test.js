@@ -165,10 +165,10 @@ test('W4: Remove checks again first: unsaved files or a running session refuse i
   const t = spikeRig();
   await t.c.scan();
   t.s.facts['c:\\p\\spike-z'] = { ...t.s.facts['c:\\p\\spike-z'], dirty: 1 };
-  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z has 1 unsaved file' });
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'it has 1 unsaved file' });
   t.s.facts['c:\\p\\spike-z'].dirty = 0;
   t.s.sessions = { tabs: ['C:\\p\\spike-z'], hosts: { ok: true, rows: [], doubts: [] } };
-  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z has a running session' });
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'it has a running session' });
   assert.deepStrictEqual(t.s.spikesRemoved, []);
 });
 
@@ -186,11 +186,11 @@ test('Dexter 5: the click checks the folder AGAIN: a new commit, another branch,
   const fresh = spikeRig();
   await fresh.c.scan();
   fresh.s.facts['c:\\p\\spike-z'] = { ...fresh.s.facts['c:\\p\\spike-z'], lastCommitAt: NOW - DAY };
-  assert.deepStrictEqual(await fresh.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z is not idle now (it changed since the offer). Nothing was removed.' });
+  assert.deepStrictEqual(await fresh.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'it is not idle now (it changed since the offer)' });
   const other = spikeRig();
   await other.c.scan();
   other.s.rows = [row('dev'), row('spike-z', { branch: 'feat/real' })];
-  assert.deepStrictEqual(await other.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z is not idle now (it changed since the offer). Nothing was removed.' });
+  assert.deepStrictEqual(await other.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'it is not idle now (it changed since the offer)' });
   const detached = spikeRig();
   await detached.c.scan();
   detached.s.rows = [row('dev'), row('spike-z', { branch: null })];
@@ -198,7 +198,7 @@ test('Dexter 5: the click checks the folder AGAIN: a new commit, another branch,
   const gone = spikeRig();
   await gone.c.scan();
   gone.s.rows = [row('dev')];
-  assert.deepStrictEqual(await gone.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'spike/z is no longer a worktree of this project. Nothing was removed.' });
+  assert.deepStrictEqual(await gone.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'it is no longer a worktree of this project' });
   for (const t of [fresh, other, detached, gone]) assert.deepStrictEqual(t.s.spikesRemoved, []);
 });
 
@@ -238,7 +238,7 @@ test('Miguel Y2: a double click on Remove runs ONE removal; the second answers t
   await t.c.scan();
   const a = t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove');
   const b = await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove');
-  assert.deepStrictEqual(b, { ok: false, error: 'spike/z: a Remove or Keep is already running for it.' });
+  assert.deepStrictEqual(b, { ok: false, error: 'a Remove or Keep is already running for it' });
   assert.strictEqual(t.c.linesFor('c:\\p').spikes[0].pending, true, 'the page hides its buttons meanwhile');
   gate.release();
   assert.deepStrictEqual(await a, { ok: true });
@@ -251,7 +251,7 @@ test('Miguel Y2: Keep pressed while Remove runs is refused: nothing is saved, an
   const t = spikeRig({ removeSpike: async ({ path }) => { await gate.p; t.s.spikesRemoved.push(path); return { ok: true }; } });
   await t.c.scan();
   const a = t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove');
-  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'keep'), { ok: false, error: 'spike/z: a Remove or Keep is already running for it.' });
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'keep'), { ok: false, error: 'a Remove or Keep is already running for it' });
   gate.release();
   await a;
   assert.deepStrictEqual(t.s.kept, {});
@@ -356,7 +356,7 @@ test('Dexter N3: a folder that holds the RUNNING Jiandu (its app path, its code,
   const t = spikeRig({ ownFolders: () => ['C:\\p\\spike-z\\app', 'C:\\Program Files\\x'] });
   await t.c.scan();
   assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'),
-    { ok: false, error: 'spike/z holds the running Jiandu. Nothing was removed.' });
+    { ok: false, error: 'it holds the running Jiandu' });
   assert.deepStrictEqual(t.s.spikesRemoved, []);
   const u = rig({ ownFolders: () => ['C:\\P\\feat-a'] });
   await u.c.scan();
