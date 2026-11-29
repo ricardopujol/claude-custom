@@ -57,6 +57,10 @@ function createWorktreeCleanup(deps) {
   // them (so clearRemoved() during a scan cannot bring old ones back) and a line never repeats.
   const removedLines = new Map(); // project key -> [text]
   const pending = new Set();      // keyOf(spike path) with a Remove or Keep running (Miguel Y2): one action per spike at a time
+  // PR #270 Dexter N4: each spike removal gets a number; a scan notes the last one when it lists, and drops the offers of spikes
+  // removed after that (its list is older than the removal)
+  let removals = 0;
+  const removedAt = new Map();    // keyOf(spike path) -> the removal's number
   let scanning = null;
   let again = false;
   let chain = Promise.resolve(); // EVERY removal goes through it: never two at once
@@ -110,6 +114,7 @@ function createWorktreeCleanup(deps) {
   }
 
   async function scanProject(p, sessionsOnce, seen) {
+    const listedAfter = removals;
     const rows = await Promise.resolve().then(() => list(p.container)).catch(() => null);
     if (!Array.isArray(rows)) { seen.complete = false; return; }
     for (const r of rows) if (r && typeof r.branch === 'string' && r.branch.startsWith('spike/') && typeof r.path === 'string') seen.spikes.add(keyOf(r.path));
@@ -134,6 +139,7 @@ function createWorktreeCleanup(deps) {
       const r = rows.find((x) => x.path === item.path);
       await serial(() => removeOne(r, dev, out, p.key));
     }
+    out.spikes = out.spikes.filter((x) => !(removedAt.get(keyOf(x.path)) > listedAfter));
     lines.set(p.key, out);
     changed();
   }
@@ -218,6 +224,8 @@ function createWorktreeCleanup(deps) {
       try { res = await removeSpike({ dev: offer.dev, path: offer.path, branch: offer.branch }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
       if (!res || res.ok !== true) return { ok: false, error: res && typeof res.error === 'string' && res.error ? res.error : 'the spike was not removed' };
       dropOffer(key, offer.path);
+      removals += 1;
+      removedAt.set(keyOf(offer.path), removals);
       if (res.already !== true) addRemoved(key, `Removed ${offer.branch}: idle, nothing unsaved. Its branch stays.`);
       log(`[main] cleanup: removed the idle spike ${offer.path} (${offer.branch}); its branch stays`);
       return { ok: true };

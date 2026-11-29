@@ -332,6 +332,22 @@ test('Miguel G5: keepOnly keeps the kept keys that still exist, and nothing else
   assert.deepStrictEqual(keepOnly(null, ['a']), {});
 });
 
+test('Dexter N4: a scan that listed BEFORE a spike removal does not put the offer back after it', async () => {
+  let gate = null;
+  const t = spikeRig({ facts: async (r) => { if (gate) await gate.p; return { ...(t.s.facts[keyOf(r.path)] || {}) }; } });
+  await t.c.scan();                                    // the offer is there
+  gate = held();
+  const s2 = t.c.scan();                               // lists spike-z, then waits on its facts
+  for (let i = 0; i < 5; i++) await flush();
+  const done2 = gate;
+  gate = null;                                         // the click's own fresh reads are not held
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: true });
+  done2.release();
+  await s2;
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').spikes, [], 'the removed spike is not offered again');
+  assert.ok(t.c.linesFor('c:\\p').removed.includes('Removed spike/z: idle, nothing unsaved. Its branch stays.'));
+});
+
 test('Dexter N3: a folder that holds the RUNNING Jiandu (its app path, its code, its exe) is never removed, spike or finished', async () => {
   const t = spikeRig({ ownFolders: () => ['C:\\p\\spike-z\\app', 'C:\\Program Files\\x'] });
   await t.c.scan();
