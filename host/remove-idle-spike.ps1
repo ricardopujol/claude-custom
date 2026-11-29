@@ -59,9 +59,7 @@ try {
         if ($inner.Count) { return "it has another worktree inside it ($(($inner | ForEach-Object { Split-Path $_ -Leaf }) -join ', '))" }
         # Every gitignored entry, collapsed to its top folder; a directory link is not a file of the spike (it is unlinked below); what
         # can be made again does not block (Q11)
-        $r = Invoke-GitRaw $full @('ls-files', '--others', '--ignored', '--exclude-standard', '--directory')
-        if ($r.exit -ne 0) { throw "git ls-files failed in ${full}: $($r.err.Trim())" }
-        $entries = @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ } | Where-Object {
+        $entries = @(Get-IgnoredEntries $full @('--directory') | Where-Object {    # NUL-separated: never C-quoted (Dexter Q11 r2 M2)
             $item = Get-Item -LiteralPath (Join-Path $full ($_.TrimEnd('/'))) -Force -ErrorAction SilentlyContinue
             -not ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))
         })
@@ -78,6 +76,7 @@ try {
             if ($g) {
                 $at = $g.Path.Substring($full.Length).TrimStart('\')
                 if ($g.Kind -eq 'git') { return "it has a git repository inside $($e.TrimEnd('/')) ($at)" }
+                if ($g.Kind -eq 'missing') { return "it has a $($e.TrimEnd('/')) that could not be found" }
                 return "it has a folder that cannot be read inside $($e.TrimEnd('/')) ($at)"
             }
         }

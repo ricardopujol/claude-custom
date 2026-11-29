@@ -8,6 +8,14 @@
 
 function Test-SameName([string]$A, [string]$B) { return [string]::Equals($A, $B, [StringComparison]::OrdinalIgnoreCase) }
 
+# PR #270 Dexter Q11 r2 M2: git's ignored list, NUL-separated (-z), so a name is never C-quoted ("caf\303\251" stays café) and a path
+# git lists is the path on disk. Relative, forward slashes, a folder ending in / (with --directory). Throws when git fails.
+function Get-IgnoredEntries([string]$Root, [string[]]$More) {
+    $r = Invoke-GitRaw $Root (@('-c', 'core.quotePath=false', 'ls-files', '--others', '--ignored', '--exclude-standard', '-z') + @($More))
+    if ($r.exit -ne 0) { throw "git ls-files failed in ${Root}: $($r.err.Trim())" }
+    return @($r.out -split "`0" | Where-Object { $_ })
+}
+
 # Is $Rel the item $Item, or inside it? Both worktree-relative, forward slashes, no trailing slash.
 function Test-InItem([string]$Rel, [string]$Item) {
     return (Test-SameName $Rel $Item) -or $Rel.StartsWith("$Item/", [StringComparison]::OrdinalIgnoreCase)
@@ -49,9 +57,8 @@ function Test-Remakeable([string]$Root, [string]$Entry, [string[]]$Copied) {
     if (@($Copied | Where-Object { Test-InItem $rel $_ }).Count -gt 0) { return $true }
     if (-not $isDir) { return $false }
     if (@($Copied | Where-Object { Test-InItem $_ $rel }).Count -eq 0) { return $false }
-    $r = Invoke-GitRaw $Root @('ls-files', '--others', '--ignored', '--exclude-standard', '--', $rel)
-    if ($r.exit -ne 0) { return $false }
-    foreach ($f in @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ })) {
+    try { $files = Get-IgnoredEntries $Root @('--', $rel) } catch { return $false }
+    foreach ($f in $files) {
         if (@($Copied | Where-Object { Test-InItem $f $_ }).Count -eq 0) { return $false }
     }
     return $true
@@ -61,12 +68,13 @@ function Test-Remakeable([string]$Root, [string]$Entry, [string[]]$Copied) {
     PR #270 Dexter Q11-1: a git repository (a `.git` folder or file: a clone, a worktree of another repo) anywhere inside a folder that
     may go holds work that cannot be made again (`pip install -e git+...` clones into .venv\src\<pkg>; `--directory` shows only .venv/).
     Walks the folder without following links (they are unlinked before the removal). Returns $null, or
-    @{ Kind = 'git' | 'unreadable'; Path = <full path> } for the first one found (a folder that cannot be listed is not known to be
-    free of one).
+    @{ Kind = 'git' | 'unreadable' | 'missing'; Path = <full path> } for the first one found (a folder that cannot be listed, or that
+    git listed and is not found, is not known to be free of one).
 #>
 function Find-NestedGit([string]$Dir) {
     $top = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
-    if (-not $top -or -not $top.PSIsContainer -or ($top.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    if (-not $top) { return @{ Kind = 'missing'; Path = $Dir } }       # M2: git listed it; not finding it is a doubt, never "clean"
+    if (-not $top.PSIsContainer -or ($top.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
     $stack = New-Object System.Collections.Stack
     $stack.Push($top)
     while ($stack.Count) {
@@ -91,7 +99,7 @@ function Compare-FileWithDev([string]$Mine, [string]$Theirs, [string]$Rel) {
     $t = Get-Item -LiteralPath $Theirs -Force -ErrorAction SilentlyContinue
     if (-not $t -or $t.PSIsContainer) { return "dev has no $Rel" }
     $m = Get-Item -LiteralPath $Mine -Force -ErrorAction SilentlyContinue
-    if (-not $m) { return $null }                                        # gone meanwhile: nothing of it to lose
+    if (-not $m) { return "it has a $Rel that could not be found" }    # M2: a path git listed and Get-Item cannot find blocks
     if ($m.Length -ne $t.Length) { return "it has a changed $Rel" }
     try {
         $a = (Get-FileHash -LiteralPath $Mine -Algorithm SHA256 -ErrorAction Stop).Hash
@@ -104,7 +112,8 @@ function Compare-FileWithDev([string]$Mine, [string]$Theirs, [string]$Rel) {
 function Compare-ItemWithDev([string]$Root, [string]$DevPath, [string]$Rel) {
     $win = $Rel.Replace('/', '\')
     $mine = Get-Item -LiteralPath (Join-Path $Root $win) -Force -ErrorAction SilentlyContinue
-    if (-not $mine -or ($mine.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
+    if (-not $mine) { return "it has a $Rel that could not be found" }  # M2
+    if ($mine.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $null }
     $theirs = Join-Path $DevPath $win
     if (-not $mine.PSIsContainer) { return Compare-FileWithDev $mine.FullName $theirs $Rel }
     if (-not (Test-Path -LiteralPath $theirs -PathType Container)) { return "dev has no $Rel" }
@@ -130,9 +139,8 @@ function Get-CopiedDifference([string]$Root, [string]$DevPath, [string]$Entry, [
     if ($Entry.EndsWith('/') -and -not $rel.Contains('/') -and ((Test-SameName $rel 'node_modules') -or (Test-SameName $rel '.venv'))) { return $null }
     if (@($Copied | Where-Object { Test-InItem $rel $_ }).Count -gt 0) { return Compare-ItemWithDev $Root $DevPath $rel }
     # a folder that holds copied items (Test-Remakeable allowed it only when every ignored file in it is one): each of those files
-    $r = Invoke-GitRaw $Root @('ls-files', '--others', '--ignored', '--exclude-standard', '--', $rel)
-    if ($r.exit -ne 0) { return "it has gitignored files in $rel that could not be listed" }
-    foreach ($f in @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ })) {
+    try { $files = Get-IgnoredEntries $Root @('--', $rel) } catch { return "it has gitignored files in $rel that could not be listed" }
+    foreach ($f in $files) {
         $why = Compare-ItemWithDev $Root $DevPath $f
         if ($why) { return $why }
     }

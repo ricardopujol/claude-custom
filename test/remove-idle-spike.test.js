@@ -346,3 +346,16 @@ test('real PowerShell (Dexter Q11-3, Q13): a copied item goes only while it is t
   assert.strictEqual(ok.code, 0, ok.err);
   assert.ok(!fs.existsSync(same.spike), 'identical copies are removed');
 });
+
+test('real PowerShell (Dexter Q11 r2 M2): a non-ASCII folder (config\\café, a clone + notes) inside a copied config blocks; both stay', { skip }, () => {
+  const p = projectWith('config/*\n!config/README.md\n', { 'config/README.md': 'tracked' });
+  setup(p.dev, JSON.stringify({ copy: ['config'] }));
+  const cafe = path.join(p.spike, 'config', 'café');
+  fs.mkdirSync(cafe, { recursive: true });
+  git(cafe, 'init', '-q');
+  fs.writeFileSync(path.join(cafe, 'notes.md'), 'my notes');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 2, r.err);
+  assert.strictEqual(fs.readFileSync(path.join(cafe, 'notes.md'), 'utf8'), 'my notes');
+  assert.ok(fs.existsSync(path.join(cafe, '.git')));
+});
