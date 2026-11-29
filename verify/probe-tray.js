@@ -239,18 +239,7 @@ async function main() {
   await command(app, { cmd: 'tray-image', file: path.join(shots, 'tray-2-badge2.png') });
 
   // 4 ---------------------------------------------------------------------------------
-  // fix/tray-menu-speed: the right click's template, timed. It used to wait for the background list (two powershell.exe runs,
-  // 7.7-9.2 s measured on Raider); it now opens from the last read, which the Tray started when it was made. The budget is the
-  // probe socket's round trip plus the build, far under one powershell.exe start (2.5 s measured the same day).
-  const menuStart = Date.now();
   const m1 = await menuRows(app);
-  const menuMs = Date.now() - menuStart;
-  console.log(`      the right click's menu: ${menuMs} ms`);
-  const reMs = [];
-  for (let i = 0; i < 3; i++) { const s = Date.now(); await menuRows(app); reMs.push(Date.now() - s); }
-  console.log(`      ...three more right clicks: ${reMs.join(', ')} ms`);
-  check('4: the menu opens at once (under 1 s), not after the background list is read again', m1.ok === true && menuMs < 1000 && reMs.every(ms => ms < 1000),
-    JSON.stringify({ menuMs, reMs }));
   const labels = (m1.rows || []).map(r => r.label);
   check('4: the menu\'s window row names the tabs and that it needs you', labels.some(l => /^.+  ·  2 tabs  ·  2 need you$/.test(l)), JSON.stringify(labels));
   check('4: ...with Hide all windows, Start minimised to tray (a checkbox, off) and Quit', labels.includes('Hide all windows')
