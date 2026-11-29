@@ -79,6 +79,8 @@ test('H-PR3 (PR #265 Miguel Y1): the Stop and New lane effects are app/home-acti
   assert.match(MAIN, /windowless: async \(\{ force \} = \{\}\) => \(await homeWindowlessRows\(\{ fresh: force === true \}\)\)\.map\(\(r\) => \(\{ cwd: r\.cwd \}\)\),\s*projectOf: homePaths\.projectOf, exists: homePaths\.exists, keyOf: normPath,/);
   assert.match(MAIN, /askStop: \(key\) => homeActions\.ask\(key\),\s*stopSessions: \(key, token\) => homeActions\.stop\(key, token\),\s*newLane: \(root, branch\) => homeActions\.newLane\(root, branch\),/);
   assert.doesNotMatch(MAIN, /stopFolder\(/, 'never the folder stop: it matches a row\'s install (PR #265 Dexter 1)');
+  // PR #267: a session Home's Stop ended is dropped from the tray's kept list (app/shared-read.js forget, host/background-hosts.js withoutHost)
+  assert.match(MAIN, /projectOf: homePaths\.projectOf, keyOf: normPath,\s*ended: \(row\) => sharedBackground\.forget\(\(list\) => withoutHost\(list, row\)\),/);
 });
 
 test('Home\'s close follows the project window\'s rule (H5): it hides only with minimise-on-close, a tray, and no quit under way', () => {

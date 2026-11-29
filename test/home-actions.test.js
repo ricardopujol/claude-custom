@@ -29,7 +29,7 @@ const row = (cwd, over = {}) => ({ pid: nextPid++, processStartedAt: '1340', cwd
 const { menuModel } = require('../app/background-menu');
 const { windowlessItems } = require('../app/tray-model');
 
-function rig({ rows = [], stopAnswer = () => ({ outcome: 'stopped', text: 'Stopped.' }), time = 1000 } = {}) {
+function rig({ rows = [], stopAnswer = () => ({ outcome: 'stopped', text: 'Stopped.' }), time = 1000, ended } = {}) {
   const s = { rows, time, stopped: [], opened: [], reads: 0, verified: true, doubts: [], tabs: new Map() };
   const shells = new Map();
   const a = createHomeActions({
@@ -43,9 +43,60 @@ function rig({ rows = [], stopAnswer = () => ({ outcome: 'stopped', text: 'Stopp
     now: () => s.time,
     newToken: (() => { let n = 0; return () => `t${++n}`; })(),
     log: () => {},
+    ...(ended ? { ended } : {}),
   });
   return { a, s, shells };
 }
+
+// PR #267 (the hub's follow-up to Dexter 2): the tray's kept list (app/shared-read.js) must not show a session Home's Stop ended.
+test('a Stop tells ended(row) for each session it ended or proved gone, never for one it kept; the row is the one the question named', async () => {
+  const told = [];
+  const rows = [row('C:\\a\\dev'), row('C:\\a\\feat-x'), row('C:\\a\\feat-y'), row('C:\\a\\feat-z')];
+  const [stops, goneAway, kept, alsoGone] = rows;
+  const t = rig({
+    rows, ended: (r) => told.push(r.pid),
+    stopAnswer: (r) => (r.pid === kept.pid ? { outcome: 'kept', text: 'it has a window now' } : (r.pid === alsoGone.pid ? { outcome: 'gone', text: 'gone' } : { outcome: 'stopped', text: 'Stopped.' })),
+  });
+  const ask = await t.a.ask('c:\\a');
+  assert.strictEqual(ask.count, 4);
+  t.s.rows = rows.filter((r) => r !== goneAway);           // ended on its own between the question and the stop: absent from the fresh read
+  const r = await t.a.stop('c:\\a', ask.token);
+  assert.deepStrictEqual({ stopped: r.stopped, kept: r.kept }, { stopped: 3, kept: 1 });
+  assert.deepStrictEqual(told.sort(), [stops.pid, goneAway.pid, alsoGone.pid].sort());
+  const goneRow = rows.find((x) => x.pid === goneAway.pid);
+  assert.ok(goneRow.port === 7700 && goneRow.processStartedAt === '1340', 'the gone one is told with its whole row (port and start), from the question');
+});
+
+test('an ended() that throws does not change the Stop\'s answer; a Stop that read nothing tells nothing', async () => {
+  const t = rig({ rows: [row('C:\\a\\dev')], ended: () => { throw new Error('bad'); } });
+  const ask = await t.a.ask('c:\\a');
+  assert.deepStrictEqual(await t.a.stop('c:\\a', ask.token), { ok: true, asked: 1, stopped: 1, kept: 0, texts: [] });
+  const told = [];
+  const u = rig({ rows: [row('C:\\a\\dev')], ended: (r) => told.push(r) });
+  const ask2 = await u.a.ask('c:\\a');
+  u.s.verified = false;
+  assert.strictEqual((await u.a.stop('c:\\a', ask2.token)).stopped, 0);
+  assert.deepStrictEqual(told, [], 'an unverified read stops nothing, so nothing is dropped');
+});
+
+test('with the real shared read and withoutHost: after a Home Stop the kept list has no row for it, even when a read from before lands', async () => {
+  const { createSharedRead } = require('../app/shared-read');
+  const { withoutHost } = require('../host/background-hosts');
+  const x = row('C:\\a\\dev');
+  const y = row('C:\\b\\dev');
+  let landBefore;
+  const reads = [Promise.resolve({ rows: [x, y], verified: true, doubts: [] }), new Promise((r) => { landBefore = r; })];
+  const shared = createSharedRead({ read: () => reads.shift(), now: () => 1000 });
+  await shared.refresh();
+  const before = shared.refresh();                   // a tray read that started before the Stop: it still sees x
+  const t = rig({ rows: [x, y], ended: (r) => shared.forget((list) => withoutHost(list, r)) });
+  const ask = await t.a.ask('c:\\a');
+  assert.strictEqual((await t.a.stop('c:\\a', ask.token)).stopped, 1);
+  assert.deepStrictEqual(shared.latest().value.rows.map((r) => r.pid), [y.pid], 'gone from the kept list at once');
+  landBefore({ rows: [x, y], verified: true, doubts: [] });
+  await before;
+  assert.deepStrictEqual(shared.latest().value.rows.map((r) => r.pid), [y.pid], 'and from the read that started before the Stop');
+});
 
 test('Dexter 1 / Miguel B1 (Critical): a row is chosen by its cwd ONLY, never by its install: the claude-custom card stops only its own', async () => {
   const t = rig({ rows: [row('C:\\viral\\dev', { install: 'C:\\cc\\dev' }), row('C:\\komodo\\dev', { install: 'C:\\cc\\feat-x' }), row('C:\\cc\\feat-x')] });

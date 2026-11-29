@@ -499,6 +499,8 @@ const homeActions = createHomeActions({
   windowlessOf: (items) => windowlessItems({ items }),
   stopHost: (row) => stopHost({ row }, hostStopDeps()),
   projectOf: homePaths.projectOf, keyOf: normPath,
+  // a session the Stop ended leaves the tray's kept list too, and any read that started before the Stop (PR #267)
+  ended: (row) => sharedBackground.forget((list) => withoutHost(list, row)),
   openProject: (o) => openProject(o),
   registry,
   log: (l) => console.log(l),
