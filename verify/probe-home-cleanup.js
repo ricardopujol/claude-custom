@@ -197,10 +197,15 @@ function makeOmega() {
   fs.writeFileSync(path.join(dev, '.gitignore'), 'documentation/\n');
   git(dev, ['add', '.gitignore']);
   git(dev, ['commit', '-q', '-m', 'ignore documentation']);
+  // a spike is idle no longer than it exists (PR #270 Dexter 6 B: its .git file's creation time): set back to match its old commit
+  const madeAgo = (p, days) => execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    `(Get-Item -LiteralPath '${path.join(p, '.git').replace(/'/g, "''")}' -Force).CreationTime = (Get-Date).AddDays(-${days})`], { stdio: 'pipe', windowsHide: true });
   const gone = add('spike-gone', 'spike/gone');
   git(gone, ['commit', '-q', '--allow-empty', '-m', 'spike work'], dated(Date.now() - 20 * DAY));
+  madeAgo(gone, 21);
   const old = add('spike-old', 'spike/old');
   git(old, ['commit', '-q', '--allow-empty', '-m', 'old spike work'], dated(Date.now() - 30 * DAY));
+  madeAgo(old, 31);
   return { container, dev, done, dirty, kept, gone, old, key: normPath(container) };
 }
 

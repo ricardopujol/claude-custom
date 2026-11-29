@@ -468,8 +468,9 @@ function createHomeController(deps) {
     leaveHold.stop();
   }
 
-  // W-PR2: the last recents list read (app/worktree-cleanup.js: a Claude session in a spike is activity), [] before any
-  const recentsNow = () => (Array.isArray(recents) ? recents.slice() : []);
+  // W-PR2: the last recents list read (app/worktree-cleanup.js: a Claude session in a spike is activity)
+  // PR #270 Miguel Y3: null while no read has landed (never [] : "no Claude session" is not "not known")
+  const recentsNow = () => (Array.isArray(recents) ? recents.slice() : null);
 
   return { sync, syncSoon, track, refresh, act, model, closed, recentsNow };
 }

@@ -5,7 +5,23 @@
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const { cleanupProjects, cleanupSessions, allowedUnder } = require('../app/worktree-cleanup');
+const { cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle } = require('../app/worktree-cleanup');
+
+test('Miguel Y3: recentsForIdle: not read yet is null; a list cut at its limit whose oldest row is inside the idle window is null', () => {
+  const DAY = 86_400_000;
+  const NOW = Date.UTC(2026, 10, 29);
+  const rows = (n, ageDays) => Array.from({ length: n }, (_, i) => ({ path: `C:\\r${i}`, lastUsed: NOW - ageDays * DAY - i }));
+  assert.strictEqual(recentsForIdle(null, 50, NOW, 14 * DAY), null, 'never read');
+  assert.deepStrictEqual(recentsForIdle(rows(3, 1), 50, NOW, 14 * DAY).length, 3, 'a short list is the whole history');
+  assert.strictEqual(recentsForIdle(rows(50, 2), 50, NOW, 14 * DAY), null, 'full, and even its oldest is 2 days old: sessions may be cut off');
+  assert.strictEqual(recentsForIdle(rows(50, 20), 50, NOW, 14 * DAY).length, 50, 'full, but it reaches past the window: complete enough');
+  assert.strictEqual(recentsForIdle('x', 50, NOW, 14 * DAY), null);
+});
+
+test('Miguel Y3: main hands the cleanup recentsForIdle on Home\'s last read, cut at HOME_RECENTS', () => {
+  const MAIN = require('./main-source').mainOnly({ strip: true });
+  assert.match(MAIN, /recents: \(\) => recentsForIdle\(homeController\.recentsNow\(\), HOME_RECENTS, Date\.now\(\), IDLE_SPIKE_MS\),/);
+});
 
 const keyOf = (p) => (typeof p === 'string' && p ? p.replace(/[\\/]+$/, '').replace(/\//g, '\\').toLowerCase() : null);
 const projectOf = (p) => {
@@ -51,7 +67,8 @@ test('main wires the cleanup: the record\'s containers, fresh sessions, the real
   assert.match(MAIN, /allowed: PROBE_PORT \? allowedUnder\(os\.tmpdir\(\), normPath\) : \(\) => true,/);
   assert.match(MAIN, /cleanup: worktreeCleanup,/);
   // the scan moments (design §3 default): Home shown (its Removed lines go first), a project window opened
-  assert.match(MAIN, /function showHome\(\{ hidden = false \} = \{\}\) \{\s*homeWindow\.show\(\{ hidden \}\);\s*homeController\.refresh\(\{ force: true \}\)\.catch\(\(\) => \{\}\);\s*worktreeCleanup\.clearRemoved\(\);\s*worktreeCleanup\.scan\(\)\.catch\(\(\) => \{\}\);\s*\}/);
+  // PR #270 Miguel Y3: the scan runs once Home's forced refresh has landed, so the idle offers use recents read now
+  assert.match(MAIN, /function showHome\(\{ hidden = false \} = \{\}\) \{\s*homeWindow\.show\(\{ hidden \}\);\s*worktreeCleanup\.clearRemoved\(\);\s*homeController\.refresh\(\{ force: true \}\)\.catch\(\(\) => \{\}\)\.then\(\(\) => worktreeCleanup\.scan\(\)\)\.catch\(\(\) => \{\}\);\s*\}/);
   assert.match(MAIN, /function windowCreated\(pw\) \{ giveUiFont\(pw\); watchPlayback\(pw\); worktreeCleanup\.scan\(\)\.catch\(\(\) => \{\}\); \}/);
 });
 

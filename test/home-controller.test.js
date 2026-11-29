@@ -842,7 +842,8 @@ test('O1: a windows read that throws keeps the kept order (the next good read fi
 
 test('W-PR2: recentsNow() is the last recents list Home read ([] before any), so the cleanup needs no read of its own', async () => {
   const t = rig();
-  assert.deepStrictEqual(t.c.recentsNow(), []);
+  // PR #270 Miguel Y3: not read yet is null, never [] (no Claude session is not the same as not knowing)
+  assert.strictEqual(t.c.recentsNow(), null);
   t.s.recents = [{ path: 'C:\\z\\spike-q', approximate: false, lastUsed: 99 }];
   await t.c.refresh({ force: true });
   assert.deepStrictEqual(t.c.recentsNow(), [{ path: 'C:\\z\\spike-q', approximate: false, lastUsed: 99 }]);

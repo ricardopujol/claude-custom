@@ -56,7 +56,8 @@ function createWorktreeCleanup(deps) {
     if (!list.includes(text)) list.push(text);
     removedLines.set(key, list);
   };
-  const safeRecents = () => { try { const r = recents(); return Array.isArray(r) ? r : []; } catch { return []; } };
+  // a recents list that is not known (null, a throw, any other shape) is null: the model offers no spike on it (PR #270 Miguel Y3)
+  const safeRecents = () => { try { const r = recents(); return Array.isArray(r) ? r : null; } catch { return null; } };
   const safeKeep = () => { try { const k = keep(); return k && typeof k === 'object' ? k : {}; } catch { return {}; } };
   const readSessions = async () => { try { return await sessions(); } catch { return null; } };
   const readFacts = async (r, dev) => { try { return await facts(r, dev); } catch { return null; } };
@@ -247,4 +248,16 @@ function allowedUnder(folder, keyOf) {
   return (p) => typeof folder === 'string' && folder !== '' && insideFolder(p, folder, keyOf);
 }
 
-module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder };
+/**
+ * The recents the idle offer may trust (PR #270 Miguel Y3): null when none was read, and null when the list is cut at its `limit` and
+ * even its oldest row is inside the idle window (a spike's session may be among the rows cut off). Else the list.
+ */
+function recentsForIdle(list, limit, now, idleMs) {
+  if (!Array.isArray(list)) return null;
+  if (list.length < limit) return list;
+  const times = list.map((r) => (r && typeof r.lastUsed === 'number' && Number.isFinite(r.lastUsed) ? r.lastUsed : null));
+  if (times.some((t) => t === null)) return null;
+  return now - Math.min(...times) >= idleMs ? list : null;
+}
+
+module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle };

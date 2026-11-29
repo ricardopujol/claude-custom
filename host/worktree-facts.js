@@ -10,6 +10,7 @@
  *       brief         dev\documentation\handoffs\CURRENT-<branch, / -> ->.md is still there (W3: a kept brief means more work)
  *       dirty         uncommitted + untracked files (`git status --porcelain --untracked-files=all`, host/close-safety.js's args)
  *       lastCommitAt  the last commit's time, ms
+ *       createdAt     when the worktree was made (its .git file's birth time), ms (PR #270 Dexter 6 B)
  *     A read that failed is null, never false or 0 (the model reads null as "not finished" or "blocked").
  *
  * Reads never take an optional lock (GIT_OPTIONAL_LOCKS=0, as host/close-safety.js), so a read cannot make a commit fail.
@@ -50,7 +51,7 @@ async function listProjectWorktrees(container, { run = makeGit() } = {}) {
   });
 }
 
-async function readWorktreeFacts({ path: wt, branch, dev } = {}, { run = makeGit(), exists = fs.existsSync, marker = readMergedMarker } = {}) {
+async function readWorktreeFacts({ path: wt, branch, dev } = {}, { run = makeGit(), exists = fs.existsSync, marker = readMergedMarker, stat = fs.statSync } = {}) {
   // readMergedMarker answers null for "not merged" and for a marker it cannot trust: both are "not finished" (false). A reader that
   // THREW is a failed read (null).
   let markerFact;
@@ -64,7 +65,10 @@ async function readWorktreeFacts({ path: wt, branch, dev } = {}, { run = makeGit
       return /^\d+$/.test(s) && Number(s) > 0 ? Number(s) * 1000 : null;
     }, () => null),
   ]);
-  return { marker: markerFact, brief: typeof briefThere === 'boolean' ? briefThere : null, dirty, lastCommitAt };
+  // PR #270 Dexter 6 B: when the worktree was made (its .git file's birth), so a spike made today on an old base is not idle
+  let createdAt = null;
+  try { const b = stat(path.join(wt, '.git')).birthtimeMs; createdAt = typeof b === 'number' && Number.isFinite(b) && b > 0 ? b : null; } catch { createdAt = null; }
+  return { marker: markerFact, brief: typeof briefThere === 'boolean' ? briefThere : null, dirty, lastCommitAt, createdAt };
 }
 
 // PR #270 Dexter 1-3, Miguel B1: an idle spike is never removed with a plain `git worktree remove` here; it goes through the skill's

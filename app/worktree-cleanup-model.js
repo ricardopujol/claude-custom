@@ -60,9 +60,13 @@ function sessionsState(sessions, path, keyOf) {
   return { known, running };
 }
 
+// The spike's last activity: the newest of its last commit, its creation (a spike made today on an old base is not idle: PR #270
+// Dexter 6 B) and its Claude sessions. ONE-SIDED (Miguel Y3, Dexter 4, 6 A): an unknown commit time, creation time or recents list
+// (null: never read, a read that failed, a list cut short) is null, never "no activity", and null offers nothing.
 function lastActive(path, f, recents, keyOf) {
-  let t = isTime(f.lastCommitAt) ? f.lastCommitAt : null;
-  for (const r of listOf(recents)) {
+  if (!isTime(f.lastCommitAt) || !isTime(f.createdAt) || !Array.isArray(recents)) return null;
+  let t = Math.max(f.lastCommitAt, f.createdAt);
+  for (const r of recents) {
     if (!r || !isTime(r.lastUsed) || !insideFolder(r.path, path, keyOf)) continue;
     t = t === null ? r.lastUsed : Math.max(t, r.lastUsed);
   }

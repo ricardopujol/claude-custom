@@ -139,7 +139,7 @@ test('clearRemoved: the Removed lines go (Home shown again: the design default);
 function spikeRig(over = {}) {
   const t = rig(over);
   t.s.rows = [row('dev'), row('spike-z')];
-  t.s.facts = { 'c:\\p\\spike-z': { marker: false, brief: false, dirty: 0, lastCommitAt: NOW - 17 * DAY } };
+  t.s.facts = { 'c:\\p\\spike-z': { marker: false, brief: false, dirty: 0, lastCommitAt: NOW - 17 * DAY, createdAt: NOW - 60 * DAY } };
   return t;
 }
 

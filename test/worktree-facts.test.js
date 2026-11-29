@@ -26,15 +26,15 @@ test('readWorktreeFacts: each fact from its own source; a failed read is null, n
   const f = await readWorktreeFacts({ path: 'C:\\p\\feat-x', branch: 'feat/x', dev: 'C:\\p\\dev' }, {
     run, exists: (p) => p === path.join('C:\\p\\dev', 'documentation', 'handoffs', 'CURRENT-feat-x.md'), marker: () => ({ branch: 'feat/x' }),
   });
-  assert.deepStrictEqual(f, { marker: true, brief: true, dirty: 2, lastCommitAt: 1795000000 * 1000 });
+  assert.deepStrictEqual(f, { marker: true, brief: true, dirty: 2, lastCommitAt: 1795000000 * 1000, createdAt: null });
   const failing = await readWorktreeFacts({ path: 'C:\\p\\feat-x', branch: 'feat/x', dev: 'C:\\p\\dev' }, {
     run: async () => { throw new Error('git'); }, exists: () => { throw new Error('EPERM'); }, marker: () => { throw new Error('x'); },
   });
-  assert.deepStrictEqual(failing, { marker: null, brief: null, dirty: null, lastCommitAt: null });
+  assert.deepStrictEqual(failing, { marker: null, brief: null, dirty: null, lastCommitAt: null, createdAt: null });
   const odd = await readWorktreeFacts({ path: 'C:\\p\\feat-x', branch: 'feat/x', dev: 'C:\\p\\dev' }, {
     run: async (args) => (args[0] === 'log' ? 'not a time' : ''), exists: () => false, marker: () => null,
   });
-  assert.deepStrictEqual(odd, { marker: false, brief: false, dirty: 0, lastCommitAt: null });
+  assert.deepStrictEqual(odd, { marker: false, brief: false, dirty: 0, lastCommitAt: null, createdAt: null });
 });
 
 test('listProjectWorktrees: dev first, then the siblings, each with its lock and prune flags; a git failure is null', async () => {
@@ -69,6 +69,17 @@ test('real git, on a scratch repo: the facts of a worktree', async () => {
   assert.ok(f.lastCommitAt > 0);
   fs.writeFileSync(path.join(spike, 'notes.txt'), 'unsaved');
   assert.strictEqual((await readWorktreeFacts({ path: spike, branch: 'spike/y', dev }, { run })).dirty, 1);
+});
+
+test('PR #270 Dexter 6 B: createdAt is when the worktree was made (its .git file\'s birth); a stat that fails is null', async () => {
+  const run = async (args) => (args[0] === 'log' ? '1795000000\n' : '');
+  const base = { path: 'C:\\p\\spike-x', branch: 'spike/x', dev: 'C:\\p\\dev' };
+  const f = await readWorktreeFacts(base, { run, exists: () => false, marker: () => null, stat: (p) => { assert.strictEqual(p, path.join('C:\\p\\spike-x', '.git')); return { birthtimeMs: 1794000000000 }; } });
+  assert.strictEqual(f.createdAt, 1794000000000);
+  const failed = await readWorktreeFacts(base, { run, exists: () => false, marker: () => null, stat: () => { throw Object.assign(new Error('EPERM'), { code: 'EPERM' }); } });
+  assert.strictEqual(failed.createdAt, null);
+  const zero = await readWorktreeFacts(base, { run, exists: () => false, marker: () => null, stat: () => ({ birthtimeMs: 0 }) });
+  assert.strictEqual(zero.createdAt, null, 'a 0 is no time');
 });
 
 test('PR #270 Dexter 1-3: this module removes nothing (no plain git worktree remove); a spike goes through host/remove-idle-spike.ps1', () => {

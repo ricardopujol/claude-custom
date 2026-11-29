@@ -33,7 +33,8 @@ const { createProjectLifecycle } = require('./project-lifecycle');
 const { anyWindowHidden, needsYouKeys, windowlessItems, hidesOnClose, startsHidden } = require('./tray-model');
 const { createHomeWindow } = require('./home-window');
 const { createHomeController, windowFacts, sessionFacts } = require('./home-controller');
-const { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder } = require('./worktree-cleanup');
+const { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle } = require('./worktree-cleanup');
+const { IDLE_SPIKE_MS } = require('./worktree-cleanup-model');
 const { listProjectWorktrees, readWorktreeFacts } = require('../host/worktree-facts');
 const { createOps, scriptsDir } = require('../host/worktree-ops');
 const { createProjectRecords } = require('./project-records');
@@ -521,7 +522,7 @@ const worktreeCleanup = createWorktreeCleanup({
   list: (container) => listProjectWorktrees(container),
   facts: (row, dev) => readWorktreeFacts({ path: row.path, branch: row.branch, dev }),
   sessions: async () => cleanupSessions(await sharedBackground.refresh({ fresh: true }).catch(() => null), registry.list().flatMap((p) => (p.tabShell ? p.tabShell.snapshot().tabs : []))),
-  recents: () => homeController.recentsNow(),
+  recents: () => recentsForIdle(homeController.recentsNow(), HOME_RECENTS, Date.now(), IDLE_SPIKE_MS),
   keep: () => { const v = uiStore.read(CLEANUP_KEY, {}); return v && typeof v.keptSpikes === 'object' && v.keptSpikes ? v.keptSpikes : {}; },
   setKeep: (k, at) => uiStore.update(CLEANUP_KEY, {}, (prev) => {
     const p = prev && typeof prev === 'object' ? prev : {};
@@ -576,10 +577,10 @@ const homeController = createHomeController({
 // (forced: a show is when a person looks, so the cached disk facts go too).
 function showHome({ hidden = false } = {}) {
   homeWindow.show({ hidden });
-  homeController.refresh({ force: true }).catch(() => {});
-  // W-PR2: the Removed lines last until Home is shown again (design §3 default), then a scan
+  // W-PR2: the Removed lines last until Home is shown again (design §3 default); the scan runs once the forced refresh has landed,
+  // so its idle offers use recents read now (PR #270 Miguel Y3)
   worktreeCleanup.clearRemoved();
-  worktreeCleanup.scan().catch(() => {});
+  homeController.refresh({ force: true }).catch(() => {}).then(() => worktreeCleanup.scan()).catch(() => {});
 }
 function registerHomeIpc() {
   ipcMain.on('home:ready', (e) => { if (homeWindow.isSender(e.sender)) homeWindow.send(homeController.model()); });

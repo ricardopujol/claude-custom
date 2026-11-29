@@ -89,7 +89,7 @@ test('a worktree with no facts at all is left alone', () => {
 
 test('W4: an idle spike (no commit and no Claude session for 14 days) is offered, with its idle days', () => {
   const s = wt('spike-a');
-  const f = { marker: false, brief: false, dirty: 0, lastCommitAt: NOW - 17 * DAY };
+  const f = { marker: false, brief: false, dirty: 0, lastCommitAt: NOW - 17 * DAY, createdAt: NOW - 60 * DAY };
   assert.strictEqual(IDLE_SPIKE_MS, 14 * DAY);
   assert.deepStrictEqual(plan([s], factsFor([[s, f]])), [{ path: s.path, branch: 'spike/a', kind: 'spike', idleDays: 17 }]);
   assert.deepStrictEqual(plan([s], factsFor([[s, { ...f, lastCommitAt: NOW - 13 * DAY }]])), [], 'a commit 13 days ago');
@@ -101,7 +101,7 @@ test('W4: an idle spike (no commit and no Claude session for 14 days) is offered
 
 test('W4: Keep hides the offer until the spike is active again and idle again', () => {
   const s = wt('spike-a');
-  const f = { marker: false, brief: false, dirty: 0, lastCommitAt: NOW - 20 * DAY };
+  const f = { marker: false, brief: false, dirty: 0, lastCommitAt: NOW - 20 * DAY, createdAt: NOW - 60 * DAY };
   const kept = { [keyOf(s.path)]: NOW - 5 * DAY };
   assert.deepStrictEqual(plan([s], factsFor([[s, f]]), { keep: kept }), [], 'kept after its last activity');
   const again = { ...f, lastCommitAt: NOW - 15 * DAY };     // a commit after the Keep... then 15 idle days
@@ -153,5 +153,40 @@ test('property: a removal is planned ONLY for a non-dev, unlocked, merged, brief
       assert.ok(sessions.hosts.ok && !sessions.hosts.doubts.includes(null));
       for (const c of [...sessions.tabs, ...sessions.hosts.rows, ...sessions.hosts.doubts]) assert.ok(!insideFolder(c, r.path, keyOf), c);
     }
+  }));
+});
+
+// ---- PR #270 Miguel Y3, Dexter 4, 6: an absence is never "no activity" ------------------------------------------------------
+const idleSpike = { marker: false, brief: false, dirty: 0, lastCommitAt: NOW - 20 * DAY, createdAt: NOW - 60 * DAY };
+
+test('Miguel Y3 / Dexter 4: recents not known (never read, failed, or an incomplete list: null) offer NO spike', () => {
+  const s = wt('spike-a');
+  assert.strictEqual(plan([s], factsFor([[s, idleSpike]]))[0].kind, 'spike', 'recents known and empty: offered');
+  assert.deepStrictEqual(plan([s], factsFor([[s, idleSpike]]), { recents: null }), []);
+  assert.deepStrictEqual(plan([s], factsFor([[s, idleSpike]]), { recents: undefined }), []);
+});
+
+test('Dexter 6 A: a last commit time that could not be read offers no spike, whatever the recents say', () => {
+  const s = wt('spike-a');
+  const recents = [{ path: 'C:\\p\\spike-a', lastUsed: NOW - 30 * DAY }];
+  assert.deepStrictEqual(plan([s], factsFor([[s, { ...idleSpike, lastCommitAt: null }]]), { recents }), []);
+});
+
+test('Dexter 6 B: a spike is never idle for longer than it exists: one made 3 days ago on an old base is not offered; an unknown creation time offers nothing', () => {
+  const s = wt('spike-a');
+  assert.deepStrictEqual(plan([s], factsFor([[s, { ...idleSpike, createdAt: NOW - 3 * DAY }]])), []);
+  assert.deepStrictEqual(plan([s], factsFor([[s, { ...idleSpike, createdAt: null }]])), []);
+  assert.strictEqual(plan([s], factsFor([[s, { ...idleSpike, createdAt: NOW - 16 * DAY }]]))[0].idleDays, 16, 'idle since it was made');
+});
+
+test('property (Dexter 4): adding recents rows never turns a non-offer into an offer; an unknown list never offers', () => {
+  const arbRow = fc.record({ path: fc.constantFrom('C:\\p\\spike-a', 'C:\\p\\spike-a\\x', 'C:\\q'), lastUsed: fc.integer({ min: NOW - 40 * DAY, max: NOW }) });
+  const arbF = fc.record({ lastCommitAt: fc.oneof(fc.constant(null), fc.integer({ min: NOW - 40 * DAY, max: NOW })), createdAt: fc.oneof(fc.constant(null), fc.integer({ min: NOW - 60 * DAY, max: NOW })) });
+  fc.assert(fc.property(fc.array(arbRow, { maxLength: 4 }), fc.array(arbRow, { maxLength: 3 }), arbF, (base, more, f) => {
+    const s = wt('spike-a');
+    const facts = factsFor([[s, { marker: false, brief: false, dirty: 0, ...f }]]);
+    const offered = (recents) => plan([s], facts, { recents }).some((r) => r.kind === 'spike');
+    if (!offered(base)) assert.ok(!offered([...base, ...more]), 'more activity never makes it idle');
+    assert.ok(!offered(null));
   }));
 });
