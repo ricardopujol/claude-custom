@@ -301,7 +301,10 @@ function createHomeController(deps) {
           if (list === null) return;
           const unsure = isObj(w) ? keysOfRows(w.unknown) : new Set();
           const keyOfRow = (r) => (isObj(r) && typeof r.cwd === 'string' && r.cwd ? sessionKeyOf(r.cwd, { projectOf, keyOf }) : null);
-          sessions = [...list.filter((r) => !unsure.has(keyOfRow(r))), ...sessions.filter((r) => unsure.has(keyOfRow(r)))];
+          // PR #269 Dexter R2-1: a doubt only ADDS "maybe running" for its folder; it never hides a row the read PROVES (a doubt is about
+          // one claim, one pid). Every proven row is used as read; a doubted project keeps its last rows only where no proven row of it is.
+          const proven = new Set(list.map(keyOfRow).filter((k) => k !== null));
+          sessions = [...list, ...sessions.filter((r) => { const k = keyOfRow(r); return unsure.has(k) && !proven.has(k); })];
           runningKeys = isObj(w) && Array.isArray(w.running) ? new Set([...keysOfRows(w.running), ...unsure]) : null;
           sessionsAt = now();
           sessionsReadFrom = from;

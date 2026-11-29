@@ -567,6 +567,25 @@ test('O1: the hold\'s timer reads nothing while a read is in flight (that read s
   assert.strictEqual(t.timers.length, 0, 'settled: nothing queued');
 });
 
+test('Dexter R2-1: a doubt never hides a PROVEN row: a held card whose lane is proven windowless is windowless, in its slot, past the cap', async () => {
+  const t = holdRig();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.time += 1;
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();                                        // a is held
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+  // Raider's 7787.json: a doubt about a dead pid in a's dev folder, next to a's lane host proven windowless
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\feat-x' }], running: [{ cwd: 'C:\\a\\feat-x' }], unknown: [{ cwd: 'C:\\a\\dev' }], told: true };
+  await tick(t, LEAVE_HOLD_MS);
+  const a = t.last().cards.find((c) => c.key === 'c:\\a');
+  assert.deepStrictEqual([a.state, a.sessions], ['windowless', 1]);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'in its own slot');
+  for (let ms = 0; ms <= LEAVE_HOLD_MAX_MS; ms += LEAVE_HOLD_MS) await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'still there after the hold cap: it is live, not held');
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless');
+});
+
 test('Miguel Y4: while a card is held, every sessions read asks a FRESH one (never a shared read that started before the close)', async () => {
   const asks = [];
   const t = holdRig();
