@@ -533,7 +533,7 @@ const worktreeCleanup = createWorktreeCleanup({
   // the kept spikes are trimmed to those that still exist (PR #270 Miguel G5)
   // the folders that hold the running app are never removed (PR #270 Dexter N3)
   ownFolders: () => [app.getAppPath(), __dirname, path.dirname(process.execPath)],
-  pruneKeep: (keys) => uiStore.update(CLEANUP_KEY, {}, (prev) => ({ ...(prev && typeof prev === 'object' ? prev : {}), keptSpikes: keepOnly(prev && prev.keptSpikes, keys) })),
+  pruneKeep: (keys, containers) => uiStore.update(CLEANUP_KEY, {}, (prev) => ({ ...(prev && typeof prev === 'object' ? prev : {}), keptSpikes: keepOnly(prev && prev.keptSpikes, keys, containers) })),
   // a run with ANY probe or headless switch may clean nothing outside the temp folder: never one of Ricardo's real worktrees
   // (app/worktree-cleanup.js cleanupFence, PR #270 Dexter 12)
   allowed: cleanupFence(process.env, os.tmpdir(), normPath),

@@ -93,7 +93,7 @@ test('main wires the cleanup: the record\'s containers, fresh sessions, the real
   // Dexter N3: the folders that hold the running app are never removed
   assert.match(MAIN, /ownFolders: \(\) => \[app\.getAppPath\(\), __dirname, path\.dirname\(process\.execPath\)\],/);
   // Miguel G5: the kept spikes are trimmed to those that still exist
-  assert.match(MAIN, /pruneKeep: \(keys\) => uiStore\.update\(CLEANUP_KEY, \{\}, \(prev\) => \(\{ \.\.\.\(prev && typeof prev === 'object' \? prev : \{\}\), keptSpikes: keepOnly\(prev && prev\.keptSpikes, keys\) \}\)\),/);
+  assert.match(MAIN, /pruneKeep: \(keys, containers\) => uiStore\.update\(CLEANUP_KEY, \{\}, \(prev\) => \(\{ \.\.\.\(prev && typeof prev === 'object' \? prev : \{\}\), keptSpikes: keepOnly\(prev && prev\.keptSpikes, keys, containers\) \}\)\),/);
   // PR #270 Dexter 10: sessions are matched to folders with the STRICT real-path key (null on an error, never the spelling)
   assert.match(MAIN, /now: \(\) => Date\.now\(\), keyOf: normPath, matchKeyOf: \(p\) => strictKeyOf\(p\),/);
   // the scan moments (design §3 default): Home shown (its Removed lines go first), a project window opened

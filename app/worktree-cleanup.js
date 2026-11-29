@@ -116,7 +116,8 @@ function createWorktreeCleanup(deps) {
   async function scanProject(p, sessionsOnce, seen) {
     const listedAfter = removals;
     const rows = await Promise.resolve().then(() => list(p.container)).catch(() => null);
-    if (!Array.isArray(rows)) { seen.complete = false; return; }
+    if (!Array.isArray(rows)) return;
+    seen.read.add(keyOf(p.container));
     for (const r of rows) if (r && typeof r.branch === 'string' && r.branch.startsWith('spike/') && typeof r.path === 'string') seen.spikes.add(keyOf(r.path));
     const dev = path.join(p.container, 'dev');
     const fs = {};
@@ -149,14 +150,14 @@ function createWorktreeCleanup(deps) {
     try { list0 = projects(); } catch { list0 = []; }
     let read = null;
     const sessionsOnce = () => { if (!read) read = readSessions(); return read; };
-    const seen = { complete: true, spikes: new Set() };
+    const seen = { read: new Set(), spikes: new Set() };
     for (const p of Array.isArray(list0) ? list0 : []) {
       if (!p || typeof p.key !== 'string' || typeof p.container !== 'string') continue;
-      try { await scanProject(p, sessionsOnce, seen); } catch (err) { seen.complete = false; log(`[main] cleanup: the scan of ${p.container} failed: ${err && err.message}`); }
+      try { await scanProject(p, sessionsOnce, seen); } catch (err) { seen.read.delete(keyOf(p.container)); log(`[main] cleanup: the scan of ${p.container} failed: ${err && err.message}`); }
     }
-    // PR #270 Miguel G5: the kept spikes are trimmed to the spike folders that still exist, only when every list was read (a list
-    // that failed may still hold one)
-    if (seen.complete && typeof deps.pruneKeep === 'function') { try { deps.pruneKeep([...seen.spikes]); } catch (err) { log(`[main] cleanup: the kept spikes were not trimmed: ${err && err.message}`); } }
+    // PR #270 Miguel G5, Dexter N5: a Keep is dropped only when ITS project's list was read in this scan and the spike is gone; a
+    // project not scanned this time (unpinned for a while) or whose list failed keeps every Keep
+    if (typeof deps.pruneKeep === 'function') { try { deps.pruneKeep([...seen.spikes], [...seen.read]); } catch (err) { log(`[main] cleanup: the kept spikes were not trimmed: ${err && err.message}`); } }
   }
 
   function scan() {
@@ -308,11 +309,16 @@ function cleanupFence(env, tempDir, keyOf) {
   return probe ? allowedUnder(tempDir, keyOf) : () => true;
 }
 
-/** The kept spikes (key -> when Keep was pressed) whose folder still exists (PR #270 Miguel G5). */
-function keepOnly(kept, keys) {
+/**
+ * The kept spikes (key -> when Keep was pressed) to keep (PR #270 Miguel G5, Dexter N5): a Keep goes only when its spike's project
+ * (a container in `containers`, the projects read in this scan) no longer lists it (`keys`); any other project keeps its Keeps.
+ */
+function keepOnly(kept, keys, containers) {
   const k = kept && typeof kept === 'object' ? kept : {};
   const live = new Set(Array.isArray(keys) ? keys : []);
-  return Object.fromEntries(Object.entries(k).filter(([key]) => live.has(key)));
+  const read = (Array.isArray(containers) ? containers : []).filter((c) => typeof c === 'string' && c);
+  const readProject = (key) => read.some((c) => key.startsWith(`${c}\\`) || key.startsWith(`${c}/`));
+  return Object.fromEntries(Object.entries(k).filter(([key]) => live.has(key) || !readProject(key)));
 }
 
 module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle, cleanupFence, keepOnly };

@@ -317,19 +317,23 @@ test('Dexter 10 A: the cleanup matches sessions with its STRICT key (matchKeyOf)
 
 test('Miguel G5: after a scan that read EVERY project\'s list, the kept spikes are trimmed to the spike folders that still exist', async () => {
   const pruned = [];
-  const t = spikeRig({ pruneKeep: (keys) => pruned.push(keys) });
+  const t = spikeRig({ pruneKeep: (keys, containers) => pruned.push([keys, containers]) });
   await t.c.scan();
-  assert.deepStrictEqual(pruned, [['c:\\p\\spike-z']]);
-  const failing = spikeRig({ pruneKeep: (keys) => pruned.push(keys), list: async () => null });
+  assert.deepStrictEqual(pruned, [[['c:\\p\\spike-z'], ['c:\\p']]], 'the spikes seen, and the projects whose list was read');
+  const failing = spikeRig({ pruneKeep: (keys, containers) => pruned.push([keys, containers]), list: async () => null });
   pruned.length = 0;
   await failing.c.scan();
-  assert.deepStrictEqual(pruned, [], 'a list that could not be read: nothing is trimmed (it may still be there)');
+  assert.deepStrictEqual(pruned, [[[], []]], 'a list that could not be read: its project is not among those read, so nothing of it is trimmed');
 });
 
-test('Miguel G5: keepOnly keeps the kept keys that still exist, and nothing else', () => {
+test('Miguel G5, Dexter N5: keepOnly drops a Keep only when ITS project was read and the spike is gone; any other project keeps its Keeps', () => {
   const { keepOnly } = require('../app/worktree-cleanup');
-  assert.deepStrictEqual(keepOnly({ a: 1, b: 2, c: 3 }, ['a', 'c', 'z']), { a: 1, c: 3 });
-  assert.deepStrictEqual(keepOnly(null, ['a']), {});
+  const kept = { 'c:\\p\\spike-a': 1, 'c:\\p\\spike-b': 2, 'c:\\q\\spike-c': 3 };
+  assert.deepStrictEqual(keepOnly(kept, ['c:\\p\\spike-a'], ['c:\\p']), { 'c:\\p\\spike-a': 1, 'c:\\q\\spike-c': 3 },
+    'q was not in this scan (unpinned for a while): its Keep stays');
+  assert.deepStrictEqual(keepOnly(kept, [], []), kept, 'nothing read: nothing trimmed');
+  assert.deepStrictEqual(keepOnly(kept, [], ['c:\\pp']), kept, 'a container with a longer name is another project');
+  assert.deepStrictEqual(keepOnly(null, ['a'], ['c:\\p']), {});
 });
 
 test('Dexter N4: a scan that listed BEFORE a spike removal does not put the offer back after it', async () => {
