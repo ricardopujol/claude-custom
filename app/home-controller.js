@@ -468,7 +468,10 @@ function createHomeController(deps) {
     leaveHold.stop();
   }
 
-  return { sync, syncSoon, track, refresh, act, model, closed };
+  // W-PR2: the last recents list read (app/worktree-cleanup.js: a Claude session in a spike is activity), [] before any
+  const recentsNow = () => (Array.isArray(recents) ? recents.slice() : []);
+
+  return { sync, syncSoon, track, refresh, act, model, closed, recentsNow };
 }
 
 module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS, MAX_FILTER, NOT_WRITTEN };

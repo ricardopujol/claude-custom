@@ -840,6 +840,14 @@ test('O1: a windows read that throws keeps the kept order (the next good read fi
 
 // ---- W-PR2: the cleanup lines on the card, and the spike offer's Remove / Keep --------------------------------------------------
 
+test('W-PR2: recentsNow() is the last recents list Home read ([] before any), so the cleanup needs no read of its own', async () => {
+  const t = rig();
+  assert.deepStrictEqual(t.c.recentsNow(), []);
+  t.s.recents = [{ path: 'C:\\z\\spike-q', approximate: false, lastUsed: 99 }];
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(t.c.recentsNow(), [{ path: 'C:\\z\\spike-q', approximate: false, lastUsed: 99 }]);
+});
+
 function cleanupRig() {
   const asked = [];
   const lines = { removed: ['Removed feat/x: merged, nothing unsaved.'], blocked: ['feat/y is merged but has 1 unsaved file.'],

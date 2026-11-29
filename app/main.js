@@ -33,6 +33,9 @@ const { createProjectLifecycle } = require('./project-lifecycle');
 const { anyWindowHidden, needsYouKeys, windowlessItems, hidesOnClose, startsHidden } = require('./tray-model');
 const { createHomeWindow } = require('./home-window');
 const { createHomeController, windowFacts, sessionFacts } = require('./home-controller');
+const { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder } = require('./worktree-cleanup');
+const { listProjectWorktrees, readWorktreeFacts, removeSpikeWorktree } = require('../host/worktree-facts');
+const { createOps, scriptsDir } = require('../host/worktree-ops');
 const { createProjectRecords } = require('./project-records');
 const { armQuitWatchdog } = require('./quit-watchdog');
 const { createQuitLog, wireQuitLog, markWillQuitEnd } = require('./quit-log');
@@ -508,8 +511,33 @@ const homeActions = createHomeActions({
   registry,
   log: (l) => console.log(l),
 });
+// W-PR2 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md W1-W5): finished worktrees leave the disk by themselves, blocked ones are listed
+// on their card, idle spikes are offered Remove / Keep (app/worktree-cleanup.js; its model app/worktree-cleanup-model.js). It refers
+// to homeController only inside callbacks, so either may be made first.
+const cleanupOps = createOps({ dir: scriptsDir(process.env) });
+const CLEANUP_KEY = 'homeCleanup';
+const worktreeCleanup = createWorktreeCleanup({
+  projects: () => cleanupProjects(homeRecord.readFresh(), homePaths.projectOf, normPath),
+  list: (container) => listProjectWorktrees(container),
+  facts: (row, dev) => readWorktreeFacts({ path: row.path, branch: row.branch, dev }),
+  sessions: async () => cleanupSessions(await sharedBackground.refresh({ fresh: true }).catch(() => null), registry.list().flatMap((p) => (p.tabShell ? p.tabShell.snapshot().tabs : []))),
+  recents: () => homeController.recentsNow(),
+  keep: () => { const v = uiStore.read(CLEANUP_KEY, {}); return v && typeof v.keptSpikes === 'object' && v.keptSpikes ? v.keptSpikes : {}; },
+  setKeep: (k, at) => uiStore.update(CLEANUP_KEY, {}, (prev) => {
+    const p = prev && typeof prev === 'object' ? prev : {};
+    return { ...p, keptSpikes: { ...(p.keptSpikes && typeof p.keptSpikes === 'object' ? p.keptSpikes : {}), [k]: at } };
+  }),
+  remove: (p) => cleanupOps.remove({ path: p }),
+  removeSpike: (o) => removeSpikeWorktree(o),
+  // a probe may clean nothing outside the temp folder: never one of Ricardo's real worktrees
+  allowed: PROBE_PORT ? allowedUnder(os.tmpdir(), normPath) : () => true,
+  now: () => Date.now(), keyOf: normPath,
+  log: (l) => console.log(l),
+  onChange: () => { if (homeWindow.isOpen()) homeController.syncSoon(); },
+});
 const homeController = createHomeController({
   record: homeRecord,
+  cleanup: worktreeCleanup,
   readRecents: () => readRecentsOffThread({ projectsDir: readSeams(process.env).projectsDir || undefined, limit: HOME_RECENTS }),
   // each LIVE project window's tabs, needs and lanes (app/home-controller.js windowFacts; a dead registered window is closed: Dexter 8)
   windows: () => windowFacts(registry.list(), needsYouKeys),
@@ -549,6 +577,9 @@ const homeController = createHomeController({
 function showHome({ hidden = false } = {}) {
   homeWindow.show({ hidden });
   homeController.refresh({ force: true }).catch(() => {});
+  // W-PR2: the Removed lines last until Home is shown again (design §3 default), then a scan
+  worktreeCleanup.clearRemoved();
+  worktreeCleanup.scan().catch(() => {});
 }
 function registerHomeIpc() {
   ipcMain.on('home:ready', (e) => { if (homeWindow.isSender(e.sender)) homeWindow.send(homeController.model()); });
@@ -1292,7 +1323,8 @@ function watchPlayback(pw) {
   if (playback === null || !pw.win || playbackWatched.has(pw)) return;
   playbackWatched.set(pw, playback.watch(pw.win, pushToProject(pw)));
 }
-function windowCreated(pw) { giveUiFont(pw); watchPlayback(pw); }
+// W-PR2: a project window opened is a scan moment (design §3 default; a restore opens them, so it covers the launch too)
+function windowCreated(pw) { giveUiFont(pw); watchPlayback(pw); worktreeCleanup.scan().catch(() => {}); }
 
 // --- one window per project -------------------------------------------------------------------------------------
 // A second launch of this project is answered by the first window (focus + the lane it named) and ends without a window. The logic is

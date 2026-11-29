@@ -166,4 +166,50 @@ function createWorktreeCleanup(deps) {
   return { scan, linesFor, clearRemoved, spike };
 }
 
-module.exports = { createWorktreeCleanup };
+/**
+ * The projects a scan covers: the Home record's projects and pins that are worktree containers (projectOf), once each by keyOf,
+ * never one Removed from the list, never a flat repo (it has no siblings to clean).
+ */
+function cleanupProjects(record, projectOf, keyOf) {
+  const rec = record && typeof record === 'object' ? record : {};
+  const roots = [
+    ...(Array.isArray(rec.projects) ? rec.projects : []).map((p) => (p && typeof p === 'object' ? p.root : null)),
+    ...(Array.isArray(rec.pins) ? rec.pins : []),
+  ].filter((p) => typeof p === 'string' && p);
+  const keyOfRoot = (p) => { try { const pr = projectOf(p); return pr && pr.kind === 'container' && typeof pr.root === 'string' ? pr.root : null; } catch { return null; } };
+  const removed = new Set((Array.isArray(rec.removed) ? rec.removed : []).filter((p) => typeof p === 'string').map(keyOfRoot).filter(Boolean).map(keyOf));
+  const out = [];
+  const seen = new Set();
+  for (const p of roots) {
+    const container = keyOfRoot(p);
+    if (!container) continue;
+    const key = keyOf(container);
+    if (!key || seen.has(key) || removed.has(key)) continue;
+    seen.add(key);
+    out.push({ key, container });
+  }
+  return out;
+}
+
+/**
+ * The sessions the model weighs: every tab's folder, every running host's, and the host list's doubts (a doubt that names no folder
+ * is null; an unverified read that names none is one null doubt: nothing to go on). No list at all: the sessions could not be checked.
+ */
+function cleanupSessions(list, tabs) {
+  const cwds = (rows) => (Array.isArray(rows) ? rows : []).map((r) => (r && typeof r.cwd === 'string' && r.cwd ? r.cwd : null)).filter(Boolean);
+  const ok = !!list && typeof list === 'object' && Array.isArray(list.rows);
+  let doubts = [];
+  if (ok && list.verified !== true) {
+    const ds = Array.isArray(list.doubts) ? list.doubts : [];
+    doubts = ds.length === 0 ? [null] : ds.map((d) => (d && typeof d.cwd === 'string' && d.cwd ? d.cwd : null));
+  }
+  return { tabs: cwds(tabs), hosts: { ok, rows: ok ? cwds(list.rows) : [], doubts } };
+}
+
+/** The probe's guard: only a path inside `folder` may be cleaned; no folder, nothing. */
+function allowedUnder(folder, keyOf) {
+  const { insideFolder } = require('./worktree-cleanup-model');
+  return (p) => typeof folder === 'string' && folder !== '' && insideFolder(p, folder, keyOf);
+}
+
+module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder };
