@@ -52,6 +52,7 @@
 const path = require('path');
 const { homeCards, filterCards, nextOpenOrder, sessionKeyOf } = require('./home-model');
 const { checkBranch } = require('../host/worktree-ops');
+const { createLeaveHold } = require('./home-leave-hold');
 
 const RECENTS_MAX_AGE_MS = 60_000;
 // O1: a card whose window closed keeps its Open now slot while main reads whether its sessions run on. A host lists itself
@@ -125,12 +126,9 @@ function createHomeController(deps) {
   let soon = false;
   const stopping = new Set();  // card keys with a stop in flight
   let openOrder = [];          // O1: Open now's card keys in their order of entry
-  let lastWindowed = new Set(); // the keys with a window at the last build that read the windows
-  const held = new Map();      // key -> when its window closed: its slot waits for a sessions read (build)
   let sessionsDirty = false;   // the next refresh reads the sessions, fresh or not
   let sessionsReadFrom = null; // when the last sessions read that answered a list started
   let runningKeys = null;      // the card keys with a running host at that read, or null (not told)
-  let holdReadQueued = false;  // the next LEAVE_HOLD_MS read for a held card is queued
 
   function readRecord() {
     let r = null;
@@ -145,6 +143,11 @@ function createHomeController(deps) {
 
   // A sessions read once the refresh in flight (if any) is done; `sessionsDirty` makes it read the sessions whatever their age.
   const readSessionsSoon = () => { sessionsDirty = true; Promise.resolve(inFlight).catch(() => {}).then(() => refresh()).catch(() => {}); };
+  // O1's hold (app/home-leave-hold.js). A read in flight settles a held card itself (its build queues the next timer): never a second
+  // read chained after it, which would meet a Stop's own read (two powershell.exe runs each, 5 s timeouts: verify/probe-home.js 4b).
+  const leaveHold = createLeaveHold({
+    now, later, read: readSessionsSoon, canRead: () => !inFlight, holdMs: LEAVE_HOLD_MS, maxMs: LEAVE_HOLD_MAX_MS,
+  });
 
   // O1: Open now's order of entry, from build to build (homeCards takes it, nextOpenOrder gives the next). A windows read that threw
   // shows every card closed for that build, so it changes neither the order nor the windowed set.
@@ -164,32 +167,16 @@ function createHomeController(deps) {
         const k = keyOf(w.root);
         if (k !== null) nowWindowed.add(k);
       }
-      const left = [...lastWindowed].filter((k) => !nowWindowed.has(k));
-      lastWindowed = nowWindowed;
-      if (hold) {
-        const at = now();
-        for (const k of left) if (!held.has(k)) held.set(k, at);
-      }
+      leaveHold.saw(nowWindowed, { hold });
       // let go: live again (a window, or a windowless session by the rule the cards count by), its sessions ended, or the limit
-      const windowlessKeys = keysOfRows(sessions);
-      for (const [k, leftAt] of held) {
-        const readSince = sessionsReadFrom !== null && sessionsReadFrom > leftAt;
-        const ended = readSince && runningKeys !== null && !runningKeys.has(k);
-        const limit = sessionsReadFrom !== null && sessionsReadFrom - leftAt >= LEAVE_HOLD_MAX_MS;
-        if (nowWindowed.has(k) || windowlessKeys.has(k) || ended || limit) held.delete(k);
-      }
-      if (hold && held.size > 0 && !holdReadQueued) {
-        holdReadQueued = true;
-        // a read in flight settles the card itself (its build queues the next timer): never a second read chained after it, which
-        // would meet a Stop's own read (two powershell.exe runs each, 5 s timeouts: measured in verify/probe-home.js 4b)
-        later(LEAVE_HOLD_MS, () => { holdReadQueued = false; if (held.size > 0 && !inFlight) readSessionsSoon(); });
-      }
+      leaveHold.settle({ live: new Set([...nowWindowed, ...keysOfRows(sessions)]), running: runningKeys, readFrom: sessionsReadFrom });
+      if (hold) leaveHold.queue();
     }
     built = homeCards({
-      record: readRecord(), recents, windows: wins, windowless: sessions, filter: '', openOrder, holding: [...held.keys()],
+      record: readRecord(), recents, windows: wins, windowless: sessions, filter: '', openOrder, holding: leaveHold.keys(),
       projectOf, exists, keyOf, labelOf,
     });
-    if (winsRead) openOrder = nextOpenOrder(openOrder, built.cards, [...held.keys()]);
+    if (winsRead) openOrder = nextOpenOrder(openOrder, built.cards, leaveHold.keys());
     return built;
   }
 
