@@ -438,6 +438,15 @@ test('O1: nextOpenOrder keeps the earlier order of the cards still open, appends
   assert.deepStrictEqual(nextOpenOrder(['b', 'b', 7, null], [null, ...cards]), ['b', 'd'], 'junk is dropped, a key shows once');
 });
 
+test('O1: a held card (its window just closed, main is reading whether its sessions run on) stays in its Open now slot, closed', () => {
+  const record = { projects: [{ root: 'C:\\a', lastOpened: 1 }, { root: 'C:\\b', lastOpened: 1 }, { root: 'C:\\c', lastOpened: 1 }], pins: [], removed: [] };
+  const r = run({ record, windows: [win('C:\\a'), win('C:\\c')], openOrder: ['c:\\a', 'c:\\b', 'c:\\c'], holding: ['c:\\b', 'c:\\zz', 7] });
+  assert.deepStrictEqual(r.cards.map((c) => [c.key, c.section, c.state]), [['c:\\a', 'open', 'open'], ['c:\\b', 'open', 'closed'], ['c:\\c', 'open', 'open']]);
+  assert.deepStrictEqual(one(r, 'c:\\b').actions, ['open', 'pin', 'show-in-explorer', 'new-lane', 'remove'], 'its actions are a closed card\'s');
+  const removed = run({ record: { ...record, removed: ['C:\\b'] }, windows: [win('C:\\a')], holding: ['c:\\b'] });
+  assert.deepStrictEqual(keys(removed), ['c:\\a', 'c:\\c'], 'holding never brings back a card that is left out (b)');
+});
+
 // The properties carry the entry order the way main does: build, then nextOpenOrder over the cards, then the next build.
 const orderOf = (r) => nextOpenOrder([], r.cards);
 const others = (ks, x) => ks.filter((k) => k !== x);
@@ -483,13 +492,16 @@ test('property (O1): whatever goes live or quiet between two builds, the cards o
   }));
 });
 
-test('property (O1): a card shows at most once, and its section is "open" exactly when its project is live', () => {
-  fc.assert(fc.property(arbInput, fc.array(fc.constantFrom(...ROOTS.map(keyOf), 'c:\\zz'), { maxLength: 6 }), (input, openOrder) => {
-    const r = homeOf({ ...input, openOrder });
+test('property (O1): a card shows at most once, and its section is "open" exactly when its project is live or held', () => {
+  const someKeys = fc.array(fc.constantFrom(...ROOTS.map(keyOf), 'c:\\zz'), { maxLength: 6 });
+  fc.assert(fc.property(arbInput, someKeys, someKeys, (input, openOrder, holding) => {
+    const r = homeOf({ ...input, openOrder, holding });
     const ks = keys(r);
     assert.strictEqual(new Set(ks).size, ks.length);
     const lv = liveKeys(input);
-    for (const c of r.cards) assert.strictEqual(c.section, lv.has(c.key) ? 'open' : 'other', c.key);
+    for (const c of r.cards) assert.strictEqual(c.section, lv.has(c.key) || holding.includes(c.key) ? 'open' : 'other', c.key);
+    const plain = keys(homeOf({ ...input, openOrder }));
+    assert.deepStrictEqual([...ks].sort(), [...plain].sort(), 'holding changes no card\'s presence');
     const flags = r.cards.map((c) => c.section);
     assert.ok(flags.indexOf('other') === -1 || flags.lastIndexOf('open') < flags.indexOf('other'), 'Open now comes first');
   }));

@@ -7,8 +7,8 @@
  *     sync()      build the cards (app/home-model.js homeCards) from the record, the cached recents, the windows and the cached windowless
  *                 sessions, and push the page its payload. Main calls it at every shell change (windowsChanged) while Home is open.
  *                 O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): every build carries Open now's order of entry to the next. A
- *                 card whose window closed keeps its slot while the sessions are read again (at once, then at LEAVE_READS_MS), so a
- *                 project that runs on windowless never jumps to the end.
+ *                 card whose window closed stays in its slot, closed, until the sessions are read again LEAVE_HOLD_MS later, so a
+ *                 project that runs on windowless never jumps to the end (nor out of Open now and back).
  *     track()     Home is not open: the same build, to keep the order of entry, with no push and no sessions read.
  *     syncSoon()  sync() once in the next turn, however many times it is asked in this one (`defer`, setImmediate). Main calls it at the
  *                 tray's other sync moment, every strip push, so "needs you" and the tab counts are live (PR #263 Miguel Y1).
@@ -50,15 +50,14 @@
  */
 
 const path = require('path');
-const { homeCards, filterCards, nextOpenOrder } = require('./home-model');
+const { homeCards, filterCards, nextOpenOrder, sessionKeyOf } = require('./home-model');
 const { checkBranch } = require('../host/worktree-ops');
 
 const RECENTS_MAX_AGE_MS = 60_000;
 // O1: how long a card whose window closed keeps its Open now slot while main reads whether its sessions run on. A host lists itself
-// windowless a moment after its window went (measured in a real window, verify/probe-home.js 4b: 3 to 8 s), so the sessions are read
-// at once and again at each LEAVE_READS_MS; the slot goes after a read that started LEAVE_HOLD_MS or more after the close.
-const LEAVE_READS_MS = Object.freeze([4_000, 12_000]);
-const LEAVE_HOLD_MS = LEAVE_READS_MS[LEAVE_READS_MS.length - 1];
+// windowless 3 to 8 s after its window went (measured in a real window, verify/probe-home.js 4b), so the sessions are read once,
+// LEAVE_HOLD_MS after the close (one read: each costs two powershell.exe runs); a read that started that late settles the card.
+const LEAVE_HOLD_MS = 10_000;
 const MAX_FILTER = 200;
 const EMPTY_TEXT = 'No projects yet. Choose a folder to open one.';
 const WIRED_ACTIONS = Object.freeze(['open', 'go-to', 'close-window', 'pin', 'unpin', 'remove', 'show-in-explorer', 'stop-sessions', 'new-lane']);
@@ -143,30 +142,40 @@ function createHomeController(deps) {
   // O1: Open now's order of entry, from build to build (homeCards takes it, nextOpenOrder gives the next). A windows read that threw
   // shows every card closed for that build, so it changes neither the order nor the windowed set.
   // `hold` (Home is open): a card whose window just closed may run on windowless, which the cached sessions do not know yet (a host
-  // lists itself windowless a moment after its window went). Its key keeps its slot (`held`) and the sessions are read again at once,
-  // then at each LEAVE_READS_MS. The slot goes when the card is back in Open now, or after a read that started LEAVE_HOLD_MS or more
-  // after the close found no session (app/home-model.js nextOpenOrder).
+  // lists itself windowless 3 to 8 s after its window went). It is held from the build that sees the window gone: it stays in its
+  // Open now slot, closed (homeCards `holding`), and the sessions are read once more LEAVE_HOLD_MS later. It is let go when it is
+  // live again, or after a read that started LEAVE_HOLD_MS or more after the close (then it goes to Other projects).
   function build({ hold = true } = {}) {
     let wins = [];
     let winsRead = true;
     try { wins = windows(); } catch (err) { winsRead = false; log(`[main] home: could not list the windows: ${err && err.message}`); }
-    built = homeCards({ record: readRecord(), recents, windows: wins, windowless: sessions, filter: '', openOrder, projectOf, exists, keyOf, labelOf });
     if (winsRead) {
-      const windowed = new Set(built.cards.filter((c) => c.state === 'open').map((c) => c.key));
-      const inOpen = new Set(built.cards.filter((c) => c.section === 'open').map((c) => c.key));
-      for (const [k, leftAt] of held) {
-        if (inOpen.has(k) || (sessionsReadFrom !== null && sessionsReadFrom - leftAt >= LEAVE_HOLD_MS)) held.delete(k);
+      const nowWindowed = new Set();
+      for (const w of Array.isArray(wins) ? wins : []) {
+        if (!w || typeof w.root !== 'string' || !w.root) continue;
+        const k = keyOf(w.root);
+        if (k !== null) nowWindowed.add(k);
       }
-      const left = [...lastWindowed].filter((k) => !inOpen.has(k));
-      lastWindowed = windowed;
+      const left = [...lastWindowed].filter((k) => !nowWindowed.has(k));
+      lastWindowed = nowWindowed;
       if (hold && left.length > 0) {
-        for (const k of left) if (!held.has(k)) held.set(k, now());
-        defer(readSessionsSoon);
-        // each later read only while a slot is still held (a card back in Open now needs no more)
-        for (const ms of LEAVE_READS_MS) later(ms, () => { if (held.size > 0) readSessionsSoon(); });
+        const at = now();
+        for (const k of left) if (!held.has(k)) held.set(k, at);
+        later(LEAVE_HOLD_MS, () => { if (held.size > 0) readSessionsSoon(); });
       }
-      openOrder = nextOpenOrder(openOrder, built.cards, [...held.keys()]);
+      // let go: live again (a window, or a windowless session by the rule the cards count by), or a read settled it
+      const windowlessKeys = new Set((Array.isArray(sessions) ? sessions : []).filter((s) => isObj(s) && typeof s.cwd === 'string' && s.cwd)
+        .map((s) => sessionKeyOf(s.cwd, { projectOf, keyOf })));
+      for (const [k, leftAt] of held) {
+        const settled = sessionsReadFrom !== null && sessionsReadFrom - leftAt >= LEAVE_HOLD_MS;
+        if (nowWindowed.has(k) || windowlessKeys.has(k) || settled) held.delete(k);
+      }
     }
+    built = homeCards({
+      record: readRecord(), recents, windows: wins, windowless: sessions, filter: '', openOrder, holding: [...held.keys()],
+      projectOf, exists, keyOf, labelOf,
+    });
+    if (winsRead) openOrder = nextOpenOrder(openOrder, built.cards, [...held.keys()]);
     return built;
   }
 
@@ -346,4 +355,4 @@ function createHomeController(deps) {
   return { sync, syncSoon, track, refresh, act, model, closed };
 }
 
-module.exports = { createHomeController, pagePayload, windowFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_READS_MS, LEAVE_HOLD_MS, MAX_FILTER, NOT_WRITTEN };
+module.exports = { createHomeController, pagePayload, windowFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, MAX_FILTER, NOT_WRITTEN };

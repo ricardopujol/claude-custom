@@ -3,14 +3,17 @@
  * The Home window's card list (documentation/DESIGN_PROJECT_HUB.md §3; plan documentation/PLAN_PROJECT_HUB.md H-PR1). Pure: every
  * fact that needs the disk (projectOf, exists, keyOf = normPath) is handed in.
  *
- *   homeCards({ record, recents, windows, windowless, filter, openOrder, projectOf, exists, keyOf, labelOf }) -> { cards, summary }
+ *   homeCards({ record, recents, windows, windowless, filter, openOrder, holding, projectOf, exists, keyOf, labelOf }) -> { cards, summary }
  *   filterCards(cards, text) -> the cards whose label or any root spelling holds the text (any case), in the same order
  *   nextOpenOrder(prev, cards, held) -> the entry order of Open now that main hands the next build as `openOrder`
  *
  *   openOrder   O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): the card keys of Open now in their order of entry, kept by main
  *               (app/home-controller.js) from build to build. No clock: the order is the input, never a time.
- *   section     'open' (Open now: a window, or windowless sessions) | 'other' (Other projects). Open now comes first, in openOrder
- *               (a card it does not hold joins the end); Other projects keep H7. This changes H7 for the live cards only.
+ *   holding     card keys whose window just closed while main reads whether their sessions run on (app/home-controller.js): such
+ *               a card stays in its Open now slot, with a closed card's state and actions, until main lets it go. It never brings
+ *               back a card that is left out.
+ *   section     'open' (Open now: a window, windowless sessions, or held) | 'other' (Other projects). Open now comes first, in
+ *               openOrder (a card it does not hold joins the end); Other projects keep H7. This changes H7 for the live cards only.
  *
  *   record      app/home-record.js read(): { projects: [{ root, lastOpened }], pins: [root], removed: [root] }
  *   recents     host/recent.js rows [{ path, approximate, lastUsed }] (Claude Code's history), or null (not read yet)
@@ -57,7 +60,7 @@ function sessionKeyOf(p, { projectOf, keyOf }) {
   try { return keyOf(root); } catch { return null; }
 }
 
-function homeCards({ record, recents, windows, windowless, filter, openOrder, projectOf, exists, keyOf, labelOf } = {}) {
+function homeCards({ record, recents, windows, windowless, filter, openOrder, holding, projectOf, exists, keyOf, labelOf } = {}) {
   const placeOf = (p) => {
     try {
       const pr = projectOf(p);
@@ -124,6 +127,7 @@ function homeCards({ record, recents, windows, windowless, filter, openOrder, pr
 
   const pins = keySet(rec.pins);
   const removed = keySet(rec.removed);
+  const holds = new Set(listOf(holding).filter((k) => typeof k === 'string'));
   const cards = [];
   for (const e of byKey.values()) {
     const state = e.window !== null ? 'open' : e.sessions > 0 ? 'windowless' : 'closed';
@@ -136,7 +140,7 @@ function homeCards({ record, recents, windows, windowless, filter, openOrder, pr
       }));
     cards.push({
       key: e.key, root: e.root, roots: [...e.roots.keys()], label: labelOf(e.root), pinned, state,
-      section: state === 'closed' ? 'other' : 'open',
+      section: state !== 'closed' || holds.has(e.key) ? 'open' : 'other',
       tabs: w === null ? null : countOf(w.tabs),
       needs: w === null ? 0 : (countOf(w.needs) || 0),
       sessions: state === 'windowless' ? e.sessions : null,
