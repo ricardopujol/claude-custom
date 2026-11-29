@@ -44,7 +44,8 @@
  * flips the pins and the order (PR #262 Dexter 5).
  *
  * deps: record { readFresh, pin, remove } (app/home-record.js), readRecents() -> Promise<list | null>, windows() -> the model's windows,
- * windowless() -> Promise<[{ cwd }] | { windowless: [{ cwd }], running: [{ cwd }] }> (running: every host, window or not), projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
+ * windowless() -> Promise<[{ cwd }] | { windowless: [{ cwd }], running: [{ cwd }], verified }> (sessionFacts; an object that is not
+ * verified changes nothing), projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
  * closeWindow(root), showInExplorer(root), chooseFolder(), askStop(key), stopSessions(key, token), newLane(root, branch)
  * (app/home-actions.js) }, now(), log; optional defer(fn), later(ms, fn) (an unref'd setTimeout), onSourcesChanged().
  */
@@ -101,6 +102,23 @@ function windowFacts(projectWindows, needsYouKeys) {
     out.push({ root: p.root, label: p.label, tabs: tabs.length, needs: needing.size, lanes });
   }
   return out;
+}
+
+/**
+ * The sessions facts one host-list read gives Home (main's homeSessionRows): { windowless, running, verified }, each row { cwd }.
+ * `running` is every host, with a window or not (O1's hold). `verified` (PR #269 Dexter 1) is the read's own flag
+ * (host/background-hosts.js), AND every row's window count was read: a count that timed out is null, and a null is never a 0.
+ *   list         listBackground()'s { rows, verified }
+ *   modelOf      list -> { items: [{ row }] } (main's backgroundModelOf)
+ *   windowlessOf model -> the windowless items (app/tray-model.js windowlessItems)
+ */
+function sessionFacts(list, modelOf, windowlessOf) {
+  const rows = isObj(list) && Array.isArray(list.rows) ? list.rows : [];
+  const verified = isObj(list) && list.verified === true && rows.every((r) => isObj(r) && isCount(r.windows));
+  const m = modelOf(isObj(list) ? list : { rows: [], verified: false });
+  const cwds = (items) => (Array.isArray(items) ? items : []).filter((it) => it && isObj(it.row) && typeof it.row.cwd === 'string')
+    .map((it) => ({ cwd: it.row.cwd }));
+  return { windowless: cwds(windowlessOf(m)), running: cwds(m && m.items), verified };
 }
 
 const pathsOf = (list, field) => JSON.stringify((Array.isArray(list) ? list : []).map((x) => (isObj(x) ? x[field] : null)));
@@ -249,6 +267,9 @@ function createHomeController(deps) {
         // a held slot is weighed against when the read STARTED (build); a failed read keeps the last list and releases nothing
         // a list (the windowless rows), or { windowless, running } (O1: every running host too, so a hold knows a session ended)
         reads.push(Promise.resolve().then(windowless).then((w) => {
+          // PR #269 Dexter 1: an unverified read (an OS timeout: rows [] unverified, or a window count that could not be read) is
+          // "not told", as a failed read: the last verified facts stand, so no card changes its place and no hold is let go
+          if (isObj(w) && w.verified !== true) { log('[main] home: the sessions read was not verified; the last facts stand'); return; }
           const list = Array.isArray(w) ? w : isObj(w) && Array.isArray(w.windowless) ? w.windowless : null;
           if (list === null) return;
           sessions = list;
@@ -388,4 +409,4 @@ function createHomeController(deps) {
   return { sync, syncSoon, track, refresh, act, model, closed };
 }
 
-module.exports = { createHomeController, pagePayload, windowFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, MAX_FILTER, NOT_WRITTEN };
+module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, MAX_FILTER, NOT_WRITTEN };
