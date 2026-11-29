@@ -849,6 +849,17 @@ test('W-PR2: recentsNow() is the last recents list Home read ([] before any), so
   assert.deepStrictEqual(t.c.recentsNow(), [{ path: 'C:\\z\\spike-q', approximate: false, lastUsed: 99 }]);
 });
 
+test('PR #270 Dexter N1 C: a recents list older than RECENTS_FOR_IDLE_MS is not known (later reads failed): recentsNow is null', async () => {
+  const { RECENTS_FOR_IDLE_MS } = require('../app/home-controller');
+  const t = rig();
+  t.s.recents = [{ path: 'C:\\z', approximate: false, lastUsed: 99 }];
+  await t.c.refresh({ force: true });
+  t.s.time += RECENTS_FOR_IDLE_MS - 1;
+  assert.ok(Array.isArray(t.c.recentsNow()));
+  t.s.time += 1;
+  assert.strictEqual(t.c.recentsNow(), null, 'every re-read since failed: the old list does not stand for "now"');
+});
+
 function cleanupRig() {
   const asked = [];
   const lines = { removed: ['Removed feat/x: merged, nothing unsaved.'], blocked: ['feat/y is merged but has 1 unsaved file.'],

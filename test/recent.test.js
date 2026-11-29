@@ -32,6 +32,12 @@ test('an empty projects directory yields nothing', () => {
   assert.deepStrictEqual(listRecentProjects({ projectsDir: tmpDir('cc-') }), []);
 });
 
+test('PR #270 Dexter N1: a projects root that exists but cannot be read is null (unknown), never [] ("no Claude session")', () => {
+  const notADir = path.join(tmpDir('cc-recent-file-'), 'projects');
+  fs.writeFileSync(notADir, 'a file where the folder should be');   // readdir answers ENOTDIR: a read that failed, not "none there"
+  assert.strictEqual(listRecentProjects({ projectsDir: notADir }), null);
+});
+
 test('a missing projects directory yields nothing rather than throwing', () => {
   assert.deepStrictEqual(
     listRecentProjects({ projectsDir: path.join(os.tmpdir(), 'cc-absent-' + Date.now()) }),

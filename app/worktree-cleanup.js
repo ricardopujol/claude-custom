@@ -265,6 +265,9 @@ function allowedUnder(folder, keyOf) {
  */
 function recentsForIdle(list, limit, now, idleMs) {
   if (!Array.isArray(list)) return null;
+  // PR #270 Dexter N1 B: a row whose folder could not be told (`approximate`: no cwd line) inside the idle window may be a spike's
+  // session that cannot be matched: the list is not known
+  if (list.some((r) => r && r.approximate === true && !(typeof r.lastUsed === 'number' && Number.isFinite(r.lastUsed) && now - r.lastUsed >= idleMs))) return null;
   if (list.length < limit) return list;
   const times = list.map((r) => (r && typeof r.lastUsed === 'number' && Number.isFinite(r.lastUsed) ? r.lastUsed : null));
   if (times.some((t) => t === null)) return null;

@@ -60,6 +60,9 @@ const { checkBranch } = require('../host/worktree-ops');
 const { createLeaveHold } = require('./home-leave-hold');
 
 const RECENTS_MAX_AGE_MS = 60_000;
+// PR #270 Dexter N1 C: a recents list read longer ago than this is not "now" for the idle offer (every re-read since failed, or Home
+// was not shown): app/worktree-cleanup.js offers no spike on it
+const RECENTS_FOR_IDLE_MS = 15 * 60_000;
 // O1: a card whose window closed keeps its Open now slot while main reads whether its sessions run on. A host lists itself
 // windowless 3 to over 10 s after its window went (measured in a real window, verify/probe-home.js 4b and O1), so the sessions are
 // read every LEAVE_HOLD_MS while a card is held (never at once: each read costs two powershell.exe runs), at most LEAVE_HOLD_MAX_MS.
@@ -470,9 +473,9 @@ function createHomeController(deps) {
 
   // W-PR2: the last recents list read (app/worktree-cleanup.js: a Claude session in a spike is activity)
   // PR #270 Miguel Y3: null while no read has landed (never [] : "no Claude session" is not "not known")
-  const recentsNow = () => (Array.isArray(recents) ? recents.slice() : null);
+  const recentsNow = () => (Array.isArray(recents) && recentsAt !== null && now() - recentsAt < RECENTS_FOR_IDLE_MS ? recents.slice() : null);
 
   return { sync, syncSoon, track, refresh, act, model, closed, recentsNow };
 }
 
-module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS, MAX_FILTER, NOT_WRITTEN };
+module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, RECENTS_FOR_IDLE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS, MAX_FILTER, NOT_WRITTEN };

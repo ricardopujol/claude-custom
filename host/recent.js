@@ -68,8 +68,11 @@ function listRecentProjects({ projectsDir, limit = 12, cache, onRead } = {}) {
   let dirs;
   try {
     dirs = fs.readdirSync(root, { withFileTypes: true }).filter(d => d.isDirectory());
-  } catch {
-    return [];
+  } catch (err) {
+    // No projects folder yet is no history ([]). One that exists but cannot be read (EBUSY, EPERM, ENOTDIR) is a read that failed:
+    // null, never [] (PR #270 Dexter N1: "no Claude session" would offer an idle spike's removal on a guess). Callers already take
+    // null as "the read failed" (host/project-picker.js).
+    return err && err.code === 'ENOENT' ? [] : null;
   }
 
   // PASS 1 — stat only. Ranking needs mtime, which is cheap; token totals need

@@ -32,6 +32,15 @@ test('Miguel Y3: recentsForIdle: not read yet is null; a list cut at its limit w
   assert.strictEqual(recentsForIdle('x', 50, NOW, 14 * DAY), null);
 });
 
+test('PR #270 Dexter N1 B: a row whose folder could not be told (approximate) inside the idle window makes the list unknown', () => {
+  const DAY = 86_400_000;
+  const NOW = Date.UTC(2026, 10, 29);
+  const known = { path: 'C:\\a', lastUsed: NOW - DAY };
+  assert.strictEqual(recentsForIdle([known, { path: 'C--x-spike-y', approximate: true, lastUsed: NOW - 2 * DAY }], 50, NOW, 14 * DAY), null);
+  assert.strictEqual(recentsForIdle([known, { path: 'C--x-old', approximate: true, lastUsed: NOW - 30 * DAY }], 50, NOW, 14 * DAY).length, 2,
+    'an approximate row older than the window cannot hide an idle spike\'s activity');
+});
+
 test('Miguel Y3: main hands the cleanup recentsForIdle on Home\'s last read, cut at HOME_RECENTS', () => {
   const MAIN = require('./main-source').mainOnly({ strip: true });
   assert.match(MAIN, /recents: \(\) => recentsForIdle\(homeController\.recentsNow\(\), HOME_RECENTS, Date\.now\(\), IDLE_SPIKE_MS\),/);
