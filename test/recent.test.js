@@ -32,10 +32,18 @@ test('an empty projects directory yields nothing', () => {
   assert.deepStrictEqual(listRecentProjects({ projectsDir: tmpDir('cc-') }), []);
 });
 
-test('PR #270 Dexter N1: a projects root that exists but cannot be read is null (unknown), never [] ("no Claude session")', () => {
-  const notADir = path.join(tmpDir('cc-recent-file-'), 'projects');
-  fs.writeFileSync(notADir, 'a file where the folder should be');   // readdir answers ENOTDIR: a read that failed, not "none there"
-  assert.strictEqual(listRecentProjects({ projectsDir: notADir }), null);
+test('PR #270 Dexter N1: a projects root that exists but cannot be read (EBUSY, EPERM) is null (unknown), never [] ("no Claude session")', (t) => {
+  const root = tmpDir('cc-recent-busy-');
+  const real = fs.readdirSync;
+  for (const code of ['EBUSY', 'EPERM']) {
+    t.mock.method(fs, 'readdirSync', (p, ...rest) => {
+      if (p === root) throw Object.assign(new Error(code), { code });
+      return real.call(fs, p, ...rest);
+    });
+    assert.strictEqual(listRecentProjects({ projectsDir: root }), null, code);
+    fs.readdirSync.mock.restore();
+  }
+  assert.deepStrictEqual(listRecentProjects({ projectsDir: root }), [], 'read again: an empty folder is no history');
 });
 
 test('a missing projects directory yields nothing rather than throwing', () => {
