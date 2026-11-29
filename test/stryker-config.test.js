@@ -371,7 +371,7 @@ test('the real-process tests are skipped by NAME, classified by CONTENT, and the
     'branch-ledger-days.test.js',  // node -e children for day-boundary clocks
     'summary-slot-kills.test.js',  // one node -e child whose pid is then free
     'proc-start.test.js',          // one real powershell holder (pre-#63)
-    'window-count.test.js',        // the real proc-start exec (pre-#63)
+    // window-count.test.js left this list in PR #268: it runs netstat.exe now (tens of ms, like git), not PowerShell.
     // BACKLOG #94: quota-share and quota-cli joined `mutate`. Each of these starts a plain node child (tens of ms): the CLI itself, or
     // `node -e ""` to get a pid that is really dead for the default pid check.
     'quota-share.test.js',

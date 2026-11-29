@@ -121,7 +121,7 @@ function judge(entry, table, { self = [], windows = null } = {}) {
  * Judge every marked identity in `dir`; stop the ones judged 'stop' unless `dryRun` (the default: a sweep reports until it is told to stop).
  * Returns { files, marked, unmarked, unreadable, wouldStop, stopped, failed, left, unproven, unknown } -- `unknown` true when nothing could be
  * judged. `unproven`: running marked hosts that were left because they could not be proven either way (also listed in `left`).
- * ASYNC: the window count is one PowerShell query, asked only for hosts that passed every other proof.
+ * ASYNC: the window count is one netstat.exe run (host/window-count.js), asked only for hosts that passed every other proof.
  */
 async function sweep({
   dir, dryRun = true, table, kill = makeKill(), self = [process.pid, process.ppid], windowCountsFn = realWindowCounts,
