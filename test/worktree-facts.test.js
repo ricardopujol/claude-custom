@@ -41,6 +41,19 @@ test('Dexter 7 B: dev\'s documentation folder, whatever its case; with none, %TE
   assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => [dirent('documentation', false)], tempDir: 'C:\\T' }), false, 'a FILE named documentation is no docs folder');
 });
 
+test('Dexter N2: a dev\\documentation that is a JUNCTION (a link, not a folder, in the listing) is followed: its brief counts', () => {
+  const link = { name: 'Documentation', isDirectory: () => false, isSymbolicLink: () => true };
+  const inDev = path.join(W.dev, 'Documentation', 'handoffs', 'CURRENT-feat-x.md');
+  const stat = (q) => {
+    if (q === path.join(W.dev, 'Documentation')) return { isFile: () => false, isDirectory: () => true };
+    if (q === inDev) return { isFile: () => true, isDirectory: () => false };
+    throw enoent();
+  };
+  assert.strictEqual(briefState(W, { stat, readdir: () => [link], tempDir: 'C:\\T' }), true);
+  const broken = (q) => { if (q === path.join(W.dev, 'Documentation')) throw eacces(); throw enoent(); };
+  assert.strictEqual(briefState(W, { stat: broken, readdir: () => [link], tempDir: 'C:\\T' }), null, 'a link that cannot be followed: unknown');
+});
+
 test('Dexter 7 A: a stat or a listing that fails with anything but "not there" is unknown (null), never "archived"', () => {
   assert.strictEqual(briefState(W, { stat: () => { throw eacces(); }, readdir: () => [dirent('documentation')], tempDir: 'C:\\T' }), null);
   assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => { throw eacces(); }, tempDir: 'C:\\T' }), null);

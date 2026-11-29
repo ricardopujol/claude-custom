@@ -56,8 +56,13 @@ function briefState({ wt, dev, branch } = {}, { stat = fs.statSync, readdir = (d
   let unknown = false;
   let docs = null;
   try {
-    const d = readdir(dev).find((e) => e && typeof e.name === 'string' && e.name.toLowerCase() === 'documentation' && e.isDirectory());
-    docs = d ? d.name : null;
+    const d = readdir(dev).find((e) => e && typeof e.name === 'string' && e.name.toLowerCase() === 'documentation');
+    if (d && d.isDirectory()) docs = d.name;
+    else if (d && typeof d.isSymbolicLink === 'function' && d.isSymbolicLink()) {
+      // PR #270 Dexter N2: a junction or symlink (a vault or sync link) is followed, as the remover's Get-ChildItem -Directory does; a
+      // link that cannot be followed makes the brief unknown
+      try { if (stat(path.join(dev, d.name)).isDirectory()) docs = d.name; } catch (err) { if (!err || !NOT_THERE.has(err.code)) unknown = true; }
+    }
   } catch (err) {
     if (!err || !NOT_THERE.has(err.code)) unknown = true;
   }
