@@ -35,7 +35,7 @@ const op = fc.oneof(
 );
 
 async function play(ops) {
-  const s = { time: 1000, windows: new Set(), running: new Set(), listed: new Set(), told: true, removed: [] };
+  const s = { time: 1000, windows: new Set(), running: new Set(), listed: new Set(), verified: true, removed: [] };
   // the facts behind each push: a key's version moves with every op on it, the epoch with Home hidden or shown
   const ver = Object.fromEntries(NAMES.map((k) => [k, 0]));
   let epoch = 0;
@@ -62,9 +62,10 @@ async function play(ops) {
     projectOf, exists: () => true, keyOf, labelOf,
     push: (p) => {
       if (!shown) return;
-      pushes.push({ keys: p.cards.filter((x) => x.section === 'open').map((x) => x.key), live: liveNow(), ver: { ...ver }, epoch });
+      const open = p.cards.filter((x) => x.section === 'open');
+      pushes.push({ keys: open.map((x) => x.key), states: Object.fromEntries(open.map((x) => [x.key, x.state])), live: liveNow(), ver: { ...ver }, epoch });
     },
-    effects: {}, now: () => s.time, log: () => {}, defer: (fn) => fn(), later: (ms, fn) => timers.push(fn),
+    effects: {}, now: () => s.time, clock: () => s.time, log: () => {}, defer: (fn) => fn(), later: (ms, fn) => timers.push(fn),
     visible: () => shown,
   });
   const change = () => { if (shown) c.sync(); else c.track(); };
@@ -121,6 +122,15 @@ test('property (Dexter 7): between any two pushes, the Open now cards in both ke
 
 test('Dexter 1, as a fixed sequence: a card windowless at a verified read stays through an unverified one', async () => {
   const pushes = await play([{ op: 'open', k: 'a' }, { op: 'close', k: 'a', runsOn: true }, { op: 'lists', k: 'a' },
-    { op: 'read', told: true }, { op: 'read', told: false }]);
+    { op: 'read', verified: true }, { op: 'read', verified: false }]);
+  // PR #269 Dexter R2-4: the verified read really makes a windowless, and the unverified one keeps it so
   assert.deepStrictEqual(pushes.slice(-2).map((x) => x.keys), [['c:\\a'], ['c:\\a']]);
+  assert.deepStrictEqual(pushes.slice(-2).map((x) => x.states['c:\\a']), ['windowless', 'windowless']);
+});
+
+test('Dexter R2-4: the property\'s first read is a verified one (a card listed windowless shows windowless)', async () => {
+  const pushes = await play([{ op: 'open', k: 'a' }, { op: 'closeListed', k: 'a' }, { op: 'read', verified: true }]);
+  assert.strictEqual(pushes[pushes.length - 1].states['c:\\a'], 'windowless');
+  const first = await play([]);
+  assert.strictEqual(first.length, 1, 'the start read pushed once');
 });
