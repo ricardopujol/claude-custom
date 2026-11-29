@@ -425,7 +425,13 @@ async function main() {
   const cardOf = (h, key) => (h && h.dom ? h.dom.cards.find((x) => x.key === key) || null : null);
   const sameKeys = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const hostsNamed = (name) => hostsOfThisRun().filter((id) => new RegExp(`[\\\\/]${name}([\\\\/]|$)`, 'i').test(id.cwd)).map((id) => ({ pid: id.pid, alive: alive(id.pid) }));
-  const hO = await waitFor(async () => { const h = await homeOf(app); return sameKeys(o1Section(h, 'open'), [B.key]) ? h : null; }, 20000, 300);
+  // forced reads (Home shown), as 6d: one host-list read that timed out under load shows B closed until the next read
+  const hO = await waitFor(async () => {
+    await command(app, { cmd: 'homeShow' });
+    await sleep(1500);
+    const h = await homeOf(app);
+    return sameKeys(o1Section(h, 'open'), [B.key]) ? h : null;
+  }, 60000, 1000);
   check('O1: two sections: B (windowless) in Open now, C then D in Other projects, each section with its head',
     !!hO && sameKeys(o1Section(hO, 'other'), [C.key, D.key]) && /^Open now · \d+$/.test(hO.dom.heads[0] || '')
       && /^Other projects · \d+$/.test(hO.dom.heads[1] || ''), JSON.stringify(hO ? { cards: hO.dom.cards, heads: hO.dom.heads } : ((await homeOf(app)) || {}).dom));
