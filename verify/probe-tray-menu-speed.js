@@ -2,12 +2,18 @@
 /**
  * PROBE: how long the tray's right-click menu takes to build, in a REAL window (fix/tray-menu-speed). (re-runnable)
  *
- *   node verify/probe-tray-menu-speed.js      (exit 0 = every right click built its menu in under 1 s)
+ *   node verify/probe-tray-menu-speed.js      (exit 0 = every LATER right click built its menu in under 1 s, with the same fixed rows;
+ *                                              the first click, as the Tray appears, is timed but exempt: the first read may still run)
  *
  * The right click's template (app/tray-controller.js template(), through the probe driver's `tray-menu`) used to wait for the list
  * of every running host (host/background-hosts.js): two powershell.exe runs, 7.7-9.2 s a read measured on Raider (2026-11-28). It now
- * opens from the last read that landed and reads again after. This times five right clicks: one at once when the Tray exists (the
- * first read may still run: that one may wait, as before), then four after the first read has had 15 s to land.
+ * opens from the kept read (younger than 60 s) and reads again after. This times five right clicks: one at once when the Tray exists,
+ * then four after the first read has had 15 s to land. It also prints the time from the launch to the Tray (the Tray's first read
+ * now starts there: compare it with a run on develop's code).
+ *
+ * The windowless rows are the machine's REAL sessions (the list is machine-wide), so a session that starts or ends during the run
+ * changes them: "the same rows" compares only the rows this probe owns (Home, its window's row, Show/Hide, Start minimised, Quit).
+ * NOT measured here: that a later menu shows a NEWER list (it would need a real session to start or end on cue; the unit tests pin it).
  *
  * SAFE. The host's `claude` is cmd.exe (CLAUDE_CUSTOM_BIN), so nothing bills; ELECTRON_RUN_AS_NODE is deleted along with every
  * CLAUDE_CUSTOM_* the probe doesn't set; registry, portraits, uploads, UI state and user data are temp folders; the repo is a temp
@@ -127,6 +133,7 @@ async function main() {
   git(repo, 'init', '-q', '-b', 'develop');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'init');
 
+  const launchedAt = Date.now();
   const app = await launchApp(repo);
   const up = await waitFor(async () => {
     const t = await command(app, { cmd: 'tray' }, 5000);
@@ -134,6 +141,7 @@ async function main() {
   }, 60000);
   check('the window came up with its Tray', !!up, up ? '' : app.out.slice(-600));
   if (!up) return;
+  console.log(`      launch to Tray: ${Date.now() - launchedAt} ms (the probe polls every 250 ms)`);
 
   const first = await timedMenu(app);
   console.log(`      right click as the Tray appears: ${first.ms} ms (the first read may still run)`);
@@ -145,7 +153,11 @@ async function main() {
   console.log(`      four right clicks after the first read had 15 s: ${later.map(r => r.ms).join(', ')} ms`);
   check(`every later right click builds its menu in under ${BUDGET_MS} ms`, later.every(r => r.ok && r.ms < BUDGET_MS),
     JSON.stringify(later.map(r => ({ ms: r.ms, ok: r.ok, error: r.error }))));
-  check('...with the same rows each time', later.every(r => JSON.stringify(r.labels) === JSON.stringify(first.labels)),
+  // only the rows this probe owns: the windowless rows are the machine's real sessions, which may start or end meanwhile
+  const OWN_ROW = /^(Home|proj  ·  .*|Hide all windows|Show all windows|Start minimised to tray|Quit Jiandu)$/;
+  const own = (labels) => labels.filter((l) => OWN_ROW.test(l));
+  check('...with the same rows each time (the probe\'s own rows; real sessions may come and go)',
+    own(first.labels).length >= 4 && later.every(r => JSON.stringify(own(r.labels)) === JSON.stringify(own(first.labels))),
     JSON.stringify({ first: first.labels, later: later.map(r => r.labels) }));
 
   await command(app, { cmd: 'quit' }, 10000);
