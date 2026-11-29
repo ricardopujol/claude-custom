@@ -6,7 +6,8 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const fc = require('fast-check');
-const { homeCards, filterCards } = require('../app/home-model');
+const { homeCards, filterCards, nextOpenOrder } = require('../app/home-model');
+const sectionKeys = (r, s) => r.cards.filter((c) => c.section === s).map((c) => c.key);
 
 // Fake paths are backslash paths. `<x>\dev` and `<x>\feat-*` (and anything inside them) fold to `<x>` (a container); a path in
 // `C:\flat` folds to the flat repo `C:\flat`; anything else is a flat repo at its own path; a path under `C:\none\` is a folder
@@ -272,6 +273,10 @@ const ROOTS = ['C:\\a', 'C:\\b', 'C:\\c', 'C:\\gone', 'C:\\none\\n'];
 const spell = fc.tuple(fc.constantFrom(...ROOTS), fc.constantFrom('', '\\dev', '\\feat-x'), fc.boolean(), fc.boolean())
   .map(([r, sub, upper, slash]) => { const p = r + sub; return (upper ? p.toUpperCase() : p) + (slash ? '\\' : ''); });
 const time = fc.oneof(fc.integer({ min: 1, max: 1e6 }), fc.constantFrom(null, 0, -3, NaN, '7', undefined));
+const arbWindows = fc.uniqueArray(fc.constantFrom(...ROOTS), { maxLength: 3 }).chain((roots) => fc.tuple(...roots.map((root) => fc.record({
+  root: fc.constant(root), tabs: fc.integer({ min: 0, max: 5 }), needs: fc.integer({ min: 0, max: 3 }),
+  lanes: fc.array(fc.record({ path: fc.constant(`${root}\\dev`), needs: fc.boolean() }), { maxLength: 2 }),
+}))));
 const arbInput = fc.record({
   record: fc.record({
     projects: fc.array(fc.record({ root: spell, lastOpened: time }), { maxLength: 8 }),
@@ -279,10 +284,7 @@ const arbInput = fc.record({
     removed: fc.array(spell, { maxLength: 4 }),
   }),
   recents: fc.array(fc.record({ path: spell, approximate: fc.boolean(), lastUsed: time }), { maxLength: 8 }),
-  windows: fc.uniqueArray(fc.constantFrom(...ROOTS), { maxLength: 3 }).chain((roots) => fc.tuple(...roots.map((root) => fc.record({
-    root: fc.constant(root), tabs: fc.integer({ min: 0, max: 5 }), needs: fc.integer({ min: 0, max: 3 }),
-    lanes: fc.array(fc.record({ path: fc.constant(`${root}\\dev`), needs: fc.boolean() }), { maxLength: 2 }),
-  })))),
+  windows: arbWindows,
   windowless: fc.array(fc.record({ cwd: spell }), { maxLength: 4 }),
 });
 const exists = (p) => !/gone/i.test(p);
@@ -296,9 +298,11 @@ test('property: whatever the inputs, a root shows at most once', () => {
   }));
 });
 
-test('property: no unpinned card comes before a pinned one', () => {
+// O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md) changes H7 for the open cards: they sit in "Open now" in their order of entry, so
+// pinned-first holds in "Other projects" only.
+test('property: in Other projects, no unpinned card comes before a pinned one', () => {
   fc.assert(fc.property(arbInput, (input) => {
-    const flags = homeOf(input).cards.map((c) => c.pinned);
+    const flags = homeOf(input).cards.filter((c) => c.section === 'other').map((c) => c.pinned);
     assert.ok(flags.indexOf(false) === -1 || flags.lastIndexOf(true) < flags.indexOf(false), JSON.stringify(flags));
   }));
 });
@@ -312,12 +316,16 @@ test('property: the order never depends on cue state (needs on a window or a lan
   }));
 });
 
-test('property: sessions coming and going never reorder the cards both lists hold', () => {
+test('property: sessions coming and going never reorder the cards a section holds in both lists (the entry order carried)', () => {
   fc.assert(fc.property(arbInput, fc.array(fc.record({ cwd: spell }), { maxLength: 4 }), (input, other) => {
-    const a = keys(homeOf(input));
-    const b = keys(homeOf({ ...input, windowless: other }));
+    const ra = homeOf(input);
+    const rb = homeOf({ ...input, windowless: other, openOrder: nextOpenOrder([], ra.cards) });
     const both = (ks, ref) => ks.filter((k) => ref.includes(k));
-    assert.deepStrictEqual(both(a, b), both(b, a));
+    for (const s of ['open', 'other']) {
+      const a = sectionKeys(ra, s);
+      const b = sectionKeys(rb, s);
+      assert.deepStrictEqual(both(a, b), both(b, a), s);
+    }
   }));
 });
 
@@ -381,6 +389,109 @@ test('property: a filter keeps a subsequence of the unfiltered cards, in the sam
     const all = keys(homeOf(input));
     const some = keys(homeOf(input, { filter }));
     assert.deepStrictEqual(all.filter((k) => some.includes(k)), some);
+  }));
+});
+
+// --- O1: "Open now" (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md §1-2) -----------------------------------------------------------
+// A live card (a window, or windowless sessions) is in section 'open'; every other card in 'other'. Open now comes first, in the
+// order of entry (`openOrder`: the keys main kept from the last build, app/home-controller.js); a card that enters joins its end.
+// Other projects keep H7 (pinned, then most recent).
+
+test('O1: a live card is in Open now, a closed one in Other projects; Open now comes first', () => {
+  const record = { projects: [{ root: 'C:\\old', lastOpened: 1 }, { root: 'C:\\new', lastOpened: 99 }, { root: 'C:\\w', lastOpened: 5 }], pins: ['C:\\old'], removed: [] };
+  const r = run({ record, windows: [win('C:\\w')], windowless: [{ cwd: 'C:\\s\\dev' }] });
+  assert.deepStrictEqual(r.cards.map((c) => [c.key, c.section]),
+    [['c:\\w', 'open'], ['c:\\s', 'open'], ['c:\\old', 'other'], ['c:\\new', 'other']]);
+});
+
+test('O1: Open now follows openOrder, not H7: a pinned or more recent card that entered later stays after', () => {
+  const record = { projects: [{ root: 'C:\\a', lastOpened: 1 }, { root: 'C:\\b', lastOpened: 99 }], pins: ['C:\\b'], removed: [] };
+  const r = run({ record, windows: [win('C:\\b'), win('C:\\a')], openOrder: ['c:\\a', 'c:\\b'] });
+  assert.deepStrictEqual(sectionKeys(r, 'open'), ['c:\\a', 'c:\\b']);
+});
+
+test('O1: a card that enters joins the END of Open now; with no order yet, windows first (in their order), then windowless by H7', () => {
+  const record = { projects: [{ root: 'C:\\x', lastOpened: 1 }, { root: 'C:\\y', lastOpened: 9 }], pins: [], removed: [] };
+  const fresh = run({ record, windows: [win('C:\\c'), win('C:\\a')], windowless: [{ cwd: 'C:\\x' }, { cwd: 'C:\\y' }] });
+  assert.deepStrictEqual(sectionKeys(fresh, 'open'), ['c:\\c', 'c:\\a', 'c:\\y', 'c:\\x']);
+  const later = run({ record, windows: [win('C:\\c'), win('C:\\a'), win('C:\\b')], openOrder: ['c:\\a', 'c:\\c'] });
+  assert.deepStrictEqual(sectionKeys(later, 'open'), ['c:\\a', 'c:\\c', 'c:\\b']);
+});
+
+test('O1: a window closing while its sessions run (windowless) keeps the card\'s place in Open now', () => {
+  const r = run({ windows: [win('C:\\a'), win('C:\\c')], windowless: [{ cwd: 'C:\\b\\dev' }], openOrder: ['c:\\a', 'c:\\b', 'c:\\c'] });
+  assert.deepStrictEqual(sectionKeys(r, 'open'), ['c:\\a', 'c:\\b', 'c:\\c']);
+  assert.strictEqual(one(r, 'c:\\b').state, 'windowless');
+});
+
+test('O1: the filter keeps both sections\' order and each card\'s section', () => {
+  const record = { projects: [{ root: 'C:\\pa', lastOpened: 1 }, { root: 'C:\\pb', lastOpened: 2 }, { root: 'C:\\q', lastOpened: 3 }], pins: [], removed: [] };
+  const r = run({ record, windows: [win('C:\\pb'), win('C:\\q')], openOrder: ['c:\\q', 'c:\\pb'], filter: 'p' });
+  assert.deepStrictEqual(r.cards.map((c) => [c.key, c.section]), [['c:\\pb', 'open'], ['c:\\pa', 'other']]);
+});
+
+test('O1: nextOpenOrder keeps the earlier order of the cards still open, appends the new ones, drops the ones that left, keeps a held key', () => {
+  const cards = [{ key: 'b', section: 'open' }, { key: 'd', section: 'open' }, { key: 'c', section: 'other' }];
+  assert.deepStrictEqual(nextOpenOrder(['a', 'b', 'c'], cards), ['b', 'd']);
+  assert.deepStrictEqual(nextOpenOrder(['a', 'b', 'c'], cards, ['a']), ['a', 'b', 'd'], 'a held key keeps its slot');
+  assert.deepStrictEqual(nextOpenOrder(null, cards), ['b', 'd']);
+  assert.deepStrictEqual(nextOpenOrder(['b', 'b', 7, null], [null, ...cards]), ['b', 'd'], 'junk is dropped, a key shows once');
+});
+
+// The properties carry the entry order the way main does: build, then nextOpenOrder over the cards, then the next build.
+const orderOf = (r) => nextOpenOrder([], r.cards);
+const others = (ks, x) => ks.filter((k) => k !== x);
+const liveKeys = (input) => new Set([...input.windows.map((w) => keyOf(w.root)), ...input.windowless.map((s) => rootKey(s.cwd))]);
+
+test('property (O1): an open (a window comes) never changes another card\'s position in either section; the opened card is last in Open now', () => {
+  fc.assert(fc.property(arbInput, fc.constantFrom(...ROOTS), (input, root) => {
+    fc.pre(!input.windows.some((w) => keyOf(w.root) === keyOf(root)));
+    const before = homeOf(input);
+    const after = homeOf({ ...input, windows: [...input.windows, { root, tabs: 1, needs: 0, lanes: [] }], openOrder: orderOf(before) });
+    const x = keyOf(root);
+    assert.deepStrictEqual(others(sectionKeys(after, 'open'), x), others(sectionKeys(before, 'open'), x));
+    assert.deepStrictEqual(sectionKeys(after, 'other'), others(sectionKeys(before, 'other'), x));
+    const open = sectionKeys(after, 'open');
+    if (!sectionKeys(before, 'open').includes(x)) assert.strictEqual(open[open.length - 1], x);
+  }));
+});
+
+test('property (O1): a close (a window and its sessions go) never changes another card\'s position in either section', () => {
+  fc.assert(fc.property(arbInput, (input) => {
+    fc.pre(input.windows.length > 0);
+    const gone = input.windows[0].root;
+    const x = keyOf(gone);
+    const before = homeOf(input);
+    const after = homeOf({
+      ...input, windows: input.windows.slice(1), windowless: input.windowless.filter((s) => rootKey(s.cwd) !== x), openOrder: orderOf(before),
+    });
+    assert.deepStrictEqual(sectionKeys(after, 'open'), others(sectionKeys(before, 'open'), x));
+    assert.deepStrictEqual(others(sectionKeys(after, 'other'), x), sectionKeys(before, 'other'));
+  }));
+});
+
+test('property (O1): whatever goes live or quiet between two builds, the cards open in both keep their order, and every newcomer comes after them', () => {
+  const live = fc.record({ windows: arbWindows, windowless: fc.array(fc.record({ cwd: spell }), { maxLength: 4 }) });
+  fc.assert(fc.property(arbInput, live, (input, next) => {
+    const before = homeOf(input);
+    const after = homeOf({ ...input, ...next, openOrder: orderOf(before) });
+    const a = sectionKeys(before, 'open');
+    const b = sectionKeys(after, 'open');
+    const stayed = b.filter((k) => a.includes(k));
+    assert.deepStrictEqual(stayed, a.filter((k) => b.includes(k)));
+    assert.deepStrictEqual(b.slice(0, stayed.length), stayed, 'the newcomers follow every card that stayed');
+  }));
+});
+
+test('property (O1): a card shows at most once, and its section is "open" exactly when its project is live', () => {
+  fc.assert(fc.property(arbInput, fc.array(fc.constantFrom(...ROOTS.map(keyOf), 'c:\\zz'), { maxLength: 6 }), (input, openOrder) => {
+    const r = homeOf({ ...input, openOrder });
+    const ks = keys(r);
+    assert.strictEqual(new Set(ks).size, ks.length);
+    const lv = liveKeys(input);
+    for (const c of r.cards) assert.strictEqual(c.section, lv.has(c.key) ? 'open' : 'other', c.key);
+    const flags = r.cards.map((c) => c.section);
+    assert.ok(flags.indexOf('other') === -1 || flags.lastIndexOf('open') < flags.indexOf('other'), 'Open now comes first');
   }));
 });
 
