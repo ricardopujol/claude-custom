@@ -3,8 +3,17 @@
  * The Home window's card list (documentation/DESIGN_PROJECT_HUB.md §3; plan documentation/PLAN_PROJECT_HUB.md H-PR1). Pure: every
  * fact that needs the disk (projectOf, exists, keyOf = normPath) is handed in.
  *
- *   homeCards({ record, recents, windows, windowless, filter, projectOf, exists, keyOf, labelOf }) -> { cards, summary }
+ *   homeCards({ record, recents, windows, windowless, filter, openOrder, holding, projectOf, exists, keyOf, labelOf }) -> { cards, summary }
  *   filterCards(cards, text) -> the cards whose label or any root spelling holds the text (any case), in the same order
+ *   nextOpenOrder(prev, cards, held) -> the entry order of Open now that main hands the next build as `openOrder`
+ *
+ *   openOrder   O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): the card keys of Open now in their order of entry, kept by main
+ *               (app/home-controller.js) from build to build. No clock: the order is the input, never a time.
+ *   holding     card keys whose window just closed while main reads whether their sessions run on (app/home-controller.js): such
+ *               a card stays in its Open now slot, with a closed card's state and actions, until main lets it go. It never brings
+ *               back a card that is left out.
+ *   section     'open' (Open now: a window, windowless sessions, or held) | 'other' (Other projects). Open now comes first, in
+ *               openOrder (a card it does not hold joins the end); Other projects keep H7. This changes H7 for the live cards only.
  *
  *   record      app/home-record.js read(): { projects: [{ root, lastOpened }], pins: [root], removed: [root] }
  *   recents     host/recent.js rows [{ path, approximate, lastUsed }] (Claude Code's history), or null (not read yet)
@@ -51,7 +60,7 @@ function sessionKeyOf(p, { projectOf, keyOf }) {
   try { return keyOf(root); } catch { return null; }
 }
 
-function homeCards({ record, recents, windows, windowless, filter, projectOf, exists, keyOf, labelOf } = {}) {
+function homeCards({ record, recents, windows, windowless, filter, openOrder, holding, projectOf, exists, keyOf, labelOf } = {}) {
   const placeOf = (p) => {
     try {
       const pr = projectOf(p);
@@ -118,6 +127,7 @@ function homeCards({ record, recents, windows, windowless, filter, projectOf, ex
 
   const pins = keySet(rec.pins);
   const removed = keySet(rec.removed);
+  const holds = new Set(listOf(holding).filter((k) => typeof k === 'string'));
   const cards = [];
   for (const e of byKey.values()) {
     const state = e.window !== null ? 'open' : e.sessions > 0 ? 'windowless' : 'closed';
@@ -130,18 +140,40 @@ function homeCards({ record, recents, windows, windowless, filter, projectOf, ex
       }));
     cards.push({
       key: e.key, root: e.root, roots: [...e.roots.keys()], label: labelOf(e.root), pinned, state,
+      section: state !== 'closed' || holds.has(e.key) ? 'open' : 'other',
       tabs: w === null ? null : countOf(w.tabs),
       needs: w === null ? 0 : (countOf(w.needs) || 0),
       sessions: state === 'windowless' ? e.sessions : null,
       lastUsed: e.lastUsed, lanes, actions: actionsOf(state, pinned),
     });
   }
-  cards.sort(byOrder);
-  const shown = filterCards(cards, filter);
+  // O1: Open now (live cards) in their order of entry, then Other projects by H7. A live card openOrder does not hold yet joins the
+  // end: the ones with a window in the windows' order (a restart's restored windows), then the windowless ones by H7.
+  const entered = new Map();
+  for (const k of listOf(openOrder)) if (typeof k === 'string' && !entered.has(k)) entered.set(k, entered.size);
+  const winAt = new Map();
+  for (const w of listOf(windows)) {
+    if (!w || !isPath(w.root)) continue;
+    const k = keyOf(w.root);
+    if (k !== null && !winAt.has(k)) winAt.set(k, winAt.size);
+  }
+  const openFirst = (a, b) => {
+    const ia = entered.has(a.key) ? entered.get(a.key) : null;
+    const ib = entered.has(b.key) ? entered.get(b.key) : null;
+    if (ia !== null || ib !== null) return ia === null ? 1 : ib === null ? -1 : ia - ib;
+    const wa = winAt.has(a.key) ? winAt.get(a.key) : null;
+    const wb = winAt.has(b.key) ? winAt.get(b.key) : null;
+    if (wa !== null || wb !== null) return wa === null ? 1 : wb === null ? -1 : wa - wb;
+    return byOrder(a, b);
+  };
+  const open = cards.filter((c) => c.section === 'open').sort(openFirst);
+  const other = cards.filter((c) => c.section === 'other').sort(byOrder);
+  const ordered = [...open, ...other];
+  const shown = filterCards(ordered, filter);
   const summary = {
-    open: cards.filter((c) => c.state === 'open').length,
-    needs: cards.reduce((n, c) => n + c.needs, 0),
-    total: cards.length, shown: shown.length,
+    open: ordered.filter((c) => c.state === 'open').length,
+    needs: ordered.reduce((n, c) => n + c.needs, 0),
+    total: ordered.length, shown: shown.length,
   };
   return { cards: shown, summary };
 }
@@ -172,4 +204,20 @@ function byOrder(a, b) {
   return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
 }
 
-module.exports = { homeCards, filterCards, sessionKeyOf };
+/**
+ * O1: the entry order main keeps for the next build. The keys of `prev` whose card is still in Open now (or that are `held`: a window
+ * that just closed while its sessions are being read again, app/home-controller.js), in their earlier order; then the Open now keys
+ * `prev` did not hold, in the cards' order (homeCards put them there). Junk and repeats are dropped.
+ */
+function nextOpenOrder(prev, cards, held = []) {
+  const open = listOf(cards).filter((c) => c && c.section === 'open' && typeof c.key === 'string').map((c) => c.key);
+  const keep = new Set([...open, ...listOf(held).filter((k) => typeof k === 'string')]);
+  const out = [];
+  const seen = new Set();
+  const add = (k) => { if (typeof k === 'string' && keep.has(k) && !seen.has(k)) { seen.add(k); out.push(k); } };
+  listOf(prev).forEach(add);
+  open.forEach(add);
+  return out;
+}
+
+module.exports = { homeCards, filterCards, sessionKeyOf, nextOpenOrder };

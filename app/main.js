@@ -32,7 +32,7 @@ const { createAppApi, startProbeServer } = require('./probe-driver');
 const { createProjectLifecycle } = require('./project-lifecycle');
 const { anyWindowHidden, needsYouKeys, windowlessItems, hidesOnClose, startsHidden } = require('./tray-model');
 const { createHomeWindow } = require('./home-window');
-const { createHomeController, windowFacts } = require('./home-controller');
+const { createHomeController, windowFacts, sessionFacts } = require('./home-controller');
 const { createProjectRecords } = require('./project-records');
 const { armQuitWatchdog } = require('./quit-watchdog');
 const { createQuitLog, wireQuitLog, markWillQuitEnd } = require('./quit-log');
@@ -491,7 +491,10 @@ const homeWindow = createHomeWindow({
   log: (l) => console.log(l),
 });
 // The sessions with no window, as host rows: ONE read for the cards' counts and for Stop's choice (app/home-actions.js selectRows).
-async function homeWindowlessRows(opts) { return windowlessItems(await appBackgroundModel(opts)).map((it) => it.row); }
+// O1: the same read's every running host too (with a window or not), so a card held after its window closed knows when its sessions
+// ended; and what the read is unsure of, so an OS timeout changes no card's place (app/home-controller.js sessionFacts, PR #269
+// Dexter 1). On the process's ONE shared read (app/shared-read.js, PR #267): `opts.fresh`, a read that starts after this ask.
+async function homeSessionRows(opts) { return sessionFacts(await sharedBackground.refresh(opts), backgroundModelOf, windowlessItems); }
 const homeActions = createHomeActions({
   // the raw list (with `verified`), then the same menu model and windowless filter the cards count through
   readList: () => listBackground(),
@@ -511,10 +514,11 @@ const homeController = createHomeController({
   // each LIVE project window's tabs, needs and lanes (app/home-controller.js windowFacts; a dead registered window is closed: Dexter 8)
   windows: () => windowFacts(registry.list(), needsYouKeys),
   // a forced refresh (after a Stop) asks fresh: never the tray's read in flight, which may have started before the stop (PR #267 Dexter 1)
-  windowless: async ({ force } = {}) => (await homeWindowlessRows({ fresh: force === true })).map((r) => ({ cwd: r.cwd })),
+  windowless: ({ force } = {}) => homeSessionRows({ fresh: force === true }),
   projectOf: homePaths.projectOf, exists: homePaths.exists, keyOf: normPath, labelOf: (root) => projectLabel(root),
   push: (payload) => homeWindow.send(payload),
   onSourcesChanged: () => homePaths.clear(),
+  visible: () => homeWindow.isOpen() && homeWindow.isVisible(),
   effects: {
     // every open takes the one open path (app/open-queue.js -> app/open-project.js): today's launch rules; H4: the project comes forward
     open: (cwd) => { openProject({ cwd, show: 'shown' }).catch(() => {}); },
@@ -1500,7 +1504,9 @@ function windowsChanged() {
   seenGate();
   if (trayController) trayController.sync();
   appLifecycle.syncRecord();
-  if (homeWindow.isOpen()) homeController.sync();     // Jiandu Home: a fresh model at every shell change (the strip push is stripPushed)
+  // Jiandu Home: a fresh model at every shell change (the strip push is stripPushed); while it is not open, the order of entry of its
+  // "Open now" is still kept (O1: documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md), with no push and no sessions read
+  if (homeWindow.isOpen()) homeController.sync(); else homeController.track();
 }
 
 // What every project window is handed (app/project-window.js). The Resources service, the tray and the lean/indexing units are read live.
@@ -1698,7 +1704,9 @@ function homeProbeApi() {
       const dom = w ? await page(`({ title: document.title, cards: [...document.querySelectorAll('.card')].map((c) => ({ key: c.dataset.key,
         cls: c.className, state: (c.querySelector('.state') || {}).textContent || '',
         ask: (c.querySelector('.confirm .question') || {}).textContent || null, note: (c.querySelector('.card-note') || {}).textContent || null,
-        form: !!c.querySelector('.lane-form') })), summary: document.getElementById('summary').textContent,
+        form: !!c.querySelector('.lane-form'), section: (c.closest('[data-section]') || { dataset: {} }).dataset.section || null })),
+        heads: [...document.querySelectorAll('[data-section]:not([hidden]) .section-head')].map((h) => h.textContent),
+        summary: document.getElementById('summary').textContent,
         empty: (document.querySelector('.empty') || {}).textContent || null, notice: document.getElementById('notice').textContent,
         filter: document.getElementById('filter').value, url: location.href, homeDisplay: typeof window.homeDisplay })`) : null;
       return { open: homeWindow.isOpen(), visible: homeWindow.isVisible(), focused: !!w && w.isFocused(), bounds: w ? w.getBounds() : null, dom };

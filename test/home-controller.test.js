@@ -6,7 +6,7 @@
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const { createHomeController, pagePayload, EMPTY_TEXT, WIRED_ACTIONS } = require('../app/home-controller');
+const { createHomeController, pagePayload, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS } = require('../app/home-controller');
 
 const keyOf = (p) => (typeof p === 'string' && p ? p.replace(/[\\/]+$/, '').toLowerCase() : null);
 const labelOf = (root) => String(root).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
@@ -42,6 +42,7 @@ function rig(over = {}) {
       chooseFolder: () => effects.push(['chooseFolder']),
     },
     now: () => s.time,
+    clock: () => s.time,
     log: () => {},
     ...over,
   });
@@ -456,3 +457,383 @@ test('before any push the page asks: model() answers the last payload, or the bu
   assert.deepStrictEqual(t.c.model().cards.map((c) => c.key), ['c:\\a', 'c:\\b']);
   await flush();
 });
+
+// ---- O1: "Open now" (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): main keeps the entry order from build to build ------------------
+
+const win = (root) => ({ root, label: root.split('\\').pop(), tabs: 1, needs: 0, lanes: [] });
+const openKeys = (p) => p.cards.filter((c) => c.section === 'open').map((c) => c.key);
+
+test('O1: the page gets each card\'s section; Open now keeps its order of entry whatever order the windows are listed in', () => {
+  const t = rig();
+  t.s.record = { projects: [{ root: 'C:\\a', lastOpened: 20 }, { root: 'C:\\b', lastOpened: 10 }, { root: 'C:\\c', lastOpened: 5 }], pins: ['C:\\c'], removed: [] };
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a'], 'a joins the end');
+  t.s.windows = [win('C:\\c'), win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a', 'c:\\c'], 'a pinned card that opens joins the end too');
+  assert.deepStrictEqual(t.last().cards.map((c) => c.section), ['open', 'open', 'open']);
+  t.s.windows = [win('C:\\c'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(t.last().cards.map((c) => [c.key, c.section, c.state]), [['c:\\b', 'open', 'open'], ['c:\\a', 'open', 'closed'], ['c:\\c', 'open', 'open']],
+    'a\'s window closed: it is held in its slot until the sessions are read');
+});
+
+test('O1: the filter never changes the kept order (the order is built from every card, not the shown ones)', () => {
+  const t = rig();
+  t.s.windows = [win('C:\\a')];
+  t.c.sync();
+  t.c.act({ action: 'filter', text: 'b' });
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.c.act({ action: 'filter', text: '' });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+});
+
+// A host lists itself windowless 3 to over 10 s after its window went: the card stays in its slot, closed, while main reads the
+// sessions every LEAVE_HOLD_MS. The read answers { windowless, running } (running: every host, with a window or not).
+function holdRig(over = {}) {
+  const timers = [];
+  const deferred = [];
+  const t = rig({ defer: (fn) => deferred.push(fn), later: (ms, fn) => timers.push([ms, fn]), ...over });
+  t.s.record = { projects: [{ root: 'C:\\a', lastOpened: 1 }, { root: 'C:\\b', lastOpened: 1 }, { root: 'C:\\c', lastOpened: 1 }], pins: [], removed: [] };
+  t.s.windowless = { windowless: [], running: [], told: true };
+  return { ...t, timers, deferred };
+}
+const stateOf = (p, key) => p.cards.find((c) => c.key === key).state;
+const tick = async (t, ms) => {
+  t.s.time += ms;
+  const due = t.timers.splice(0);
+  for (const [, fn] of due) fn();
+  await flush(); await flush();
+};
+// a, b and c open; then b's window closes
+async function closeB(t, running = [{ cwd: 'C:\\b\\dev' }]) {
+  await t.c.refresh({ force: true });
+  t.s.windows = [win('C:\\a'), win('C:\\b'), win('C:\\c')];
+  t.c.sync();
+  t.s.time += 1;
+  t.s.windows = [win('C:\\a'), win('C:\\c')];
+  t.s.windowless = { windowless: [], running, told: true };
+  t.c.sync();
+}
+
+test('O1: a window that closed stays in its Open now slot, closed, from the very build that saw it go; one read is queued, none at once', async () => {
+  const t = holdRig();
+  await closeB(t);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b', 'c:\\c']);
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'closed');
+  assert.deepStrictEqual(t.timers.map(([ms]) => ms), [LEAVE_HOLD_MS]);
+  assert.strictEqual(LEAVE_HOLD_MS, 10_000);
+  assert.strictEqual(t.deferred.length, 0, 'no read at once');
+  t.c.sync();
+  t.c.sync();
+  assert.strictEqual(t.timers.length, 1, 'one queued read, however many builds');
+});
+
+test('O1: its host still runs with a window count not yet 0: held, and read again every LEAVE_HOLD_MS until it lists windowless', async () => {
+  const t = holdRig();
+  await closeB(t);
+  const reads = t.s.windowlessReads;
+  await tick(t, LEAVE_HOLD_MS);
+  assert.strictEqual(t.s.windowlessReads, reads + 1, 'read (the sessions were fresh by the clock)');
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b', 'c:\\c'], 'b runs on, not windowless yet: still held');
+  assert.strictEqual(t.timers.length, 1, 'read again later');
+  t.s.windowless = { windowless: [{ cwd: 'C:\\b\\dev' }], running: [{ cwd: 'C:\\b\\dev' }], told: true };
+  await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b', 'c:\\c'], 'b runs on windowless, in its own slot');
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'windowless');
+  assert.strictEqual(t.timers.length, 0, 'nothing held: no read queued');
+});
+
+test('O1: the hold\'s timer reads nothing while a read is in flight (that read settles the card; its build queues the next timer)', async () => {
+  const t = holdRig();
+  await closeB(t);
+  t.s.time += LEAVE_HOLD_MS;
+  t.s.windowless = { windowless: [{ cwd: 'C:\\b\\dev' }], running: [{ cwd: 'C:\\b\\dev' }], told: true };
+  const before = t.s.windowlessReads;
+  const forced = t.c.refresh({ force: true });        // Home shown: a read in flight when the timer fires
+  for (const [, fn] of t.timers.splice(0)) fn();
+  await forced;
+  for (let i = 0; i < 6; i++) await flush();
+  assert.strictEqual(t.s.windowlessReads - before, 1, 'one read, not a second one chained after it');
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'windowless');
+  // the timer that met the read in flight was queued again; with nothing held it now reads nothing
+  const after = t.s.windowlessReads;
+  for (const [, fn] of t.timers.splice(0)) fn();
+  for (let i = 0; i < 4; i++) await flush();
+  assert.strictEqual(t.s.windowlessReads, after, 'settled: no further read');
+  assert.strictEqual(t.timers.length, 0, 'settled: nothing queued');
+});
+
+test('Dexter R2-1: a doubt never hides a PROVEN row: a held card whose lane is proven windowless is windowless, in its slot, past the cap', async () => {
+  const t = holdRig();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.time += 1;
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();                                        // a is held
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+  // Raider's 7787.json: a doubt about a dead pid in a's dev folder, next to a's lane host proven windowless
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\feat-x' }], running: [{ cwd: 'C:\\a\\feat-x' }], unknown: [{ cwd: 'C:\\a\\dev' }], told: true };
+  await tick(t, LEAVE_HOLD_MS);
+  const a = t.last().cards.find((c) => c.key === 'c:\\a');
+  assert.deepStrictEqual([a.state, a.sessions], ['windowless', 1]);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'in its own slot');
+  for (let ms = 0; ms <= LEAVE_HOLD_MAX_MS; ms += LEAVE_HOLD_MS) await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'still there after the hold cap: it is live, not held');
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless');
+});
+
+test('Dexter R2-2: a doubted project keeps its last proven rows KEPT_FACTS_MAX_MS (5 min) after the read that proved them, then follows the read', async () => {
+  const t = holdRig();
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\dev' }], running: [{ cwd: 'C:\\a\\dev' }], unknown: [], told: true };
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless');
+  assert.strictEqual(KEPT_FACTS_MAX_MS, 5 * 60_000);
+  // its host died and a protected process took its pid: every read now doubts a\dev and proves no row of a
+  t.s.windowless = { windowless: [], running: [], unknown: [{ cwd: 'C:\\a\\dev' }], told: true };
+  t.s.time += KEPT_FACTS_MAX_MS - 1;
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless', 'within the limit: the last facts stand');
+  t.s.time += 1;
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'closed', 'past it: a follows the read (no session), so Stop and Remove work again');
+  assert.deepStrictEqual(openKeys(t.last()), []);
+});
+
+test('Dexter R2-3: a doubt that names no folder tells nothing about ANY card: every card follows the read (Stop\'s rule)', async () => {
+  const modelOf = (l) => ({ items: l.rows.map((row) => ({ row })) });
+  const windowlessOf = (m) => m.items.filter((it) => it.row.windows === 0);
+  const t = holdRig({ windowless: async () => t.s.answer });
+  t.s.answer = sessionFacts({ rows: [{ cwd: 'C:\\b\\dev', windows: 0 }], verified: true, doubts: [] }, modelOf, windowlessOf);
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'windowless');
+  // an unreadable host file (a deny ACL) on every read: { install, cwd: null, file }
+  t.s.answer = sessionFacts({ rows: [{ cwd: 'C:\\c\\dev', windows: 0 }], verified: false, doubts: [{ install: 'X', cwd: null, file: 'X\\.harness\\hosts\\1.json' }] }, modelOf, windowlessOf);
+  await t.c.refresh({ force: true });
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'closed', 'b ended: it follows the read');
+  assert.strictEqual(stateOf(t.last(), 'c:\\c'), 'windowless', 'c started: it shows');
+});
+
+test('Miguel Y4: while a card is held, every sessions read asks a FRESH one (never a shared read that started before the close)', async () => {
+  const asks = [];
+  const t = holdRig();
+  t.c = createHomeController({
+    record: { readFresh: () => t.s.record, pin() {}, remove() {} }, readRecents: async () => [],
+    windows: () => t.s.windows, windowless: async (opts) => { asks.push(opts); t.s.windowlessReads++; return t.s.windowless; },
+    projectOf, exists: () => true, keyOf, labelOf, push: (p) => t.pushed.push(p), now: () => t.s.time, log: () => {},
+    defer: () => {}, later: (ms, fn) => t.timers.push([ms, fn]), effects: {},
+  });
+  t.s.time += 61_000;
+  await t.c.refresh();                               // nothing held: a stale read may share one in flight
+  assert.deepStrictEqual(asks.pop(), { force: false });
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.time += 1;
+  t.s.windows = [win('C:\\a')];
+  t.c.sync();                                        // b is held
+  await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(asks.pop(), { force: true }, 'the hold read starts after the close, so its start is the data\'s start');
+});
+
+test('Dexter 3: the hold read waits while a Stop\'s own read runs (an ask or a stop), and follows after it', async () => {
+  let answerAsk = null;
+  const t = holdRig();
+  t.c = createHomeController({
+    record: { readFresh: () => t.s.record, pin() {}, remove() {} }, readRecents: async () => [],
+    windows: () => t.s.windows, windowless: async () => { t.s.windowlessReads++; return t.s.windowless; },
+    projectOf, exists: () => true, keyOf, labelOf, push: (p) => t.pushed.push(p), now: () => t.s.time, log: () => {},
+    defer: () => {}, later: (ms, fn) => t.timers.push([ms, fn]),
+    effects: { askStop: () => new Promise((r) => { answerAsk = r; }) },
+  });
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\dev' }], running: [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\b\\dev' }], told: true };
+  await t.c.refresh({ force: true });
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  t.s.time += 1;
+  t.s.windows = [];
+  t.c.sync();                                        // b is held
+  const asking = t.c.act({ action: 'stop-ask', key: 'c:\\a' });
+  const before = t.s.windowlessReads;
+  await tick(t, LEAVE_HOLD_MS);
+  assert.strictEqual(t.s.windowlessReads, before, 'no hold read while the ask reads the hosts');
+  assert.strictEqual(t.timers.length, 1, 'queued again');
+  answerAsk({ ok: true, token: 'tok', count: 1 });
+  await asking;
+  await tick(t, LEAVE_HOLD_MS);
+  assert.strictEqual(t.s.windowlessReads, before + 1, 'the hold read follows after it');
+});
+
+test('Dexter 5: Remove on a held card drops its slot: if its session then lists windowless, it joins the END', async () => {
+  const t = holdRig();
+  await closeB(t);
+  assert.deepStrictEqual(t.c.act({ action: 'remove', key: 'c:\\b' }), { ok: true });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c']);
+  t.s.windowless = { windowless: [{ cwd: 'C:\\b\\dev' }], running: [{ cwd: 'C:\\b\\dev' }], told: true };
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c', 'c:\\b'], 'a new entry, at the end: c does not move');
+});
+
+test('Dexter 1: an unverified read changes no card\'s place and lets no hold go; the next verified read keeps every slot', async () => {
+  const t = holdRig();
+  t.s.record = { projects: ['a', 'b', 'c', 'd'].map((k) => ({ root: `C:\\${k}`, lastOpened: 1 })), pins: [], removed: [] };
+  t.s.windows = [win('C:\\d')];
+  t.s.windowless = { windowless: [{ cwd: 'C:\\b\\dev' }], running: [{ cwd: 'C:\\b\\dev' }, { cwd: 'C:\\d\\dev' }], told: true };
+  await t.c.refresh({ force: true });
+  t.s.time += 1;
+  t.s.windowless = { windowless: [{ cwd: 'C:\\b\\dev' }, { cwd: 'C:\\c\\dev' }], running: [{ cwd: 'C:\\b\\dev' }, { cwd: 'C:\\c\\dev' }, { cwd: 'C:\\d\\dev' }], told: true };
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\d', 'c:\\b', 'c:\\c']);
+  t.s.time += 1;
+  t.s.windows = [];
+  t.c.sync();                                          // d's window closes: d is held
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\d', 'c:\\b', 'c:\\c']);
+  t.s.time += LEAVE_HOLD_MS;
+  t.s.windowless = { windowless: [], running: [], told: false };   // an OS timeout: host/background-hosts.js answers rows [] unverified
+  await tick(t, 0);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\d', 'c:\\b', 'c:\\c'], 'not told: nothing moves, nothing is let go');
+  assert.strictEqual(stateOf(t.last(), 'c:\\b'), 'windowless', 'the last verified facts stand');
+  t.s.windowless = { windowless: [{ cwd: 'C:\\b\\dev' }, { cwd: 'C:\\c\\dev' }, { cwd: 'C:\\d\\dev' }], running: [{ cwd: 'C:\\b\\dev' }, { cwd: 'C:\\c\\dev' }, { cwd: 'C:\\d\\dev' }], told: true };
+  await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\d', 'c:\\b', 'c:\\c'], 'd runs on windowless, in its own slot');
+});
+
+test('Dexter 1: sessionFacts: a doubt or an unread window count makes ITS project unknown; a doubt naming no folder tells nothing', () => {
+  const list = (rows, verified = true, doubts = []) => ({ rows, verified, doubts });
+  const modelOf = (l) => ({ items: l.rows.map((row) => ({ row })) });
+  const windowlessOf = (m) => m.items.filter((it) => it.row.windows === 0);
+  const facts = (l) => sessionFacts(l, modelOf, windowlessOf);
+  assert.deepStrictEqual(facts(list([{ cwd: 'C:\\a', windows: 0 }, { cwd: 'C:\\b', windows: 1 }])),
+    { windowless: [{ cwd: 'C:\\a' }], running: [{ cwd: 'C:\\a' }, { cwd: 'C:\\b' }], unknown: [], told: true });
+  // measured on Raider: every read carried one doubt about another install's host, so "unverified = nothing" froze Home
+  assert.deepStrictEqual(facts(list([{ cwd: 'C:\\a', windows: 0 }], false, [{ install: 'X', cwd: 'C:\\z\\dev' }])),
+    { windowless: [{ cwd: 'C:\\a' }], running: [{ cwd: 'C:\\a' }], unknown: [{ cwd: 'C:\\z\\dev' }], told: true }, 'the doubt is about z only');
+  assert.deepStrictEqual(facts(list([], false, [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\b\\dev' }])).unknown, [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\b\\dev' }],
+    'an OS timeout (startTimes null): every claim is a doubt, so every project is unknown');
+  // Dexter R2-3: a doubt that names no folder tells nothing about ANY card (Stop's rule): every card follows the read
+  assert.deepStrictEqual(facts(list([{ cwd: 'C:\a', windows: 0 }], false, [{ cwd: null, file: 'x.json' }])),
+    { windowless: [{ cwd: 'C:\a' }], running: [{ cwd: 'C:\a' }], unknown: [], told: true }, 'a doubt that names no folder');
+  assert.strictEqual(facts(list([], false)).told, true, 'unverified with no doubt named: the rows as read');
+  assert.deepStrictEqual(facts(list([{ cwd: 'C:\\a', windows: null }])),
+    { windowless: [], running: [{ cwd: 'C:\\a' }], unknown: [{ cwd: 'C:\\a' }], told: true }, 'a window count that timed out (null is never 0)');
+  assert.strictEqual(facts(null).told, false);
+});
+
+test('Dexter 1: a project the read is unsure of keeps its last facts; the other cards still follow the read', async () => {
+  const t = holdRig();
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\b\\dev' }], running: [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\b\\dev' }], unknown: [], told: true };
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+  t.s.windowless = { windowless: [{ cwd: 'C:\\c\\dev' }], running: [{ cwd: 'C:\\c\\dev' }], unknown: [{ cwd: 'C:\\a\\dev' }], told: true };
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c'], 'a unknown: kept windowless; b ended; c joins the end');
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless');
+});
+
+test('O1: a read after the close that lists no host of the project lets the card go (its sessions ended); opened again, it joins the end', async () => {
+  const t = holdRig();
+  await closeB(t, []);
+  await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(t.last().cards.map((c) => [c.key, c.section]), [['c:\\a', 'open'], ['c:\\c', 'open'], ['c:\\b', 'other']]);
+  t.s.windows = [win('C:\\a'), win('C:\\b'), win('C:\\c')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c', 'c:\\b']);
+});
+
+test('O1: a read that STARTED before the close, or one that does not say which hosts run, never lets a held card go early', async () => {
+  const t = holdRig();
+  await t.c.refresh({ force: true });
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\a')];
+  t.c.sync();                                         // the close and this read start in the same instant: it does not count
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+  t.s.windowless = [];                                // a plain list: running hosts not told
+  await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'not told: still held');
+});
+
+test('O1: a card is held at most LEAVE_HOLD_MAX_MS (a host that never lists windowless, or a read that never says)', async () => {
+  const t = holdRig();
+  await closeB(t);
+  assert.strictEqual(LEAVE_HOLD_MAX_MS, 60_000);
+  for (let ms = LEAVE_HOLD_MS; ms < LEAVE_HOLD_MAX_MS; ms += LEAVE_HOLD_MS) await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b', 'c:\\c'], 'still held just under the limit');
+  await tick(t, LEAVE_HOLD_MS);
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c'], 'let go at the limit');
+  assert.strictEqual(t.timers.length, 0);
+});
+
+test('O1: a project opened again while held takes its own slot back; the read queued for it is then skipped', async () => {
+  const t = holdRig();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\b'), win('C:\\a')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+  const reads = t.s.windowlessReads;
+  await tick(t, LEAVE_HOLD_MS);
+  assert.strictEqual(t.s.windowlessReads, reads, 'no powershell for a card nobody holds');
+});
+
+test('O1: a card whose sessions were already listed windowless is simply windowless when its window closes (nothing to hold)', async () => {
+  const t = holdRig();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\feat-x' }], running: [{ cwd: 'C:\\a\\feat-x' }], told: true };
+  await t.c.refresh({ force: true });
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+  assert.strictEqual(stateOf(t.last(), 'c:\\a'), 'windowless');
+  assert.strictEqual(t.timers.length, 0, 'not held: no read');
+});
+
+test('O1: the { windowless, running } answer feeds the cards exactly as the plain list did', async () => {
+  const t = holdRig();
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\a\\feat-x' }], running: [{ cwd: 'C:\\a\\dev' }], told: true };
+  await t.c.refresh({ force: true });
+  assert.strictEqual(t.last().cards.find((c) => c.key === 'c:\\a').sessions, 2);
+  t.s.windowless = { windowless: 'junk' };
+  t.s.time += 61_000;
+  await t.c.refresh();
+  assert.strictEqual(t.last().cards.find((c) => c.key === 'c:\\a').sessions, 2, 'a shapeless answer keeps the last list');
+});
+
+test('O1: track() (Home not open) keeps the order of entry and pushes nothing; it queues no read', () => {
+  const deferred = [];
+  const t = rig({ defer: (fn) => deferred.push(fn) });
+  t.s.windows = [win('C:\\b')];
+  t.c.track();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.track();
+  t.s.windows = [win('C:\\a')];
+  t.c.track();
+  t.s.windows = [win('C:\\b'), win('C:\\a')];
+  t.c.track();
+  assert.strictEqual(t.pushed.length, 0, 'nothing pushed');
+  assert.strictEqual(deferred.length, 0, 'no powershell while Home is not open');
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'b closed and opened again after a: it is last');
+});
+
+test('O1: a windows read that throws keeps the kept order (the next good read finds every card in its place)', () => {
+  let fail = false;
+  let list = [win('C:\\b')];
+  const t = rig({ windows: () => { if (fail) throw new Error('gone'); return list; } });
+  t.c.sync();
+  list = [win('C:\\b'), win('C:\\a')];
+  t.c.sync();
+  fail = true;
+  t.c.sync();
+  fail = false;
+  list = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a']);
+});
+

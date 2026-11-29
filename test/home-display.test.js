@@ -412,3 +412,63 @@ test('the H-PR3 buttons read "Stop its sessions" and "New lane", with titles tha
   assert.match(html, /<button data-act="stop-sessions" title="[^"]+">Stop its sessions<\/button>/);
   assert.match(html, /<button data-act="new-lane" title="[^"]+">New lane<\/button>/);
 });
+
+// ---- O1: "Open now" (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md §1-2) -----------------------------------------------------------
+
+const live = (key, over = {}) => card({ key, root: `C:\\${key}`, label: key, state: 'open', section: 'open', tabs: 1,
+  actions: ['go-to', 'close-window', 'pin', 'show-in-explorer', 'new-lane'], ...over });
+const quiet = (key, over = {}) => card({ key, root: `C:\\${key}`, label: key, section: 'other', ...over });
+const sectionKeysOf = (doc, s) => [...doc.querySelectorAll(`[data-section="${s}"] .card`)].map((n) => n.getAttribute('data-key'));
+const headOf = (doc, s) => { const n = doc.querySelector(`[data-section="${s}"]`); return n && !n.hidden ? n.querySelector('.section-head').textContent : null; };
+
+test('O1: the cards are drawn in two sections, "Open now · N" first, then "Other projects · N", in the payload\'s order', () => {
+  const html = D.cardsHtml(payload([live('o2'), live('o1'), quiet('c1'), quiet('c2')]));
+  // each section is a region named by its head (PR #269 Miguel G4)
+  assert.match(html, /^<section class="section" data-section="open" aria-labelledby="home-head-open"><h2 class="section-head" id="home-head-open">Open now · 2<\/h2><div class="grid">/);
+  assert.match(html, /<section class="section" data-section="other" aria-labelledby="home-head-other"><h2 class="section-head" id="home-head-other">Other projects · 2<\/h2>/);
+  assert.ok(html.indexOf('data-key="o2"') < html.indexOf('data-key="o1"'));
+  assert.ok(html.indexOf('data-key="o1"') < html.indexOf('data-section="other"'));
+});
+
+test('O1: Open now is hidden when no card is open (the design\'s default); a card with no section is an Other project', () => {
+  // one rule for an empty section, first paint and every push alike: drawn, and hidden (PR #269 Miguel G2)
+  const html = D.cardsHtml(payload([quiet('c1'), card({ key: 'nos' })]));
+  assert.match(html, /<section class="section" data-section="open" aria-labelledby="home-head-open" hidden>/);
+  assert.match(html, /Other projects · 2/);
+  assert.doesNotMatch(html, /data-section="other"[^>]* hidden/);
+  assert.match(D.cardsHtml(payload([live('o1')])), /<section class="section" data-section="other" aria-labelledby="home-head-other" hidden>/);
+});
+
+test('O1: the page: a project that opens leaves Other projects and joins the end of Open now; no other card changes its place', () => {
+  const p = livePage();
+  const doc = p.dom.window.document;
+  p.onModel(payload([live('o1'), live('o2'), quiet('c1'), quiet('c2'), quiet('c3')]));
+  assert.deepStrictEqual(sectionKeysOf(doc, 'open'), ['o1', 'o2']);
+  assert.deepStrictEqual(sectionKeysOf(doc, 'other'), ['c1', 'c2', 'c3']);
+  assert.strictEqual(headOf(doc, 'open'), 'Open now · 2');
+  assert.strictEqual(headOf(doc, 'other'), 'Other projects · 3');
+  p.onModel(payload([live('o1'), live('o2'), live('c2'), quiet('c1'), quiet('c3')]));
+  assert.deepStrictEqual(sectionKeysOf(doc, 'open'), ['o1', 'o2', 'c2']);
+  assert.deepStrictEqual(sectionKeysOf(doc, 'other'), ['c1', 'c3']);
+  assert.strictEqual(headOf(doc, 'open'), 'Open now · 3');
+  assert.strictEqual(headOf(doc, 'other'), 'Other projects · 2');
+  p.onModel(payload([quiet('o1'), quiet('o2'), quiet('c2')]));
+  assert.strictEqual(headOf(doc, 'open'), null, 'nothing open: the section is hidden');
+  p.onModel(payload([], { empty: 'No projects yet.' }));
+  assert.match(doc.getElementById('cards').textContent, /No projects yet\./);
+  p.onModel(payload([live('o1'), quiet('c1')]));
+  assert.deepStrictEqual(sectionKeysOf(doc, 'open'), ['o1'], 'the sections come back after the empty line');
+});
+
+test('O1: a card whose New lane form is open keeps the form element when it moves to Open now', () => {
+  const p = livePage();
+  const doc = p.dom.window.document;
+  p.onModel(payload([quiet('c1', { actions: ['open', 'new-lane'] }), quiet('c2')]));
+  doc.querySelector('[data-key="c1"] [data-act="new-lane"]').click();
+  const input = typeName(p, 'c1', 'x');
+  p.onModel(payload([live('c1'), quiet('c2')]));
+  assert.deepStrictEqual(sectionKeysOf(doc, 'open'), ['c1']);
+  assert.strictEqual(doc.querySelector('[data-key="c1"] input[data-field="name"]'), input, 'the same element');
+  assert.strictEqual(doc.querySelectorAll('[data-key="c1"]').length, 1, 'shown once');
+});
+

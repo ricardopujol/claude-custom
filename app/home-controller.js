@@ -3,9 +3,15 @@
  * Jiandu Home's main-side logic (documentation/DESIGN_PROJECT_HUB.md §2-3; plan documentation/PLAN_PROJECT_HUB.md H-PR2). No Electron:
  * main hands in every fact and effect, so each path is behaviour under plain node (app/app-lifecycle.js is the model).
  *
- *   createHomeController(deps) -> { sync(), syncSoon(), refresh({ force }), act(msg), model(), closed() }
+ *   createHomeController(deps) -> { sync(), syncSoon(), track(), refresh({ force }), act(msg), model(), closed() }
  *     sync()      build the cards (app/home-model.js homeCards) from the record, the cached recents, the windows and the cached windowless
- *                 sessions, and push the page its payload. Main calls it at every shell change (windowsChanged).
+ *                 sessions, and push the page its payload. Main calls it at every shell change (windowsChanged) while Home is open.
+ *                 O1 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): every build carries Open now's order of entry to the next. A
+ *                 card whose window closed stays in its slot, closed, while the sessions are read again (every LEAVE_HOLD_MS, at
+ *                 most LEAVE_HOLD_MAX_MS), so a project that runs on windowless never jumps to the end (nor out of Open now and back).
+ *     track()     Home is not open: the same build, to keep the order of entry, with no push and no sessions read.
+ *                 The limit (PR #269 Miguel Y3, a design question): while Home is closed or hidden nothing is held, so a project
+ *                 whose window closes then and whose sessions run on joins the END of Open now when Home is shown again.
  *     syncSoon()  sync() once in the next turn, however many times it is asked in this one (`defer`, setImmediate). Main calls it at the
  *                 tray's other sync moment, every strip push, so "needs you" and the tab counts are live (PR #263 Miguel Y1).
  *     refresh()   read Claude Code's recents and the windowless sessions again when they are older than RECENTS_MAX_AGE_MS (or `force`);
@@ -40,16 +46,27 @@
  * flips the pins and the order (PR #262 Dexter 5).
  *
  * deps: record { readFresh, pin, remove } (app/home-record.js), readRecents() -> Promise<list | null>, windows() -> the model's windows,
- * windowless({ force }) -> Promise<[{ cwd }]> (force: a read that starts after the ask, never one in flight), projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
+ * windowless({ force }) -> Promise<[{ cwd }] | { windowless: [{ cwd }], running: [{ cwd }], unknown: [{ cwd }], told }> (sessionFacts;
+ * force: a read that starts after the ask, never one in flight: PR #267 Dexter 1; an answer that is not `told` changes nothing),
+ * projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
  * closeWindow(root), showInExplorer(root), chooseFolder(), askStop(key), stopSessions(key, token), newLane(root, branch)
- * (app/home-actions.js) }, now(), log; optional defer(fn), onSourcesChanged().
+ * (app/home-actions.js) }, now(), log; optional defer(fn), later(ms, fn) (an unref'd setTimeout), onSourcesChanged().
  */
 
 const path = require('path');
-const { homeCards, filterCards } = require('./home-model');
+const { homeCards, filterCards, nextOpenOrder, sessionKeyOf } = require('./home-model');
 const { checkBranch } = require('../host/worktree-ops');
+const { createLeaveHold } = require('./home-leave-hold');
 
 const RECENTS_MAX_AGE_MS = 60_000;
+// O1: a card whose window closed keeps its Open now slot while main reads whether its sessions run on. A host lists itself
+// windowless 3 to over 10 s after its window went (measured in a real window, verify/probe-home.js 4b and O1), so the sessions are
+// read every LEAVE_HOLD_MS while a card is held (never at once: each read costs two powershell.exe runs), at most LEAVE_HOLD_MAX_MS.
+const LEAVE_HOLD_MS = 10_000;
+const LEAVE_HOLD_MAX_MS = 60_000;
+// PR #269 Dexter R2-2: how long a doubted project keeps its last proven rows after the read that proved them (a design default:
+// a host that died windowless, whose pid a protected process took, would else show "1 session" until a reboot)
+const KEPT_FACTS_MAX_MS = 5 * 60_000;
 const MAX_FILTER = 200;
 const EMPTY_TEXT = 'No projects yet. Choose a folder to open one.';
 const WIRED_ACTIONS = Object.freeze(['open', 'go-to', 'close-window', 'pin', 'unpin', 'remove', 'show-in-explorer', 'stop-sessions', 'new-lane']);
@@ -70,7 +87,7 @@ function pagePayload(model, filter, now, stopping = new Set()) {
   if (all.length === 0) empty = EMPTY_TEXT;
   else if (shown.length === 0) empty = `No project matches "${text.trim()}".`;
   const cards = shown.map((c) => ({
-    key: c.key, root: c.root, label: c.label, pinned: c.pinned, state: c.state, tabs: c.tabs, needs: c.needs, sessions: c.sessions,
+    key: c.key, root: c.root, label: c.label, pinned: c.pinned, state: c.state, section: c.section, tabs: c.tabs, needs: c.needs, sessions: c.sessions,
     lastUsed: c.lastUsed, lanes: c.lanes,
     // a card whose stop runs offers no second one (Dexter 6, Miguel Y3), and says it is stopping
     actions: c.actions.filter((a) => WIRED_ACTIONS.includes(a) && !(a === 'stop-sessions' && stopping.has(c.key))),
@@ -93,13 +110,50 @@ function windowFacts(projectWindows, needsYouKeys) {
   return out;
 }
 
+/**
+ * The sessions facts one host-list read gives Home (main's homeSessionRows): { windowless, running, unknown, told }, each row { cwd }.
+ * `running` is every host, with a window or not (O1's hold). PR #269 Dexter 1: what the read is unsure of keeps its last facts, by
+ * the rule Stop already uses (app/home-actions.js: a doubt counts against the folder it names):
+ *   unknown   the folders of the read's doubts (host/background-hosts.js), and of every row whose window count could not be read
+ *             (null, never a 0): those projects keep the cards' last facts, everything else follows the read
+ *   told      false only when there is no list at all. A doubt that names no folder tells nothing about ANY card (PR #269 Dexter
+ *             R2-3, Stop's rule): it is left out, and every card follows the read.
+ * Measured on Raider: every read carried one doubt about another install's host, so "unverified means nothing" froze Home.
+ *   list         listBackground()'s { rows, verified, doubts }
+ *   modelOf      list -> { items: [{ row }] } (main's backgroundModelOf)
+ *   windowlessOf model -> the windowless items (app/tray-model.js windowlessItems)
+ */
+function sessionFacts(list, modelOf, windowlessOf) {
+  if (!isObj(list)) return { windowless: [], running: [], unknown: [], told: false };
+  const rows = Array.isArray(list.rows) ? list.rows : [];
+  const doubts = Array.isArray(list.doubts) ? list.doubts : [];
+  const named = (d) => isObj(d) && typeof d.cwd === 'string' && d.cwd;
+  const told = true;
+  const m = modelOf(list);
+  const cwds = (items) => (Array.isArray(items) ? items : []).filter((it) => it && isObj(it.row) && typeof it.row.cwd === 'string')
+    .map((it) => ({ cwd: it.row.cwd }));
+  const unknown = [
+    ...(list.verified === true ? [] : doubts.filter(named).map((d) => ({ cwd: d.cwd }))),
+    ...rows.filter((r) => isObj(r) && typeof r.cwd === 'string' && !isCount(r.windows)).map((r) => ({ cwd: r.cwd })),
+  ];
+  return { windowless: cwds(windowlessOf(m)), running: cwds(m && m.items), unknown, told };
+}
+
 const pathsOf = (list, field) => JSON.stringify((Array.isArray(list) ? list : []).map((x) => (isObj(x) ? x[field] : null)));
 
 function createHomeController(deps) {
   const { record, readRecents, windows, windowless, projectOf, exists, keyOf, labelOf, push, effects } = deps;
   const now = deps.now || Date.now;
+  // O1's hold runs on a MONOTONIC clock (PR #269 Dexter 6): a wall clock moving back never stretches it. Never now() (Miguel G-R2-3:
+  // main handing in now: Date.now must not turn the hold back to the wall clock); a test hands in its own clock.
+  const clock = deps.clock || (() => performance.now());
+  // Home showing: not closed (closed() until the next sync() or refresh() from main) and, when main says, visible (Dexter 2). A
+  // MINIMIZED Home counts as visible (Electron's isVisible(), as the 30 s refresh): its hold reads go on, bounded by LEAVE_HOLD_MAX_MS
+  // (PR #269 Miguel G-R2-4, a note, not a limit lifted)
+  const visible = typeof deps.visible === 'function' ? deps.visible : () => true;
   const log = deps.log || (() => {});
   const defer = deps.defer || ((fn) => setImmediate(fn));
+  const later = deps.later || ((ms, fn) => { const t = setTimeout(fn, ms); if (t && typeof t.unref === 'function') t.unref(); });
   const sourcesChanged = () => { try { if (typeof deps.onSourcesChanged === 'function') deps.onSourcesChanged(); } catch (err) { log(`[main] home: onSourcesChanged threw: ${err && err.message}`); } };
   let lastGood = null;
   let recents = null;
@@ -114,6 +168,13 @@ function createHomeController(deps) {
   let again = null;            // a forced refresh waiting for an unforced one in flight (Miguel G3)
   let soon = false;
   const stopping = new Set();  // card keys with a stop in flight
+  let openOrder = [];          // O1: Open now's card keys in their order of entry
+  let sessionsDirty = false;   // the next refresh reads the sessions, fresh or not
+  let sessionsReadFrom = null; // when the last sessions read that answered a list started
+  let runningKeys = null;      // the card keys with a running host at that read, or null (not told)
+  const provenAt = new Map();  // card key -> clock() at the start of the last read that proved its windowless rows (Dexter R2-2)
+  let shown = true;            // false from closed() until main syncs or refreshes again
+  let stopReads = 0;           // a Stop's own host-list reads in flight (an ask, a stop): the hold reads none meanwhile (Dexter 3)
 
   function readRecord() {
     let r = null;
@@ -122,11 +183,62 @@ function createHomeController(deps) {
     return lastGood || EMPTY_RECORD();
   }
 
-  function build() {
+  // The card keys of host rows ([{ cwd }]), by the rule the cards count windowless sessions by (sessionKeyOf).
+  const keysOfRows = (rows) => new Set((Array.isArray(rows) ? rows : []).filter((s) => isObj(s) && typeof s.cwd === 'string' && s.cwd)
+    .map((s) => sessionKeyOf(s.cwd, { projectOf, keyOf })).filter((k) => k !== null));
+
+  // A sessions read once the refresh in flight (if any) is done; `sessionsDirty` makes it read the sessions whatever their age.
+  // the hold's read: its timer calls it only when no read is in flight (canRead), so it never chains after one (Miguel G1)
+  const readSessionsSoon = () => { sessionsDirty = true; doRefresh().catch(() => {}); };
+  const homeUp = () => { try { return shown && visible() === true; } catch { return false; } };
+  // O1's hold (app/home-leave-hold.js). A read in flight settles a held card itself (its build queues the next timer): never a second
+  // read chained after it, which would meet a Stop's own read (two powershell.exe runs each, 5 s timeouts: verify/probe-home.js 4b).
+  const leaveHold = createLeaveHold({
+    now: clock, later, read: readSessionsSoon, canRead: () => !inFlight && stopReads === 0, holdMs: LEAVE_HOLD_MS, maxMs: LEAVE_HOLD_MAX_MS,
+    // Home closed or hidden: the hold stops (Miguel R2-2, Dexter 2); a card let go by the cap alone is pushed
+    active: homeUp, onChange: () => { if (homeUp()) doSync(); },
+  });
+
+  // O1: Open now's order of entry, from build to build (homeCards takes it, nextOpenOrder gives the next). A windows read that threw
+  // shows every card closed for that build, so it changes neither the order nor the windowed set.
+  // `hold` (Home is open): a card whose window just closed may run on windowless, which the cached sessions do not know yet (a host
+  // lists itself windowless 3 to over 10 s after its window went, measured). It is held from the build that sees the window gone: it
+  // stays in its Open now slot, closed (homeCards `holding`), and the sessions are read every LEAVE_HOLD_MS while anything is held.
+  // It is let go (to Other projects) when it is live again, when a read that started after the close lists no running host of its
+  // project (its sessions ended with the window), or LEAVE_HOLD_MAX_MS after the close.
+  function build({ hold = true } = {}) {
     let wins = [];
-    try { wins = windows(); } catch (err) { log(`[main] home: could not list the windows: ${err && err.message}`); }
-    built = homeCards({ record: readRecord(), recents, windows: wins, windowless: sessions, filter: '', projectOf, exists, keyOf, labelOf });
+    let winsRead = true;
+    try { wins = windows(); } catch (err) { winsRead = false; log(`[main] home: could not list the windows: ${err && err.message}`); }
+    if (winsRead) {
+      const nowWindowed = new Set();
+      for (const w of Array.isArray(wins) ? wins : []) {
+        if (!w || typeof w.root !== 'string' || !w.root) continue;
+        const k = keyOf(w.root);
+        if (k !== null) nowWindowed.add(k);
+      }
+      leaveHold.saw(nowWindowed, { hold: hold && homeUp() });
+      // let go: live again (a window, or a windowless session by the rule the cards count by), its sessions ended, or the limit
+      leaveHold.settle({ live: new Set([...nowWindowed, ...keysOfRows(sessions)]), running: runningKeys, readFrom: sessionsReadFrom });
+      if (hold && homeUp()) leaveHold.queue();
+    }
+    built = homeCards({
+      record: readRecord(), recents, windows: wins, windowless: sessions, filter: '', openOrder, holding: leaveHold.keys(),
+      projectOf, exists, keyOf, labelOf,
+    });
+    if (winsRead) {
+      // a held key with no card (removed from the list, its folder gone) leaves the hold and the order: if it comes back, it is a new
+      // entry, at the end (Dexter 5)
+      const shownKeys = new Set(built.cards.map((c) => c.key));
+      for (const k of leaveHold.keys()) if (!shownKeys.has(k)) leaveHold.forget(k);
+      openOrder = nextOpenOrder(openOrder, built.cards, leaveHold.keys());
+    }
     return built;
+  }
+
+  // Home is not open: keep the order of entry (no push, no read: a sessions read starts a powershell).
+  function track() {
+    try { build({ hold: false }); } catch (err) { log(`[main] home: a track failed: ${err && err.message}`); }
   }
 
   function publish() {
@@ -135,9 +247,15 @@ function createHomeController(deps) {
     return payload;
   }
 
-  function sync() {
+  function doSync() {
     build();
     return publish();
+  }
+
+  // main's sync: Home is open
+  function sync() {
+    shown = true;
+    return doSync();
   }
 
   function syncSoon() {
@@ -145,16 +263,22 @@ function createHomeController(deps) {
     soon = true;
     defer(() => {
       soon = false;
-      try { sync(); } catch (err) { log(`[main] home: a sync failed: ${err && err.message}`); }
+      try { doSync(); } catch (err) { log(`[main] home: a sync failed: ${err && err.message}`); }
     });
   }
 
   const stale = (at) => at === null || now() - at >= RECENTS_MAX_AGE_MS;
 
-  function refresh({ force = false } = {}) {
+  // main's refresh: Home is shown
+  function refresh(opts) {
+    shown = true;
+    return doRefresh(opts);
+  }
+
+  function doRefresh({ force = false } = {}) {
     if (inFlight) {
       if (!force || inFlightForced) return inFlight;
-      if (!again) again = inFlight.then(() => { again = null; return refresh({ force: true }); });
+      if (!again) again = inFlight.then(() => { again = null; return doRefresh({ force: true }); });
       return again;
     }
     inFlightForced = force === true;
@@ -166,14 +290,40 @@ function createHomeController(deps) {
           if (Array.isArray(r)) { recents = r; recentsAt = now(); }
         }, (err) => log(`[main] home: the recents read failed: ${err && err.message}`)));
       }
-      if (force || stale(sessionsAt)) {
-        // `force` goes down: the read is shared with the tray, and a forced one must never be a read that started before (PR #267 Dexter 1)
-        reads.push(Promise.resolve().then(() => windowless({ force: force === true })).then((w) => { if (Array.isArray(w)) { sessions = w; sessionsAt = now(); } },
-          (err) => log(`[main] home: the windowless sessions read failed: ${err && err.message}`)));
+      if (force || stale(sessionsAt) || sessionsDirty) {
+        sessionsDirty = false;
+        const from = clock();
+        // a held slot is weighed against when the read STARTED (build); a failed read keeps the last list and releases nothing
+        // a list (the windowless rows), or { windowless, running } (O1: every running host too, so a hold knows a session ended)
+        // `force` goes down: the read is shared with the tray, and a forced one must never be a read that started before (PR #267 Dexter 1).
+        // PR #269 Miguel Y4: while a card is held, the read is fresh too, so `from` (taken here) is never later than the data's own
+        // start: a shared read from before the close could miss a host that started a moment before, and let the card go early.
+        const fresh = force === true || leaveHold.size() > 0;
+        reads.push(Promise.resolve().then(() => windowless({ force: fresh })).then((w) => {
+          // PR #269 Dexter 1: a read that tells nothing (sessionFacts `told` false) is a failed read: the last facts stand. A project the
+          // read is unsure of (`unknown`: a doubt names it, or its window count timed out) keeps its last facts: its windowless rows
+          // stay, and it counts as running, so no card changes its place and no hold is let go on a guess.
+          if (isObj(w) && w.told !== true) { log('[main] home: the sessions read told nothing; the last facts stand'); return; }
+          const list = Array.isArray(w) ? w : isObj(w) && Array.isArray(w.windowless) ? w.windowless : null;
+          if (list === null) return;
+          const unsure = isObj(w) ? keysOfRows(w.unknown) : new Set();
+          const keyOfRow = (r) => (isObj(r) && typeof r.cwd === 'string' && r.cwd ? sessionKeyOf(r.cwd, { projectOf, keyOf }) : null);
+          // PR #269 Dexter R2-1: a doubt only ADDS "maybe running" for its folder; it never hides a row the read PROVES (a doubt is about
+          // one claim, one pid). Every proven row is used as read; a doubted project keeps its last rows only where no proven row of it is.
+          const proven = new Set(list.map(keyOfRow).filter((k) => k !== null));
+          // ...and only for KEPT_FACTS_MAX_MS after the read that proved them (Dexter R2-2); then it follows the read
+          const kept = (k) => unsure.has(k) && !proven.has(k) && provenAt.has(k) && from - provenAt.get(k) < KEPT_FACTS_MAX_MS;
+          sessions = [...list, ...sessions.filter((r) => kept(keyOfRow(r)))];
+          for (const k of proven) provenAt.set(k, from);
+          for (const k of [...provenAt.keys()]) if (!proven.has(k) && !kept(k)) provenAt.delete(k);
+          runningKeys = isObj(w) && Array.isArray(w.running) ? new Set([...keysOfRows(w.running), ...unsure]) : null;
+          sessionsAt = now();
+          sessionsReadFrom = from;
+        }, (err) => log(`[main] home: the windowless sessions read failed: ${err && err.message}`)));
       }
       await Promise.all(reads);
       if (force || pathsOf(recents, 'path') + pathsOf(sessions, 'cwd') !== before) sourcesChanged();
-      sync();
+      doSync();
     })().finally(() => { inFlight = null; inFlightForced = false; });
     return inFlight;
   }
@@ -183,7 +333,7 @@ function createHomeController(deps) {
     catch (err) { return { ok: false, error: String((err && err.message) || err) }; }
   };
   // a record edit answers null when the store refused it (busy lock, damaged or newer file): that is no success (Miguel Y3)
-  const edited = (r) => { sync(); return r !== null && r !== undefined; };
+  const edited = (r) => { doSync(); return r !== null && r !== undefined; };
 
   function act(msg) {
     if (!isObj(msg) || typeof msg.action !== 'string') return { ok: false, error: 'not an act' };
@@ -231,7 +381,8 @@ function createHomeController(deps) {
   async function askStop(card) {
     if (stopping.has(card.key)) return { ok: false, error: 'a stop is already running for this project' };
     let r;
-    try { r = await effects.askStop(card.key); } catch (err) { return { ok: false, error: errText(err) }; }
+    stopReads += 1;
+    try { r = await effects.askStop(card.key); } catch (err) { return { ok: false, error: errText(err) }; } finally { stopReads -= 1; }
     if (!isObj(r) || r.ok !== true || typeof r.token !== 'string' || !isCount(r.count) || r.count < 1) {
       return { ok: false, error: isObj(r) && typeof r.error === 'string' && r.error ? r.error : 'the sessions could not be read' };
     }
@@ -247,10 +398,12 @@ function createHomeController(deps) {
     publish();
     let rep = null;
     let thrown = null;
+    stopReads += 1;
     try { rep = await effects.stopSessions(card.key, msg.token); } catch (err) { thrown = err; }
     finally {
+      stopReads -= 1;
       stopping.delete(card.key);
-      await refresh({ force: true }).catch(() => {});
+      await doRefresh({ force: true }).catch(() => {});
     }
     if (thrown) return { ok: false, asked: 0, stopped: 0, kept: 0, error: errText(thrown) };
     if (isObj(rep) && rep.ok === false && typeof rep.error === 'string' && !isCount(rep.asked)) return { ok: false, error: rep.error };
@@ -290,12 +443,16 @@ function createHomeController(deps) {
     return pagePayload(built, filter, now(), stopping);
   }
 
+  // Home closed: its filter goes (PR #263 Dexter 1), and the hold stops: no read, no push, no hold until main shows Home again
+  // (Miguel R2-2)
   function closed() {
     filter = '';
     payload = null;
+    shown = false;
+    leaveHold.stop();
   }
 
-  return { sync, syncSoon, refresh, act, model, closed };
+  return { sync, syncSoon, track, refresh, act, model, closed };
 }
 
-module.exports = { createHomeController, pagePayload, windowFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, MAX_FILTER, NOT_WRITTEN };
+module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS, MAX_FILTER, NOT_WRITTEN };
