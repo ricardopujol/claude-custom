@@ -837,3 +837,48 @@ test('O1: a windows read that throws keeps the kept order (the next good read fi
   assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a']);
 });
 
+
+// ---- W-PR2: the cleanup lines on the card, and the spike offer's Remove / Keep --------------------------------------------------
+
+function cleanupRig() {
+  const asked = [];
+  const lines = { removed: ['Removed feat/x: merged, nothing unsaved.'], blocked: ['feat/y is merged but has 1 unsaved file.'],
+    spikes: [{ branch: 'spike/z', path: 'C:\\a\\spike-z', idleDays: 17, text: 'Remove spike/z? (idle 17 days)' }] };
+  const t = rig({
+    cleanup: {
+      linesFor: (key) => (key === 'c:\\a' ? lines : null),
+      spike: async (key, p, action) => { asked.push([key, p, action]); return action === 'remove' ? { ok: false, error: 'spike/z has 1 unsaved file' } : { ok: true }; },
+    },
+  });
+  return { ...t, asked };
+}
+
+test('W-PR2: each card carries its cleanup lines (or none); a card with none has cleanup null', () => {
+  const t = cleanupRig();
+  t.c.sync();
+  const a = t.last().cards.find((c) => c.key === 'c:\\a');
+  assert.deepStrictEqual(a.cleanup.removed, ['Removed feat/x: merged, nothing unsaved.']);
+  assert.deepStrictEqual(a.cleanup.spikes.map((s) => s.path), ['C:\\a\\spike-z']);
+  assert.strictEqual(t.last().cards.find((c) => c.key === 'c:\\b').cleanup, null);
+});
+
+test('W-PR2: spike-remove / spike-keep go to the cleanup with the card\'s key and the exact path; its answer comes back; then a push', async () => {
+  const t = cleanupRig();
+  t.c.sync();
+  const before = t.pushed.length;
+  assert.deepStrictEqual(await t.c.act({ action: 'spike-keep', key: 'c:\\a', lane: 'C:\\a\\spike-z' }), { ok: true });
+  assert.deepStrictEqual(await t.c.act({ action: 'spike-remove', key: 'c:\\a', lane: 'C:\\a\\spike-z' }), { ok: false, error: 'spike/z has 1 unsaved file' });
+  assert.deepStrictEqual(t.asked, [['c:\\a', 'C:\\a\\spike-z', 'keep'], ['c:\\a', 'C:\\a\\spike-z', 'remove']]);
+  assert.ok(t.pushed.length > before, 'the card is drawn again');
+});
+
+test('W-PR2: a spike ask is validated: a real card, a path string; with no cleanup wired it is refused', async () => {
+  const t = cleanupRig();
+  t.c.sync();
+  assert.deepStrictEqual(await t.c.act({ action: 'spike-remove', key: 'c:\\nope', lane: 'C:\\a\\spike-z' }), { ok: false, error: 'no such card' });
+  assert.deepStrictEqual(await t.c.act({ action: 'spike-remove', key: 'c:\\a', lane: 5 }), { ok: false, error: 'no such spike offer' });
+  assert.deepStrictEqual(t.asked, []);
+  const u = rig();
+  u.c.sync();
+  assert.deepStrictEqual(await u.c.act({ action: 'spike-keep', key: 'c:\\a', lane: 'C:\\a\\spike-z' }), { ok: false, error: 'no such spike offer' });
+});
