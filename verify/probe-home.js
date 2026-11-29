@@ -319,7 +319,9 @@ async function main() {
   check('4: ...Home and the process stay', !app.exited && !!h4 && h4.open === true, app.out.slice(-400));
   const c4 = h4 && h4.dom ? h4.dom.cards.find((x) => x.key === A.key) : null;
   // O1: Home reads the sessions again when a window closes, so the card may already say its session runs on with no window
-  check('4: ...and the card has no window again', !!c4 && (c4.state === 'closed' || c4.state === '1 session, no window'), JSON.stringify(c4));
+  // the text names the state seen, so a run log tells which path ran (PR #269 Miguel G8)
+  check(`4: ...and the card has no window again (it says "${c4 ? c4.state : 'no card'}"${c4 && c4.section ? `, in ${c4.section}` : ''})`,
+    !!c4 && (c4.state === 'closed' || c4.state === '1 session, no window'), JSON.stringify(c4));
 
   // 4b (H-PR3, H8): A's session outlived its window. Home shown again reads the windowless sessions: A has one.
   const aHostPid = aHost && Number.isInteger(aHost.pid) ? aHost.pid : null;

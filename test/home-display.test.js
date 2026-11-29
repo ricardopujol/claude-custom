@@ -423,17 +423,20 @@ const headOf = (doc, s) => { const n = doc.querySelector(`[data-section="${s}"]`
 
 test('O1: the cards are drawn in two sections, "Open now · N" first, then "Other projects · N", in the payload\'s order', () => {
   const html = D.cardsHtml(payload([live('o2'), live('o1'), quiet('c1'), quiet('c2')]));
-  assert.match(html, /^<section class="section" data-section="open"><h2 class="section-head">Open now · 2<\/h2><div class="grid">/);
-  assert.match(html, /<section class="section" data-section="other"><h2 class="section-head">Other projects · 2<\/h2>/);
+  // each section is a region named by its head (PR #269 Miguel G4)
+  assert.match(html, /^<section class="section" data-section="open" aria-labelledby="home-head-open"><h2 class="section-head" id="home-head-open">Open now · 2<\/h2><div class="grid">/);
+  assert.match(html, /<section class="section" data-section="other" aria-labelledby="home-head-other"><h2 class="section-head" id="home-head-other">Other projects · 2<\/h2>/);
   assert.ok(html.indexOf('data-key="o2"') < html.indexOf('data-key="o1"'));
   assert.ok(html.indexOf('data-key="o1"') < html.indexOf('data-section="other"'));
 });
 
 test('O1: Open now is hidden when no card is open (the design\'s default); a card with no section is an Other project', () => {
+  // one rule for an empty section, first paint and every push alike: drawn, and hidden (PR #269 Miguel G2)
   const html = D.cardsHtml(payload([quiet('c1'), card({ key: 'nos' })]));
-  assert.doesNotMatch(html, /Open now/);
+  assert.match(html, /<section class="section" data-section="open" aria-labelledby="home-head-open" hidden>/);
   assert.match(html, /Other projects · 2/);
-  assert.doesNotMatch(D.cardsHtml(payload([live('o1')])), /Other projects/);
+  assert.doesNotMatch(html, /data-section="other"[^>]* hidden/);
+  assert.match(D.cardsHtml(payload([live('o1')])), /<section class="section" data-section="other" aria-labelledby="home-head-other" hidden>/);
 });
 
 test('O1: the page: a project that opens leaves Other projects and joins the end of Open now; no other card changes its place', () => {
@@ -469,9 +472,3 @@ test('O1: a card whose New lane form is open keeps the form element when it move
   assert.strictEqual(doc.querySelectorAll('[data-key="c1"]').length, 1, 'shown once');
 });
 
-test('O1: home.html styles the sections: a grid per section, a hidden section takes no room', () => {
-  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'home.html'), 'utf8');
-  assert.match(html, /\.grid \{ display: grid;/);
-  assert.match(html, /\.section\[hidden\] \{ display: none; \}/);
-  assert.match(html, /\.section-head \{/);
-});

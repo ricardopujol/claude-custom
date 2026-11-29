@@ -10,6 +10,8 @@
  *                 card whose window closed stays in its slot, closed, while the sessions are read again (every LEAVE_HOLD_MS, at
  *                 most LEAVE_HOLD_MAX_MS), so a project that runs on windowless never jumps to the end (nor out of Open now and back).
  *     track()     Home is not open: the same build, to keep the order of entry, with no push and no sessions read.
+ *                 The limit (PR #269 Miguel Y3, a design question): while Home is closed or hidden nothing is held, so a project
+ *                 whose window closes then and whose sessions run on joins the END of Open now when Home is shown again.
  *     syncSoon()  sync() once in the next turn, however many times it is asked in this one (`defer`, setImmediate). Main calls it at the
  *                 tray's other sync moment, every strip push, so "needs you" and the tab counts are live (PR #263 Miguel Y1).
  *     refresh()   read Claude Code's recents and the windowless sessions again when they are older than RECENTS_MAX_AGE_MS (or `force`);

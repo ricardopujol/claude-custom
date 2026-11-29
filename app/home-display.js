@@ -124,8 +124,10 @@ function below(c, u) {
 const SECTIONS = [{ id: 'open', label: 'Open now' }, { id: 'other', label: 'Other projects' }];
 const sectionOf = (c) => (c && c.section === 'open' ? 'open' : 'other');
 const headText = (s, n) => `${s.label} · ${n}`;
-const sectionShell = (s, n, inner) => `<section class="section" data-section="${s.id}"${n === 0 ? ' hidden' : ''}>`
-  + `<h2 class="section-head">${esc(headText(s, n))}</h2><div class="grid">${inner}</div></section>`;
+// ONE rule for a section, first paint and every push: always drawn, hidden with no card (PR #269 Miguel G2); a region named by its
+// head (G4)
+const sectionShell = (s, n, inner) => `<section class="section" data-section="${s.id}" aria-labelledby="home-head-${s.id}"${n === 0 ? ' hidden' : ''}>`
+  + `<h2 class="section-head" id="home-head-${s.id}">${esc(headText(s, n))}</h2><div class="grid">${inner}</div></section>`;
 
 /** The cards; `ui` is the page's own state: { confirm: { key, token, count }, forms: { key: { prefix, name } }, notes: { key: text } }. */
 function cardsHtml(p, ui) {
@@ -134,7 +136,7 @@ function cardsHtml(p, ui) {
   const cards = Array.isArray(payload.cards) ? payload.cards : [];
   return SECTIONS.map((s) => {
     const list = cards.filter((c) => sectionOf(c) === s.id);
-    return list.length === 0 ? '' : sectionShell(s, list.length, list.map((c) => cardHtml(c, payload.now, ui)).join(''));
+    return sectionShell(s, list.length, list.map((c) => cardHtml(c, payload.now, ui)).join(''));
   }).join('');
 }
 

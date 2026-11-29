@@ -168,13 +168,12 @@ function homeCards({ record, recents, windows, windowless, filter, openOrder, ho
   };
   const open = cards.filter((c) => c.section === 'open').sort(openFirst);
   const other = cards.filter((c) => c.section === 'other').sort(byOrder);
-  cards.length = 0;
-  cards.push(...open, ...other);
-  const shown = filterCards(cards, filter);
+  const ordered = [...open, ...other];
+  const shown = filterCards(ordered, filter);
   const summary = {
-    open: cards.filter((c) => c.state === 'open').length,
-    needs: cards.reduce((n, c) => n + c.needs, 0),
-    total: cards.length, shown: shown.length,
+    open: ordered.filter((c) => c.state === 'open').length,
+    needs: ordered.reduce((n, c) => n + c.needs, 0),
+    total: ordered.length, shown: shown.length,
   };
   return { cards: shown, summary };
 }
