@@ -466,11 +466,17 @@ test('property (O1): an open (a window comes) never changes another card\'s posi
 });
 
 test('property (O1): a close (a window and its sessions go) never changes another card\'s position in either section', () => {
-  fc.assert(fc.property(arbInput, (input) => {
+  // PR #269 Dexter 7: `before` starts from a SHUFFLED entry order, and Open now must follow it, so code that sorts Open now by H7
+  // (or by anything but the entry order) fails here, not only in the open property
+  fc.assert(fc.property(arbInput, fc.shuffledSubarray(ROOTS.map(keyOf), { minLength: ROOTS.length }), (input, shuffled) => {
     fc.pre(input.windows.length > 0);
     const gone = input.windows[0].root;
     const x = keyOf(gone);
-    const before = homeOf(input);
+    const before = homeOf({ ...input, openOrder: shuffled });
+    const live = liveKeys(input);
+    const shown = new Set(keys(before));
+    const held = shuffled.filter((k) => live.has(k) && shown.has(k));
+    assert.deepStrictEqual(sectionKeys(before, 'open').slice(0, held.length), held, 'Open now follows the entry order (keys it does not hold come after)');
     const after = homeOf({
       ...input, windows: input.windows.slice(1), windowless: input.windowless.filter((s) => rootKey(s.cwd) !== x), openOrder: orderOf(before),
     });
