@@ -236,7 +236,9 @@ test('real PowerShell (Dexter Q11-1): a git repository with an edit inside .venv
   const w = project(Q11_IGNORE);                    // a .git FILE (a worktree of another repo) counts too
   fs.mkdirSync(path.join(w.spike, 'node_modules', 'y'), { recursive: true });
   fs.writeFileSync(path.join(w.spike, 'node_modules', 'y', '.git'), 'gitdir: C:/elsewhere/.git/worktrees/y');
-  assert.match(run(w.spike).err, /^it has a repository inside node_modules /);
+  const wr = run(w.spike);
+  assert.strictEqual(wr.code, 2, wr.err);        // Dexter Q11 r2 L1: refused, not only worded
+  assert.match(wr.err, /^it has a repository inside node_modules /);
   assert.ok(fs.existsSync(path.join(w.spike, 'node_modules', 'y', '.git')));
 });
 
@@ -373,4 +375,49 @@ test('real PowerShell (Dexter Q11 r2 M1): another VCS checkout (.hg, .svn, .bzr,
     assert.strictEqual(r.err, `it has a repository inside .venv (${path.join('.venv', 'src', 'pkg', name)})`);
     assert.strictEqual(fs.readFileSync(path.join(pkg, 'module.py'), 'utf8'), 'my edit');
   }
+});
+
+test('real PowerShell (Dexter Q11 r2 L1): a junction inside .venv is skipped, never followed: a .git behind it does not block, and it stays', { skip }, () => {
+  const p = project(Q11_IGNORE);
+  const target = path.join(p.root, 'outside-pkg');   // a scratch folder of this test, outside the spike
+  fs.mkdirSync(target);
+  git(target, 'init', '-q');
+  fs.writeFileSync(path.join(target, 'module.py'), 'kept');
+  fs.mkdirSync(path.join(p.spike, '.venv', 'lib'), { recursive: true });
+  execFileSync('cmd.exe', ['/c', 'mklink', '/J', path.join(p.spike, '.venv', 'lib', 'j'), target], { stdio: 'pipe', windowsHide: true });
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 0, r.err);
+  assert.ok(!fs.existsSync(p.spike));
+  assert.ok(fs.existsSync(path.join(target, '.git')) && fs.readFileSync(path.join(target, 'module.py'), 'utf8') === 'kept', 'the link\'s target stays');
+});
+
+test('real PowerShell (Dexter Q11 r2 L1): a .git that is itself a junction still blocks', { skip }, () => {
+  const p = project(Q11_IGNORE);
+  const realGit = path.join(p.root, 'real-git');
+  fs.mkdirSync(realGit);
+  const pkg = path.join(p.spike, '.venv', 'src', 'pkg');
+  fs.mkdirSync(pkg, { recursive: true });
+  execFileSync('cmd.exe', ['/c', 'mklink', '/J', path.join(pkg, '.git'), realGit], { stdio: 'pipe', windowsHide: true });
+  fs.writeFileSync(path.join(pkg, 'module.py'), 'my edit');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 2, r.err);
+  assert.match(r.err, /^it has a repository inside \.venv /);
+  assert.ok(fs.existsSync(path.join(pkg, 'module.py')));
+});
+
+test('real PowerShell (Dexter Q11 r2 L1): a folder inside .venv that cannot be listed blocks (not known to be free of a repository)', { skip }, () => {
+  const p = project(Q11_IGNORE);
+  const locked = path.join(p.spike, '.venv', 'src', 'locked');
+  fs.mkdirSync(locked, { recursive: true });
+  fs.writeFileSync(path.join(locked, 'module.py'), 'x');
+  // deny "list folder" to Everyone on this scratch folder only; the finally gives it back so the temp folder can be cleaned
+  execFileSync('icacls.exe', [locked, '/deny', '*S-1-1-0:(RD)'], { stdio: 'pipe', windowsHide: true });
+  try {
+    const r = run(p.spike);
+    assert.strictEqual(r.code, 2, r.err);
+    assert.strictEqual(r.err, `it has a folder that cannot be read inside .venv (${path.join('.venv', 'src', 'locked')})`, 'the walk\'s own branch');
+  } finally {
+    execFileSync('icacls.exe', [locked, '/remove:d', '*S-1-1-0'], { stdio: 'pipe', windowsHide: true });
+  }
+  assert.ok(fs.existsSync(path.join(locked, 'module.py')));
 });
