@@ -332,6 +332,18 @@ test('Miguel G5: keepOnly keeps the kept keys that still exist, and nothing else
   assert.deepStrictEqual(keepOnly(null, ['a']), {});
 });
 
+test('Dexter N3: a folder that holds the RUNNING Jiandu (its app path, its code, its exe) is never removed, spike or finished', async () => {
+  const t = spikeRig({ ownFolders: () => ['C:\\p\\spike-z\\app', 'C:\\Program Files\\x'] });
+  await t.c.scan();
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'),
+    { ok: false, error: 'spike/z holds the running Jiandu. Nothing was removed.' });
+  assert.deepStrictEqual(t.s.spikesRemoved, []);
+  const u = rig({ ownFolders: () => ['C:\\P\\feat-a'] });
+  await u.c.scan();
+  assert.deepStrictEqual(u.s.removed, [], 'a finished worktree that Jiandu runs from');
+  assert.ok(u.c.linesFor('c:\\p').blocked.includes('feat/a is merged but was not removed: it holds the running Jiandu.'), JSON.stringify(u.c.linesFor('c:\\p')));
+});
+
 test('Miguel G6: "already removed" adds no Removed line, and a line never repeats', async () => {
   const t = rig();
   t.s.removeAnswer = () => ({ ok: true, already: true });

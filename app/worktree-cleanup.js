@@ -41,6 +41,14 @@ function createWorktreeCleanup(deps) {
   const log = deps.log || (() => {});
   // PR #270 Dexter 10: the STRICT key that matches sessions to folders (host/worktree-facts.js strictKeyOf); keyOf by default
   const matchKeyOf = typeof deps.matchKeyOf === 'function' ? deps.matchKeyOf : keyOf;
+  // PR #270 Dexter N3: a folder that holds the RUNNING Jiandu (main's ownFolders: its app path, its code, its exe) is never removed,
+  // whatever the process's working folder is; a list that cannot be read holds everything
+  const holdsJiandu = (folder) => {
+    let own;
+    try { own = typeof deps.ownFolders === 'function' ? deps.ownFolders() : []; } catch { return true; }
+    if (!Array.isArray(own)) return true;
+    return own.some((o) => typeof o === 'string' && o && insideFolder(o, folder, matchKeyOf));
+  };
   // the model (app/worktree-cleanup-model.js); a test hands in a wrong one to prove the guards below hold on their own
   const planCleanup = typeof deps.plan === 'function' ? deps.plan : planModel;
   const changed = () => { try { deps.onChange(); } catch (err) { log(`[main] cleanup: onChange threw: ${err && err.message}`); } };
@@ -80,6 +88,10 @@ function createWorktreeCleanup(deps) {
     }
     let ok = false;
     try { ok = allowed(r.path) === true; } catch { ok = false; }
+    if (holdsJiandu(r.path)) {
+      out.blocked.push(`${r.branch} is merged but was not removed: it holds the running Jiandu.`);
+      return;
+    }
     if (!ok || isDevPath(r.path)) {
       out.blocked.push(`${r.branch} is merged but was not removed: it is outside the folders this Jiandu may clean.`);
       return;
@@ -200,6 +212,7 @@ function createWorktreeCleanup(deps) {
       if (reasons.length > 0) return { ok: false, error: `${offer.branch} ${reasons[0]}` };
       let ok = false;
       try { ok = allowed(offer.path) === true; } catch { ok = false; }
+      if (holdsJiandu(offer.path)) return { ok: false, error: `${offer.branch} holds the running Jiandu. Nothing was removed.` };
       if (!ok || isDevPath(offer.path)) return { ok: false, error: `${offer.branch} is outside the folders this Jiandu may clean` };
       let res;
       try { res = await removeSpike({ dev: offer.dev, path: offer.path, branch: offer.branch }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }

@@ -90,6 +90,8 @@ test('main wires the cleanup: the record\'s containers, fresh sessions, the real
   assert.match(MAIN, /allowed: cleanupFence\(process\.env, os\.tmpdir\(\), normPath\),/);
   assert.doesNotMatch(MAIN, /allowed: PROBE_PORT/);
   assert.match(MAIN, /cleanup: worktreeCleanup,/);
+  // Dexter N3: the folders that hold the running app are never removed
+  assert.match(MAIN, /ownFolders: \(\) => \[app\.getAppPath\(\), __dirname, path\.dirname\(process\.execPath\)\],/);
   // Miguel G5: the kept spikes are trimmed to those that still exist
   assert.match(MAIN, /pruneKeep: \(keys\) => uiStore\.update\(CLEANUP_KEY, \{\}, \(prev\) => \(\{ \.\.\.\(prev && typeof prev === 'object' \? prev : \{\}\), keptSpikes: keepOnly\(prev && prev\.keptSpikes, keys\) \}\)\),/);
   // PR #270 Dexter 10: sessions are matched to folders with the STRICT real-path key (null on an error, never the spelling)
