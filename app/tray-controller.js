@@ -7,7 +7,8 @@
  *               date. Cheap when nothing changed, so main calls it on every shell change.
  *   state()     { exists, tooltip, badge, count, sessions } -- what the Tray shows now (the probe reads it).
  *   click()     left click: the tab that has waited longest and the window, else just the window.
- *   popup()     right click: the menu, built at that moment from the live state (template() is the same, unshown).
+ *   popup()     right click: the menu, built at that moment from the live state and the last background read that landed, then
+ *               a new read (template() is the same, unshown).
  *   destroy()   the app is going away.
  *
  * ONE controller for the process (single-instance PR 3): it sums and lists every window. Cues are { root, key } pairs (a develop tab is in
@@ -15,7 +16,8 @@
  *
  * deps: Tray, Menu, nativeImage, renderIcon(text) -> { width, height, bgra }, getSettings(),
  *       windows() -> [{ root, label, tabs: [{ key, status }] }] (the open windows, in open order), lastUsed() -> root | null,
- *       isHidden(), background() -> Promise<the ▾ menu's model, over every window>, now(), log(...),
+ *       isHidden(), background() -> Promise<the ▾ menu's model, over every window> (a new read),
+ *       backgroundNow() -> the model of the last read that landed, or null (optional: the menu then opens at once), now(), log(...),
  *       actions { focusWindow(root, key|null), openBackground(open), stopBackground(row), hideAll, showAll, setStartMinimised(on), quit }
  *
  * Main-process only (required, never a page <script>).
@@ -59,6 +61,8 @@ function createTrayController(deps) {
     shownImage = imageFor('');
     tray.on('click', click);
     tray.on('right-click', () => { popup().catch(e => log(`[main] tray menu failed: ${e && e.message}`)); });
+    // the first read starts with the Tray, so the first right click finds one landed (only where the menu can use a landed one)
+    if (hasNow()) refreshBackground();
   }
 
   function remove() {
@@ -105,11 +109,25 @@ function createTrayController(deps) {
   }
   const hasHome = () => typeof deps.actions.showHome === 'function';
 
+  // fix/tray-menu-speed: the list of sessions with no window reads the OS (two powershell.exe runs, 7.7-9.2 s measured on Raider). With
+  // deps.backgroundNow (the model of the last read that landed, or null) the menu opens from that at once and a new read starts for the
+  // next time; with none landed yet it waits for the read, as it always did. A failed read is logged; it never blocks the menu.
+  const hasNow = () => typeof deps.backgroundNow === 'function';
+  const bgFailed = (err) => log(`[main] tray: could not list background sessions: ${err && err.message}`);
+  function refreshBackground() {
+    try { Promise.resolve(deps.background()).catch(bgFailed); } catch (err) { bgFailed(err); }
+  }
+  function backgroundNow() {
+    if (!hasNow()) return null;
+    try { return deps.backgroundNow(); } catch (err) { bgFailed(err); return null; }
+  }
+
   // The menu's template, built from the live state. Separate from popup() so a probe can read and click it without a real menu.
   async function template() {
-    let background = null;
-    // The list of sessions with no window reads the OS; a failure leaves the rest of the menu, not no menu.
-    try { background = await deps.background(); } catch (err) { log(`[main] tray: could not list background sessions: ${err && err.message}`); }
+    let background = backgroundNow();
+    if (background !== null && background !== undefined) refreshBackground();
+    // A failure leaves the rest of the menu, not no menu.
+    else try { background = await deps.background(); } catch (err) { bgFailed(err); }
     if (!tray) return null;
     update();
     const settings = deps.getSettings() || {};

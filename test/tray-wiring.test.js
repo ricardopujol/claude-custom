@@ -124,8 +124,22 @@ test('the preload and the Style tab: the DESIRED state goes out, the saved answe
 
 test('found by a probe run: main imports menuModel, which appBackgroundModel calls (the tray said "menuModel is not defined" and listed no windowless session)', () => {
   // PR #265 Dexter R2-1: the call moved into backgroundModelOf(list), which Home's Stop also uses on a list it read itself
-  assert.match(MAIN, /async function appBackgroundModel\(\) \{ return backgroundModelOf\(await listBackground\(\)\); \}/);
+  // fix/tray-menu-speed: through the one shared read of the list (app/shared-read.js)
+  assert.match(MAIN, /async function appBackgroundModel\(\) \{ return backgroundModelOf\(await sharedBackground\.refresh\(\)\); \}/);
   assert.match(bodyOf(/function backgroundModelOf\(list\)/), /return menuModel\(list, \{ now: Date\.now\(\), tabsByPort, projectRoot: null \}\);/);
   // main.js ALONE (this file's MAIN also holds app/project-window.js, which has its own import)
   assert.match(require('./main-source').mainOnly(), /^const \{ menuModel \} = require\('\.\/background-menu'\);/m);
+});
+
+test('fix/tray-menu-speed: ONE shared read of the list for the tray and Home\'s cards; the menu opens from the last one at once', () => {
+  const only = require('./main-source').mainOnly();
+  assert.strictEqual((only.match(/createSharedRead\(/g) || []).length, 1, 'one shared read for the process');
+  assert.match(MAIN, /const sharedBackground = createSharedRead\(\{ read: \(\) => listBackground\(\) \}\);/);
+  // the last read's LIST, made a model now: the tab ports are this moment's, so a session that got a tab since is not "windowless"
+  assert.match(MAIN, /function appBackgroundModelNow\(\) \{ const l = sharedBackground\.latest\(\); return l \? backgroundModelOf\(l\.value\) : null; \}/);
+  assert.match(bodyOf(/function startTray\(\)/), /backgroundNow: \(\) => appBackgroundModelNow\(\),/);
+  // Home's cards read through it (homeWindowlessRows -> appBackgroundModel), so their read and the tray's are one
+  assert.match(MAIN, /async function homeWindowlessRows\(\) \{ return windowlessItems\(await appBackgroundModel\(\)\)\.map\(\(it\) => it\.row\); \}/);
+  // Home's Stop decides on a list it reads NOW (with its own `verified`), never a kept one
+  assert.match(MAIN, /readList: \(\) => listBackground\(\),/);
 });

@@ -142,6 +142,7 @@ const { stopHost } = require('../host/stop-holder');
 const { createHomeActions } = require('./home-actions');
 // The tray icon (BACKLOG #119 A8): the needs-you count, show/hide, start minimised, minimise on close.
 const { createTrayController } = require('./tray-controller');
+const { createSharedRead } = require('./shared-read');
 const { renderTrayIcon } = require('./tray-icon');
 const { readTraySettings, writeTraySetting, registerTrayHandlers } = require('./tray-settings');
 // The indexing assistant (#66): a field in the strip; Enter appends the note verbatim to the selected project's backlog
@@ -414,7 +415,12 @@ function listBackground() {
 // ONE tray for the process (single-instance PR 3, design §6 option A): it sums and lists every window. The rules are app/tray-model.js,
 // the pixels app/tray-icon.js, the effects app/tray-controller.js; this hands them the real Electron, the registry and the shell.
 // The sessions with no window: ONE list for the process, with the tab ports of every window (a tab of any window is not "windowless").
-async function appBackgroundModel() { return backgroundModelOf(await listBackground()); }
+// fix/tray-menu-speed: the list costs two powershell.exe runs (7.7-9.2 s measured on Raider, 2026-11-28), so it is read ONCE for the
+// process (app/shared-read.js): the tray and Home's cards share a read in flight, and the tray's menu opens from the last one that landed.
+const sharedBackground = createSharedRead({ read: () => listBackground() });
+async function appBackgroundModel() { return backgroundModelOf(await sharedBackground.refresh()); }
+// The last read's list as the model NOW (this moment's tab ports), or null when none has landed.
+function appBackgroundModelNow() { const l = sharedBackground.latest(); return l ? backgroundModelOf(l.value) : null; }
 // The same model on a list already read (Jiandu Home's Stop reads the list itself, to keep its `verified`: PR #265 Dexter R2-1).
 function backgroundModelOf(list) {
   const tabsByPort = new Map();
@@ -432,6 +438,7 @@ function startTray() {
     // Jiandu Home counts as a window here (PR #263 Dexter 7; an open question, the default built): Show all / Hide all act on it too
     isHidden: () => anyWindowHidden([...registry.list().map((p) => p.win), ...(homeWindow.isOpen() ? [homeWindow.win()] : [])]),
     background: () => appBackgroundModel(),
+    backgroundNow: () => appBackgroundModelNow(),
     now: () => Date.now(),
     log: (...a) => console.log(...a),
     actions: {

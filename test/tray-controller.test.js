@@ -179,6 +179,60 @@ test('right click: a background list that fails still opens the menu, without th
   assert.strictEqual(FakeTray.made[0].popups.length, 1);
 });
 
+// fix/tray-menu-speed: the background list costs two powershell.exe runs (7.7-9.2 s measured on Raider, 2026-11-28), so the menu opens
+// from the last read and the read is refreshed after it.
+const xRow = { items: [{ label: 'x', open: null, stop: true, row: { windows: 0, port: 9 } }], footer: null };
+const labelsOf = (t) => t.filter(x => x.type !== 'separator').map(x => x.label);
+
+test('right click with a read already landed: the menu opens at once from it, without waiting for a new read', async () => {
+  let reads = 0;
+  const never = new Promise(() => {});
+  const { c, built } = setup({ backgroundNow: () => xRow, background: () => { reads++; return never; } });
+  c.sync();
+  reads = 0;
+  FakeTray.made[0].emit('right-click');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(built.length, 1, 'shown while the new read still runs');
+  assert.ok(labelsOf(built[0]).includes('x'), 'the windowless rows of the last read');
+  assert.strictEqual(FakeTray.made[0].popups.length, 1);
+  assert.strictEqual(reads, 1, 'and a new read was started for the next time');
+});
+
+test('right click with nothing read yet: the menu waits for the read, as before', async () => {
+  const { c, built } = setup({ backgroundNow: () => null, background: async () => xRow });
+  c.sync();
+  FakeTray.made[0].emit('right-click');
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(built.length, 1);
+  assert.ok(labelsOf(built[0]).includes('x'));
+});
+
+test('the tray starts a read when it is made, so the first right click finds one', () => {
+  let reads = 0;
+  const { c } = setup({ backgroundNow: () => null, background: async () => { reads++; return xRow; } });
+  c.sync(); c.sync(); c.sync();
+  assert.strictEqual(reads, 1, 'once, when the Tray is made; not at every sync');
+});
+
+test('a refresh that fails after the menu opened from the last read is logged, never unhandled', async () => {
+  const lines = [];
+  const { c, built } = setup({ backgroundNow: () => xRow, background: async () => { throw new Error('ps failed'); }, log: m => lines.push(m) });
+  c.sync();
+  FakeTray.made[0].emit('right-click');
+  await new Promise(r => setImmediate(r));
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(built.length, 1);
+  assert.ok(lines.some(l => /ps failed/.test(l)));
+});
+
+test('a backgroundNow that throws falls back to waiting for the read', async () => {
+  const { c, built } = setup({ backgroundNow: () => { throw new Error('bad cache'); }, background: async () => xRow });
+  c.sync();
+  FakeTray.made[0].emit('right-click');
+  await new Promise(r => setImmediate(r));
+  assert.ok(labelsOf(built[0]).includes('x'));
+});
+
 test('the menu rows reach the actions', async () => {
   const { c, state, built, log } = setup();
   state.settings = { ...state.settings, startMinimised: true };
