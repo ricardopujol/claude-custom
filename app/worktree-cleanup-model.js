@@ -89,11 +89,21 @@ function planCleanup({ worktrees, facts, sessions, recents, keep, now, keyOf, ma
   const out = [];
   const fs = facts && typeof facts === 'object' ? facts : {};
   const kept = keep && typeof keep === 'object' ? keep : {};
+  // A folder the list names more than once (once as dev, or with two branches) is not known: nothing is planned for it. Its facts
+  // are keyed by folder, so they could belong to either row. (Found by the planning property test, seed -1845897333.)
+  const seen = new Map();
+  for (const w of listOf(worktrees)) {
+    if (!w || typeof w.path !== 'string' || !w.path) continue;
+    let k;
+    try { k = keyOf(w.path); } catch { k = null; }
+    if (k !== null) seen.set(k, (seen.get(k) || 0) + 1);
+  }
   for (const w of listOf(worktrees)) {
     if (!w || typeof w.path !== 'string' || !w.path || typeof w.branch !== 'string' || !w.branch) continue;
     if (w.isDev === true || /[\\/]dev[\\/]?$/i.test(w.path) || w.prunable === true) continue;   // dev is never a candidate
     let key;
     try { key = keyOf(w.path); } catch { key = null; }
+    if (key !== null && seen.get(key) > 1) continue;
     const f = key !== null && fs[key] && typeof fs[key] === 'object' ? fs[key] : null;
     if (!f) continue;
     if (f.marker === true) {

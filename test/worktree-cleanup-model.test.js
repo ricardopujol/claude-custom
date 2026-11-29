@@ -25,6 +25,15 @@ test('a merged worktree whose brief is archived, with nothing unsaved and no ses
   assert.deepStrictEqual(plan([w], factsFor([[w, done]])), [{ path: w.path, branch: 'feat/x', kind: 'remove' }]);
 });
 
+test('a folder the list names twice (once as dev, or twice at all) is not known: nothing is planned for it', () => {
+  const asDev = wt('feat-a', { isDev: true });
+  const asLane = wt('feat-a');
+  assert.deepStrictEqual(plan([asDev, asLane], factsFor([[asLane, done]])), [], 'the property test\'s counterexample (seed -1845897333)');
+  assert.deepStrictEqual(plan([asLane, { ...asLane, path: 'C:\\P\\FEAT-A\\' }], factsFor([[asLane, done]])), [], 'the same folder, spelled two ways');
+  const other = wt('feat-b');
+  assert.deepStrictEqual(plan([asLane, asLane, other], factsFor([[asLane, done], [other, done]])), [{ path: other.path, branch: 'feat/b', kind: 'remove' }]);
+});
+
 test('dev is never a candidate, whatever its facts say', () => {
   const d = wt('dev', { branch: 'develop', isDev: true });
   assert.deepStrictEqual(plan([d], factsFor([[d, done]])), []);
