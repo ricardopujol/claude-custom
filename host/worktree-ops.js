@@ -249,8 +249,13 @@ function parseRemove(run) {
 // deadline is never killed and may still run); if that takes longer than waitMs, it answers "nothing was removed" WITHOUT starting,
 // so no caller is ever wedged behind a hung child.
 let removalTail = Promise.resolve();
-const GATE_BUSY = 'an earlier removal is still running, so nothing was removed. It is tried again at the next scan.';
+// PR #270 Miguel N2: no promise of a retry (only Home's scan tries again; a spike click or the tab strip does not)
+const GATE_BUSY = 'an earlier removal is still running, so nothing was removed.';
+// PR #270 Miguel N3: removers that timed out and have not exited yet. While one is alive, a removal answers GATE_BUSY at once
+// instead of holding its caller for the whole wait.
+let hungRemovers = 0;
 async function throughRemovalGate(waitMs, run) {
+  if (hungRemovers > 0) return { gateBusy: true };
   const turn = removalTail;
   let release;
   const mine = new Promise((r) => { release = r; });
@@ -259,14 +264,20 @@ async function throughRemovalGate(waitMs, run) {
   const free = await Promise.race([turn.then(() => true), new Promise((r) => { timer = setTimeout(() => r(false), waitMs); if (timer.unref) timer.unref(); })]);
   clearTimeout(timer);
   if (!free) { release(); return { gateBusy: true }; }
-  return run(release);
+  let exited = false;
+  let hung = false;
+  const onExit = () => { exited = true; if (hung) { hung = false; hungRemovers -= 1; } release(); };
+  const r = await run(onExit);
+  if (r && r.timedOut === true && !exited) { hung = true; hungRemovers += 1; }
+  return r;
 }
 
 const SPIKE_SCRIPT = path.join(__dirname, 'remove-idle-spike.ps1');
 /** host/remove-idle-spike.ps1's answer: removed / already removed (exit 0), refused with its words (exit 2), failed, timed out. */
 function parseRemoveSpike(run) {
   const r = run || {};
-  if (r.timedOut) return { ok: false, error: "remove-idle-spike.ps1 didn't finish in time; it may still be running, and the card says so once it is gone." };
+  // PR #270 Miguel N2: only what is known (nothing updates the card when the child exits later)
+  if (r.timedOut) return { ok: false, error: "remove-idle-spike.ps1 didn't finish in time; it may still be running." };
   if (!r.spawnError && r.code === 0) return { ok: true, already: /^already removed:/m.test(String(r.stdout || '').replace(BOM_AT_START, '')) };
   if (!r.spawnError && r.code === 2) return { ok: false, refused: true, error: cleanStderr(r.stderr) || 'the spike was not removed' };
   return { ok: false, error: unrun('remove-idle-spike.ps1', r) };

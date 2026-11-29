@@ -49,7 +49,8 @@ test('a remover past its deadline settles WITHOUT a kill; the next one waits for
   assert.match(hung.error, /didn't finish in time; it may still be running/);
   assert.strictEqual(s.calls[0].child.killed, 0, 'never killed');
   const next = await opsWith(s).remove({ path: 'C:\\p\\feat-b' });
-  assert.deepStrictEqual(next, { ok: false, error: 'an earlier removal is still running, so nothing was removed. It is tried again at the next scan.' });
+  // PR #270 Miguel N2: no promise of a retry that only Home's scan would make
+  assert.deepStrictEqual(next, { ok: false, error: 'an earlier removal is still running, so nothing was removed.' });
   assert.strictEqual(s.calls.length, 1, 'the second remover never started beside the first');
   finish(s.calls[0].child, 0);
   await tick();
@@ -58,6 +59,30 @@ test('a remover past its deadline settles WITHOUT a kill; the next one waits for
   assert.strictEqual(s.calls.length, 2);
   finish(s.calls[1].child, 0, 'removed: C:\\p\\feat-c\n');
   assert.strictEqual((await later).ok, true);
+});
+
+test('Miguel N3: while a remover that TIMED OUT is still alive, a later removal answers "busy" at once, not after the full wait', async () => {
+  const s = spawner();
+  const slow = { removeTimeoutMs: 30, gateWaitMs: 5_000 };
+  const hung = await opsWith(s, slow).remove({ path: 'C:\\p\\feat-a' });
+  assert.match(hung.error, /didn't finish in time/);
+  const t0 = Date.now();
+  const next = await opsWith(s, slow).removeSpike({ path: 'C:\\p\\spike-x', branch: 'spike/x' });
+  assert.ok(Date.now() - t0 < 1_000, `answered in ${Date.now() - t0} ms, not after the 5 s wait`);
+  assert.deepStrictEqual(next, { ok: false, error: 'an earlier removal is still running, so nothing was removed.' });
+  assert.strictEqual(s.calls.length, 1);
+  finish(s.calls[0].child, 0);
+  await tick();
+  const later = opsWith(s, slow).remove({ path: 'C:\\p\\feat-c' });
+  await tick();
+  assert.strictEqual(s.calls.length, 2, 'once it exited, removals run again');
+  finish(s.calls[1].child, 0, 'removed: x\n');
+  assert.strictEqual((await later).ok, true);
+});
+
+test('Miguel N2: a spike remover that did not finish in time says only that (no promise that the card updates)', () => {
+  const r = parseRemoveSpike({ code: null, stdout: '', stderr: '', timedOut: true, spawnError: null });
+  assert.deepStrictEqual(r, { ok: false, error: "remove-idle-spike.ps1 didn't finish in time; it may still be running." });
 });
 
 test('removeSpike: host\\remove-idle-spike.ps1 with -Path, -Branch and -ScriptsDir, through the same gate', async () => {
