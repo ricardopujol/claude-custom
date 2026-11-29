@@ -228,3 +228,73 @@ test('dev\'s facts are never even read for a cleanup (its flag, or its folder na
   assert.ok(read.every((p) => !/[\\/]dev[\\/]?$/i.test(p)), JSON.stringify(read));
   assert.ok(read.includes('C:\\p\\feat-a'));
 });
+
+// ---- PR #270 Miguel Y2, G6, Dexter 9: one action per spike, and lines that cannot alias ---------------------------------------
+const held = () => { let release; const p = new Promise((r) => { release = r; }); return { p, release }; };
+
+test('Miguel Y2: a double click on Remove runs ONE removal; the second answers that one is running; one Removed line', async () => {
+  const gate = held();
+  const t = spikeRig({ removeSpike: async ({ path }) => { await gate.p; t.s.spikesRemoved.push(path); return { ok: true }; } });
+  await t.c.scan();
+  const a = t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove');
+  const b = await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove');
+  assert.deepStrictEqual(b, { ok: false, error: 'spike/z: a Remove or Keep is already running for it.' });
+  assert.strictEqual(t.c.linesFor('c:\\p').spikes[0].pending, true, 'the page hides its buttons meanwhile');
+  gate.release();
+  assert.deepStrictEqual(await a, { ok: true });
+  assert.deepStrictEqual(t.s.spikesRemoved, ['C:\\p\\spike-z']);
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').removed, ['Removed spike/z: idle, nothing unsaved. Its branch stays.']);
+});
+
+test('Miguel Y2: Keep pressed while Remove runs is refused: nothing is saved, and the spike is removed once', async () => {
+  const gate = held();
+  const t = spikeRig({ removeSpike: async ({ path }) => { await gate.p; t.s.spikesRemoved.push(path); return { ok: true }; } });
+  await t.c.scan();
+  const a = t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove');
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'keep'), { ok: false, error: 'spike/z: a Remove or Keep is already running for it.' });
+  gate.release();
+  await a;
+  assert.deepStrictEqual(t.s.kept, {});
+});
+
+test('Dexter 9 A: clearRemoved() during a scan does not bring the old Removed lines back', async () => {
+  let gate = null;
+  const t = rig({ remove: async (p) => { if (gate) await gate.p; t.s.removed.push(p); return { ok: true }; } });
+  await t.c.scan();                                   // feat/a removed: one line
+  t.s.rows = [row('dev'), row('feat-c')];
+  t.s.facts = { 'c:\\p\\feat-c': done };
+  gate = held();
+  const scanning = t.c.scan();
+  for (let i = 0; i < 20 && t.s.removed.length < 1; i++) await flush();
+  for (let i = 0; i < 5; i++) await flush();          // the scan is now inside feat/c's removal, its lines already begun
+  t.c.clearRemoved();                                 // Home shown meanwhile
+  gate.release();
+  await scanning;
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').removed, ['Removed feat/c: merged, nothing unsaved.'], 'feat/a\'s old line does not come back');
+});
+
+test('Dexter 9 B: a spike removed while a scan replaced the lines leaves the CURRENT lines right: no offer, its Removed line', async () => {
+  const gate = held();
+  const t = spikeRig({ removeSpike: async ({ path }) => { await gate.p; t.s.spikesRemoved.push(path); return { ok: true }; } });
+  await t.c.scan();
+  const a = t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove');
+  await flush();
+  const s2 = t.c.scan();                              // replaces the project's lines while the removal waits
+  await flush(); await flush();
+  gate.release();
+  await a;
+  await s2;
+  const l = t.c.linesFor('c:\\p');
+  assert.ok(l.removed.includes('Removed spike/z: idle, nothing unsaved. Its branch stays.'), JSON.stringify(l));
+});
+
+test('Miguel G6: "already removed" adds no Removed line, and a line never repeats', async () => {
+  const t = rig();
+  t.s.removeAnswer = () => ({ ok: true, already: true });
+  await t.c.scan();
+  assert.deepStrictEqual(t.c.linesFor('c:\\p').removed, []);
+  const u = rig();
+  await u.c.scan();
+  await u.c.scan();
+  assert.deepStrictEqual(u.c.linesFor('c:\\p').removed, ['Removed feat/a: merged, nothing unsaved.']);
+});

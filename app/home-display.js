@@ -102,9 +102,12 @@ function cleanupHtml(c) {
   const removed = texts(l.removed).map((t) => `<div class="cleanup-line removed">${esc(t)}</div>`);
   const blocked = texts(l.blocked).map((t) => `<div class="cleanup-line blocked">${esc(t)}</div>`);
   const spikes = (Array.isArray(l.spikes) ? l.spikes : []).filter((x) => x && typeof x.path === 'string' && typeof x.text === 'string')
+    // PR #270 Miguel Y2: while a Remove or Keep runs for it (main's `pending`), the question shows with no buttons
     .map((x) => `<div class="spike"><span class="spike-question">${esc(x.text)}</span>`
-      + `<button data-act="spike-remove" data-lane="${esc(x.path)}" class="danger">Remove</button>`
-      + `<button data-act="spike-keep" data-lane="${esc(x.path)}">Keep</button></div>`);
+      + (x.pending === true ? ''
+        : `<button data-act="spike-remove" data-lane="${esc(x.path)}" class="danger">Remove</button>`
+        + `<button data-act="spike-keep" data-lane="${esc(x.path)}">Keep</button>`)
+      + '</div>');
   const all = [...removed, ...blocked, ...spikes];
   return all.length === 0 ? '' : `<div class="cleanup">${all.join('')}</div>`;
 }
@@ -235,13 +238,15 @@ function start(doc, home) {
       tpl.innerHTML = cardHtml(c, last.now, ui);
       const fresh = tpl.content.firstElementChild;
       if (old && ui.forms[c.key] && old.querySelector('.lane-form')) {
-        const swap = (sel) => {
+        // a part new to the kept card goes where a fresh render puts it: before `before` when that is there (PR #270 Miguel G7)
+        const swap = (sel, before) => {
           const a = old.querySelector(sel);
           const b = fresh.querySelector(sel);
-          if (a && b) a.replaceWith(b); else if (a) a.remove(); else if (b) old.appendChild(b);
+          const at = before ? old.querySelector(before) : null;
+          if (a && b) a.replaceWith(b); else if (a) a.remove(); else if (b && at) at.before(b); else if (b) old.appendChild(b);
         };
         swap('.status');
-        swap('.cleanup');
+        swap('.cleanup', '.lane-form');
         swap('.card-note');
         old.className = fresh.className;
         return old;

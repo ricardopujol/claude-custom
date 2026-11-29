@@ -41,13 +41,21 @@ function createWorktreeCleanup(deps) {
   // the model (app/worktree-cleanup-model.js); a test hands in a wrong one to prove the guards below hold on their own
   const planCleanup = typeof deps.plan === 'function' ? deps.plan : planModel;
   const changed = () => { try { deps.onChange(); } catch (err) { log(`[main] cleanup: onChange threw: ${err && err.message}`); } };
-  const lines = new Map();      // project key -> { removed, blocked, spikes }
+  const lines = new Map();      // project key -> { blocked, spikes }: what the LAST scan of that project found
+  // PR #270 Dexter 9, Miguel G6: the "Removed ..." lines live on their own, written when a removal succeeds. A scan never copies
+  // them (so clearRemoved() during a scan cannot bring old ones back) and a line never repeats.
+  const removedLines = new Map(); // project key -> [text]
+  const pending = new Set();      // keyOf(spike path) with a Remove or Keep running (Miguel Y2): one action per spike at a time
   let scanning = null;
   let again = false;
   let chain = Promise.resolve(); // EVERY removal goes through it: never two at once
 
   const serial = (fn) => { const run = chain.then(fn, fn); chain = run.catch(() => {}); return run; };
-  const linesOf = (key) => { if (!lines.has(key)) lines.set(key, { removed: [], blocked: [], spikes: [] }); return lines.get(key); };
+  const addRemoved = (key, text) => {
+    const list = removedLines.get(key) || [];
+    if (!list.includes(text)) list.push(text);
+    removedLines.set(key, list);
+  };
   const safeRecents = () => { try { const r = recents(); return Array.isArray(r) ? r : []; } catch { return []; } };
   const safeKeep = () => { try { const k = keep(); return k && typeof k === 'object' ? k : {}; } catch { return {}; } };
   const readSessions = async () => { try { return await sessions(); } catch { return null; } };
@@ -60,7 +68,7 @@ function createWorktreeCleanup(deps) {
     return { plan: planCleanup({ worktrees: [r], facts: f ? { [key]: f } : {}, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf })[0] || null, f, s };
   }
 
-  async function removeOne(r, dev, out) {
+  async function removeOne(r, dev, out, key) {
     const { plan } = await freshPlan(r, dev);
     if (!plan || plan.kind !== 'remove') {
       if (plan && plan.kind === 'blocked') out.blocked.push(`${r.branch} is merged but ${plan.reason}.`);
@@ -75,8 +83,9 @@ function createWorktreeCleanup(deps) {
     let res;
     try { res = await remove(r.path); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
     if (res && res.ok === true) {
-      out.removed.push(`Removed ${r.branch}: merged, nothing unsaved.`);
-      log(`[main] cleanup: removed ${r.path} (${r.branch})`);
+      // "already removed": another remover got there first; this one removed nothing, so it says nothing (Miguel G6)
+      if (res.already !== true) addRemoved(key, `Removed ${r.branch}: merged, nothing unsaved.`);
+      log(`[main] cleanup: ${res.already === true ? 'already removed' : 'removed'} ${r.path} (${r.branch})`);
       return;
     }
     const why = res && typeof res.reason === 'string' && res.reason ? res.reason : res && typeof res.error === 'string' && res.error ? res.error : 'the remover gave no answer';
@@ -96,8 +105,7 @@ function createWorktreeCleanup(deps) {
       if (f) fs[keyOf(r.path)] = f;
     }
     const plan = planCleanup({ worktrees: rows, facts: fs, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf });
-    const prev = lines.get(p.key);
-    const out = { removed: prev ? prev.removed.slice() : [], blocked: [], spikes: [] };
+    const out = { blocked: [], spikes: [] };
     for (const item of plan) {
       if (item.kind === 'blocked') out.blocked.push(`${item.branch} is merged but ${item.reason}.`);
       if (item.kind === 'spike') out.spikes.push({ branch: item.branch, path: item.path, dev, container: p.container, idleDays: item.idleDays, text: `Remove ${item.branch}? (idle ${item.idleDays} day${item.idleDays === 1 ? '' : 's'})` });
@@ -105,7 +113,7 @@ function createWorktreeCleanup(deps) {
     for (const item of plan) {
       if (item.kind !== 'remove') continue;
       const r = rows.find((x) => x.path === item.path);
-      await serial(() => removeOne(r, dev, out));
+      await serial(() => removeOne(r, dev, out, p.key));
     }
     lines.set(p.key, out);
     changed();
@@ -130,23 +138,42 @@ function createWorktreeCleanup(deps) {
 
   function linesFor(key) {
     const l = lines.get(key);
-    return l ? { removed: l.removed.slice(), blocked: l.blocked.slice(), spikes: l.spikes.map(({ dev, container, ...rest }) => rest) } : null;
+    const removed = (removedLines.get(key) || []).slice();
+    if (!l && removed.length === 0) return null;
+    const spikes = l ? l.spikes.map(({ dev, container, ...rest }) => (pending.has(keyOf(rest.path)) ? { ...rest, pending: true } : rest)) : [];
+    return { removed, blocked: l ? l.blocked.slice() : [], spikes };
   }
 
-  function clearRemoved() { for (const l of lines.values()) l.removed = []; }
+  function clearRemoved() { removedLines.clear(); }
+
+  // the CURRENT offer for this path (a scan may have replaced the project's lines meanwhile: Dexter 9 B), and its removal from them
+  const offerOf = (key, p) => { const l = lines.get(key); return l && typeof p === 'string' ? l.spikes.find((x) => x.path === p) || null : null; };
+  const dropOffer = (key, p) => { const l = lines.get(key); if (l) l.spikes = l.spikes.filter((x) => x.path !== p); };
 
   async function spike(key, p, action) {
     if (action !== 'keep' && action !== 'remove') return { ok: false, error: 'no such spike action' };
-    const l = lines.get(key);
-    const offer = l && typeof p === 'string' ? l.spikes.find((x) => x.path === p) : null;
+    const offer = offerOf(key, p);
     if (!offer) return { ok: false, error: 'no such spike offer' };
-    if (action === 'keep') {
-      try { setKeep(keyOf(offer.path), now()); } catch (err) { return { ok: false, error: `the Keep was not saved: ${err && err.message}` }; }
-      l.spikes = l.spikes.filter((x) => x !== offer);
+    // Miguel Y2: one Remove or Keep per spike at a time (a double click, Keep pressed while Remove runs)
+    const pk = keyOf(offer.path);
+    if (pending.has(pk)) return { ok: false, error: `${offer.branch}: a Remove or Keep is already running for it.` };
+    pending.add(pk);
+    changed();
+    try {
+      if (action === 'keep') {
+        try { setKeep(pk, now()); } catch (err) { return { ok: false, error: `the Keep was not saved: ${err && err.message}` }; }
+        dropOffer(key, offer.path);
+        return { ok: true };
+      }
+      return await serial(() => removeSpikeNow(key, offer));
+    } finally {
+      pending.delete(pk);
       changed();
-      return { ok: true };
     }
-    return serial(async () => {
+  }
+
+  async function removeSpikeNow(key, offer) {
+    {
       // PR #270 Dexter 5: the offer is as old as the scan that made it. The folder is listed AGAIN (the branch it holds now: another
       // one, or a detached HEAD with commits, is not this spike) and the model planned again on facts read now: still the same idle
       // spike, or nothing is removed. host/remove-idle-spike.ps1 checks the branch once more under the folder's lock.
@@ -164,12 +191,11 @@ function createWorktreeCleanup(deps) {
       let res;
       try { res = await removeSpike({ dev: offer.dev, path: offer.path, branch: offer.branch }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
       if (!res || res.ok !== true) return { ok: false, error: res && typeof res.error === 'string' && res.error ? res.error : 'the spike was not removed' };
-      l.spikes = l.spikes.filter((x) => x !== offer);
-      l.removed.push(`Removed ${offer.branch}: idle, nothing unsaved. Its branch stays.`);
+      dropOffer(key, offer.path);
+      if (res.already !== true) addRemoved(key, `Removed ${offer.branch}: idle, nothing unsaved. Its branch stays.`);
       log(`[main] cleanup: removed the idle spike ${offer.path} (${offer.branch}); its branch stays`);
-      changed();
       return { ok: true };
-    });
+    }
   }
 
   return { scan, linesFor, clearRemoved, spike };

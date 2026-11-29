@@ -46,6 +46,24 @@ test('an idle spike: its question, then Remove and Keep, each naming the spike b
   assert.match(html, /<button data-act="spike-keep" data-lane="C:\\p\\spike-z">Keep<\/button>/);
 });
 
+test('Miguel Y2: while a Remove or Keep runs for a spike, its question shows with no buttons (one action at a time)', () => {
+  const html = D.cardsHtml(payload([card({ cleanup: lines({ spikes: [{ ...spike, pending: true }] }) })]));
+  assert.match(html, /<span class="spike-question">Remove spike\/z\? \(idle 17 days\)<\/span>/);
+  assert.doesNotMatch(html, /data-act="spike-(remove|keep)"/);
+});
+
+test('Miguel G7: a cleanup block new to a card whose New lane form is open goes where a fresh render puts it: before the form', () => {
+  const p = livePage();
+  const doc = p.dom.window.document;
+  const withLane = (over) => card({ actions: ['open', 'new-lane'], ...over });
+  p.onModel(payload([withLane()]));
+  doc.querySelector('[data-act="new-lane"]').click();
+  p.onModel(payload([withLane({ cleanup: lines({ blocked: ['feat/y is merged but has 1 unsaved file.'] }) })]));
+  const node = doc.querySelector('.card');
+  const order = [...node.children].map((n) => n.className);
+  assert.ok(order.indexOf('cleanup') >= 0 && order.indexOf('cleanup') < order.indexOf('lane-form'), JSON.stringify(order));
+});
+
 test('clickTarget names the spike\'s path for Remove and Keep', () => {
   const dom = new JSDOM(`<div id="cards">${D.cardsHtml(payload([card({ cleanup: lines({ spikes: [spike] }) })]))}</div>`);
   const doc = dom.window.document;
