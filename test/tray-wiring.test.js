@@ -146,10 +146,10 @@ test('fix/tray-menu-speed: ONE shared read of the list for the tray and Home\'s 
   assert.match(require('./main-source').mainOnly(), /const \{ listBackgroundHosts, installsBeside, identitiesIn, withoutHost \} = require\('\.\.\/host\/background-hosts'\);/);
   // the tray's Stop hands back the outcome (the controller tells backgroundStopped only on an ended session)
   assert.match(tray, /w\.focusWindow\(\);\s*return w\.backgroundActions\.stop\(row\)\.catch\(\(\) => null\);/);
-  // Home's cards read through it (homeWindowlessRows -> appBackgroundModel), so their read and the tray's are one; a forced Home refresh
-  // (after a Stop) asks it fresh, never the read in flight (PR #267 Dexter 1, Miguel Y1)
-  assert.match(MAIN, /async function homeWindowlessRows\(opts\) \{ return windowlessItems\(await appBackgroundModel\(opts\)\)\.map\(\(it\) => it\.row\); \}/);
-  assert.match(MAIN, /windowless: async \(\{ force \} = \{\}\) => \(await homeWindowlessRows\(\{ fresh: force === true \}\)\)\.map\(\(r\) => \(\{ cwd: r\.cwd \}\)\),/);
+  // Home's cards read through it (homeSessionRows -> sharedBackground.refresh, PR #269: sessionFacts on the shared list), so their read
+  // and the tray's are one; a forced Home refresh (after a Stop) asks it fresh, never the read in flight (PR #267 Dexter 1, Miguel Y1)
+  assert.match(MAIN, /async function homeSessionRows\(opts\) \{ return sessionFacts\(await sharedBackground\.refresh\(opts\), backgroundModelOf, windowlessItems\); \}/);
+  assert.match(MAIN, /windowless: \(\{ force \} = \{\}\) => homeSessionRows\(\{ fresh: force === true \}\),/);
   // Home's Stop decides on a list it reads NOW (with its own `verified`), never a kept one
   assert.match(MAIN, /readList: \(\) => listBackground\(\),/);
 });
