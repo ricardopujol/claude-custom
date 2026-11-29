@@ -42,6 +42,7 @@ function rig(over = {}) {
       chooseFolder: () => effects.push(['chooseFolder']),
     },
     now: () => s.time,
+    clock: () => s.time,
     log: () => {},
     ...over,
   });

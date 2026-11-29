@@ -144,10 +144,12 @@ const pathsOf = (list, field) => JSON.stringify((Array.isArray(list) ? list : []
 function createHomeController(deps) {
   const { record, readRecents, windows, windowless, projectOf, exists, keyOf, labelOf, push, effects } = deps;
   const now = deps.now || Date.now;
-  // O1's hold runs on a MONOTONIC clock (PR #269 Dexter 6): a wall clock moving back never stretches it. A test that hands in now()
-  // and no clock gets now() for both.
-  const clock = deps.clock || (deps.now ? deps.now : () => performance.now());
-  // Home showing: not closed (closed() until the next sync() or refresh() from main) and, when main says, visible (Dexter 2)
+  // O1's hold runs on a MONOTONIC clock (PR #269 Dexter 6): a wall clock moving back never stretches it. Never now() (Miguel G-R2-3:
+  // main handing in now: Date.now must not turn the hold back to the wall clock); a test hands in its own clock.
+  const clock = deps.clock || (() => performance.now());
+  // Home showing: not closed (closed() until the next sync() or refresh() from main) and, when main says, visible (Dexter 2). A
+  // MINIMIZED Home counts as visible (Electron's isVisible(), as the 30 s refresh): its hold reads go on, bounded by LEAVE_HOLD_MAX_MS
+  // (PR #269 Miguel G-R2-4, a note, not a limit lifted)
   const visible = typeof deps.visible === 'function' ? deps.visible : () => true;
   const log = deps.log || (() => {});
   const defer = deps.defer || ((fn) => setImmediate(fn));

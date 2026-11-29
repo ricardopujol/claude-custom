@@ -27,7 +27,7 @@ function rig(over = {}) {
     },
     projectOf, exists: () => true, keyOf, labelOf,
     push: () => { s.pushes++; },
-    effects: {}, now: () => s.time, log: () => {},
+    effects: {}, now: () => s.time, clock: () => s.time, log: () => {},
     defer: (fn) => fn(), later: (ms, fn) => timers.push(fn),
     ...over,
   });
@@ -94,6 +94,14 @@ test('Dexter 2: while Home is hidden (visible() false) the timer reads nothing a
   assert.strictEqual(t.timers.length, 0, 'the hold stopped');
   t.s.visible = true;
   assert.deepStrictEqual(openKeys(t.c.sync()), ['c:\\a'], 'nothing is held any more (the same limit as track(): Y3)');
+});
+
+test('Miguel G-R2-3: with now() handed in and no clock, the hold never falls back to that wall clock (performance.now)', async () => {
+  const t = rig({ clock: undefined });
+  await holdB(t);
+  t.s.time += LEAVE_HOLD_MAX_MS * 10;               // the wall clock jumps; the monotonic one barely moves
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.c.sync()), ['c:\\a', 'c:\\b'], 'still held: the cap is not on now()');
 });
 
 test('Dexter 6: the cap is on a monotonic clock: the wall clock moving back 30 minutes does not stretch the hold', async () => {

@@ -1,8 +1,9 @@
 'use strict';
 /**
- * PR #269 Miguel R1 (= Dexter 4): a card whose New lane form is open keeps its element (focus, caret, IME) when it moves from Open now
- * to Other projects, the common path once a held card is let go. Miguel's scratch probe (miguel-o1-form.test.js), made a regression
- * test, plus Dexter's focus check.
+ * PR #269 Miguel R1 (= Dexter 4): a card whose New lane form is open keeps its element, its focus and its caret when it moves from Open
+ * now to Other projects, the common path once a held card is let go. An IME composition in progress at that very moment is cut (a DOM
+ * move; Miguel G-R2-2: the stated limit). Miguel's scratch probe (miguel-o1-form.test.js), made a regression test, plus Dexter's focus
+ * check, plus the caret restore seen through a spy (jsdom keeps selectionStart across a move, so only the call shows it: G-R2-1).
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -45,4 +46,22 @@ test('Miguel R1: Open now -> Other projects keeps the form element, its focus an
   assert.ok(doc.querySelector('[data-section="other"] [data-key="c1"]'), 'in Other projects now');
   assert.strictEqual(doc.querySelectorAll('[data-key="c1"]').length, 1, 'shown once');
   assert.deepStrictEqual([...doc.querySelectorAll('[data-section="other"] .card')].map((n) => n.getAttribute('data-key')), ['c1', 'c2']);
+});
+
+test('Miguel G-R2-1: after a move between sections the caret is put back (seen through a spy on setSelectionRange)', () => {
+  const p = livePage();
+  const doc = p.dom.window.document;
+  p.onModel(payload([live('c1'), quiet('c2')]));
+  doc.querySelector('[data-key="c1"] [data-act="new-lane"]').click();
+  const input = doc.querySelector('[data-key="c1"] input[data-field="name"]');
+  input.value = 'abcd';
+  input.dispatchEvent(new p.dom.window.Event('input', { bubbles: true }));
+  input.focus();
+  input.setSelectionRange(1, 3);
+  const calls = [];
+  const real = input.setSelectionRange.bind(input);
+  input.setSelectionRange = (a, b, d) => { calls.push([a, b]); return real(a, b, d); };
+  p.onModel(payload([quiet('c1'), quiet('c2')]));
+  assert.deepStrictEqual(calls, [[1, 3]], 'the caret the field had before the move');
+  assert.strictEqual(doc.activeElement, input);
 });
