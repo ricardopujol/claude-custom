@@ -33,7 +33,7 @@ const { createProjectLifecycle } = require('./project-lifecycle');
 const { anyWindowHidden, needsYouKeys, windowlessItems, hidesOnClose, startsHidden } = require('./tray-model');
 const { createHomeWindow } = require('./home-window');
 const { createHomeController, windowFacts, sessionFacts } = require('./home-controller');
-const { createWorktreeCleanup, cleanupProjects, cleanupSessions, recentsForIdle, cleanupFence } = require('./worktree-cleanup');
+const { createWorktreeCleanup, cleanupProjects, cleanupSessions, recentsForIdle, cleanupFence, keepOnly } = require('./worktree-cleanup');
 const { IDLE_SPIKE_MS } = require('./worktree-cleanup-model');
 const { listProjectWorktrees, readWorktreeFacts, strictKeyOf } = require('../host/worktree-facts');
 const { createOps, scriptsDir } = require('../host/worktree-ops');
@@ -530,6 +530,8 @@ const worktreeCleanup = createWorktreeCleanup({
   }),
   remove: (p) => cleanupOps.remove({ path: p }),
   removeSpike: (o) => cleanupOps.removeSpike({ path: o.path, branch: o.branch }),
+  // the kept spikes are trimmed to those that still exist (PR #270 Miguel G5)
+  pruneKeep: (keys) => uiStore.update(CLEANUP_KEY, {}, (prev) => ({ ...(prev && typeof prev === 'object' ? prev : {}), keptSpikes: keepOnly(prev && prev.keptSpikes, keys) })),
   // a run with ANY probe or headless switch may clean nothing outside the temp folder: never one of Ricardo's real worktrees
   // (app/worktree-cleanup.js cleanupFence, PR #270 Dexter 12)
   allowed: cleanupFence(process.env, os.tmpdir(), normPath),

@@ -362,6 +362,7 @@ test('the real-process tests are skipped by NAME, classified by CONTENT, and the
     'resource-stop-respawn.test.js',  // N1/N2 real supervisor trees
     'resource-sampler.test.js',       // one real CIM sample
     'kill-proven.test.js',            // one real sleeper killed through killProven's PowerShell (PR #130, Dexter #2)
+    'remove-idle-spike.test.js',      // PR #270: every test runs host/remove-idle-spike.ps1 in real PowerShell on a scratch repo
   ];
   // Command files that spawn real processes and are NOT skipped. Every one predates #63 and was accepted by earlier gate
   // runs (node -e children are tens of ms; the two PowerShell ones are one call each). Adding here is a decision, and
@@ -388,6 +389,7 @@ test('the real-process tests are skipped by NAME, classified by CONTENT, and the
     'indexing-writer.test.js',
     'indexing-service.test.js',
     'ask-index-hardening.test.js', // BACKLOG #94: `git init` / `git ls-files` on a temp repo (config isolated), a `--version` probe
+    'worktree-facts.test.js',      // PR #270 (Miguel G1): one test runs git on a scratch repo (tens of ms), the rest are fakes
   ]);
 
   const cmd = conf.commandRunner.command;

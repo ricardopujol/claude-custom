@@ -315,6 +315,23 @@ test('Dexter 10 A: the cleanup matches sessions with its STRICT key (matchKeyOf)
   assert.ok(t.c.linesFor('c:\\p').blocked.includes('feat/a is merged but its sessions could not be checked.'), JSON.stringify(t.c.linesFor('c:\\p')));
 });
 
+test('Miguel G5: after a scan that read EVERY project\'s list, the kept spikes are trimmed to the spike folders that still exist', async () => {
+  const pruned = [];
+  const t = spikeRig({ pruneKeep: (keys) => pruned.push(keys) });
+  await t.c.scan();
+  assert.deepStrictEqual(pruned, [['c:\\p\\spike-z']]);
+  const failing = spikeRig({ pruneKeep: (keys) => pruned.push(keys), list: async () => null });
+  pruned.length = 0;
+  await failing.c.scan();
+  assert.deepStrictEqual(pruned, [], 'a list that could not be read: nothing is trimmed (it may still be there)');
+});
+
+test('Miguel G5: keepOnly keeps the kept keys that still exist, and nothing else', () => {
+  const { keepOnly } = require('../app/worktree-cleanup');
+  assert.deepStrictEqual(keepOnly({ a: 1, b: 2, c: 3 }, ['a', 'c', 'z']), { a: 1, c: 3 });
+  assert.deepStrictEqual(keepOnly(null, ['a']), {});
+});
+
 test('Miguel G6: "already removed" adds no Removed line, and a line never repeats', async () => {
   const t = rig();
   t.s.removeAnswer = () => ({ ok: true, already: true });

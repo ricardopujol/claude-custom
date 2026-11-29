@@ -26,11 +26,12 @@
  * deps: projects() -> [{ key, container }], list(container) -> Promise<rows | null> (host/worktree-facts.js listProjectWorktrees),
  * facts(row, dev) -> Promise<facts> (readWorktreeFacts), sessions() -> Promise<{ tabs, hosts }>, recents() -> rows, keep() -> {},
  * setKeep(key, at), remove(path) -> Promise<host/worktree-ops.js parseRemove's answer>, removeSpike({ dev, path, branch }) -> Promise<{ ok }>,
- * allowed(path) -> bool, now(), keyOf, log, onChange(); optional plan (the model; a test seam).
+ * allowed(path) -> bool, now(), keyOf, log, onChange(); optional matchKeyOf, pruneKeep(spikeKeys) (Miguel G5), plan (the model; a
+ * test seam).
  */
 
 const path = require('path');
-const { planCleanup: planModel, blockersOf, sessionsState } = require('./worktree-cleanup-model');
+const { planCleanup: planModel, blockersOf, sessionsState, insideFolder } = require('./worktree-cleanup-model');
 
 const isDevPath = (p) => typeof p !== 'string' || /[\\/]dev[\\/]?$/i.test(p);
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
@@ -96,9 +97,10 @@ function createWorktreeCleanup(deps) {
     log(`[main] cleanup: ${r.path} not removed: ${why}`);
   }
 
-  async function scanProject(p, sessionsOnce) {
+  async function scanProject(p, sessionsOnce, seen) {
     const rows = await Promise.resolve().then(() => list(p.container)).catch(() => null);
-    if (!Array.isArray(rows)) return;
+    if (!Array.isArray(rows)) { seen.complete = false; return; }
+    for (const r of rows) if (r && typeof r.branch === 'string' && r.branch.startsWith('spike/') && typeof r.path === 'string') seen.spikes.add(keyOf(r.path));
     const dev = path.join(p.container, 'dev');
     const fs = {};
     for (const r of rows) {
@@ -129,10 +131,14 @@ function createWorktreeCleanup(deps) {
     try { list0 = projects(); } catch { list0 = []; }
     let read = null;
     const sessionsOnce = () => { if (!read) read = readSessions(); return read; };
+    const seen = { complete: true, spikes: new Set() };
     for (const p of Array.isArray(list0) ? list0 : []) {
       if (!p || typeof p.key !== 'string' || typeof p.container !== 'string') continue;
-      try { await scanProject(p, sessionsOnce); } catch (err) { log(`[main] cleanup: the scan of ${p.container} failed: ${err && err.message}`); }
+      try { await scanProject(p, sessionsOnce, seen); } catch (err) { seen.complete = false; log(`[main] cleanup: the scan of ${p.container} failed: ${err && err.message}`); }
     }
+    // PR #270 Miguel G5: the kept spikes are trimmed to the spike folders that still exist, only when every list was read (a list
+    // that failed may still hold one)
+    if (seen.complete && typeof deps.pruneKeep === 'function') { try { deps.pruneKeep([...seen.spikes]); } catch (err) { log(`[main] cleanup: the kept spikes were not trimmed: ${err && err.message}`); } }
   }
 
   function scan() {
@@ -218,12 +224,12 @@ function cleanupProjects(record, projectOf, keyOf) {
     ...(Array.isArray(rec.projects) ? rec.projects : []).map((p) => (p && typeof p === 'object' ? p.root : null)),
     ...(Array.isArray(rec.pins) ? rec.pins : []),
   ].filter((p) => typeof p === 'string' && p);
-  const keyOfRoot = (p) => { try { const pr = projectOf(p); return pr && pr.kind === 'container' && typeof pr.root === 'string' ? pr.root : null; } catch { return null; } };
-  const removed = new Set((Array.isArray(rec.removed) ? rec.removed : []).filter((p) => typeof p === 'string').map(keyOfRoot).filter(Boolean).map(keyOf));
+  const containerOf = (p) => { try { const pr = projectOf(p); return pr && pr.kind === 'container' && typeof pr.root === 'string' ? pr.root : null; } catch { return null; } };
+  const removed = new Set((Array.isArray(rec.removed) ? rec.removed : []).filter((p) => typeof p === 'string').map(containerOf).filter(Boolean).map(keyOf));
   const out = [];
   const seen = new Set();
   for (const p of roots) {
-    const container = keyOfRoot(p);
+    const container = containerOf(p);
     if (!container) continue;
     const key = keyOf(container);
     if (!key || seen.has(key) || removed.has(key)) continue;
@@ -250,7 +256,6 @@ function cleanupSessions(list, tabs) {
 
 /** The probe's guard: only a path inside `folder` may be cleaned; no folder, nothing. */
 function allowedUnder(folder, keyOf) {
-  const { insideFolder } = require('./worktree-cleanup-model');
   return (p) => typeof folder === 'string' && folder !== '' && insideFolder(p, folder, keyOf);
 }
 
@@ -279,4 +284,11 @@ function cleanupFence(env, tempDir, keyOf) {
   return probe ? allowedUnder(tempDir, keyOf) : () => true;
 }
 
-module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle, cleanupFence };
+/** The kept spikes (key -> when Keep was pressed) whose folder still exists (PR #270 Miguel G5). */
+function keepOnly(kept, keys) {
+  const k = kept && typeof kept === 'object' ? kept : {};
+  const live = new Set(Array.isArray(keys) ? keys : []);
+  return Object.fromEntries(Object.entries(k).filter(([key]) => live.has(key)));
+}
+
+module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle, cleanupFence, keepOnly };
