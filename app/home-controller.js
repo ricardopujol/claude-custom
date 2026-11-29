@@ -153,6 +153,7 @@ function createHomeController(deps) {
   let sessionsReadFrom = null; // when the last sessions read that answered a list started
   let runningKeys = null;      // the card keys with a running host at that read, or null (not told)
   let shown = true;            // false from closed() until main syncs or refreshes again
+  let stopReads = 0;           // a Stop's own host-list reads in flight (an ask, a stop): the hold reads none meanwhile (Dexter 3)
 
   function readRecord() {
     let r = null;
@@ -166,12 +167,13 @@ function createHomeController(deps) {
     .map((s) => sessionKeyOf(s.cwd, { projectOf, keyOf })).filter((k) => k !== null));
 
   // A sessions read once the refresh in flight (if any) is done; `sessionsDirty` makes it read the sessions whatever their age.
-  const readSessionsSoon = () => { sessionsDirty = true; Promise.resolve(inFlight).catch(() => {}).then(() => doRefresh()).catch(() => {}); };
+  // the hold's read: its timer calls it only when no read is in flight (canRead), so it never chains after one (Miguel G1)
+  const readSessionsSoon = () => { sessionsDirty = true; doRefresh().catch(() => {}); };
   const homeUp = () => { try { return shown && visible() === true; } catch { return false; } };
   // O1's hold (app/home-leave-hold.js). A read in flight settles a held card itself (its build queues the next timer): never a second
   // read chained after it, which would meet a Stop's own read (two powershell.exe runs each, 5 s timeouts: verify/probe-home.js 4b).
   const leaveHold = createLeaveHold({
-    now: clock, later, read: readSessionsSoon, canRead: () => !inFlight, holdMs: LEAVE_HOLD_MS, maxMs: LEAVE_HOLD_MAX_MS,
+    now: clock, later, read: readSessionsSoon, canRead: () => !inFlight && stopReads === 0, holdMs: LEAVE_HOLD_MS, maxMs: LEAVE_HOLD_MAX_MS,
     // Home closed or hidden: the hold stops (Miguel R2-2, Dexter 2); a card let go by the cap alone is pushed
     active: homeUp, onChange: () => { if (homeUp()) doSync(); },
   });
@@ -203,7 +205,13 @@ function createHomeController(deps) {
       record: readRecord(), recents, windows: wins, windowless: sessions, filter: '', openOrder, holding: leaveHold.keys(),
       projectOf, exists, keyOf, labelOf,
     });
-    if (winsRead) openOrder = nextOpenOrder(openOrder, built.cards, leaveHold.keys());
+    if (winsRead) {
+      // a held key with no card (removed from the list, its folder gone) leaves the hold and the order: if it comes back, it is a new
+      // entry, at the end (Dexter 5)
+      const shownKeys = new Set(built.cards.map((c) => c.key));
+      for (const k of leaveHold.keys()) if (!shownKeys.has(k)) leaveHold.forget(k);
+      openOrder = nextOpenOrder(openOrder, built.cards, leaveHold.keys());
+    }
     return built;
   }
 
@@ -338,7 +346,8 @@ function createHomeController(deps) {
   async function askStop(card) {
     if (stopping.has(card.key)) return { ok: false, error: 'a stop is already running for this project' };
     let r;
-    try { r = await effects.askStop(card.key); } catch (err) { return { ok: false, error: errText(err) }; }
+    stopReads += 1;
+    try { r = await effects.askStop(card.key); } catch (err) { return { ok: false, error: errText(err) }; } finally { stopReads -= 1; }
     if (!isObj(r) || r.ok !== true || typeof r.token !== 'string' || !isCount(r.count) || r.count < 1) {
       return { ok: false, error: isObj(r) && typeof r.error === 'string' && r.error ? r.error : 'the sessions could not be read' };
     }
@@ -354,8 +363,10 @@ function createHomeController(deps) {
     publish();
     let rep = null;
     let thrown = null;
+    stopReads += 1;
     try { rep = await effects.stopSessions(card.key, msg.token); } catch (err) { thrown = err; }
     finally {
+      stopReads -= 1;
       stopping.delete(card.key);
       await doRefresh({ force: true }).catch(() => {});
     }

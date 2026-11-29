@@ -537,6 +537,44 @@ test('O1: the hold\'s timer reads nothing while a read is in flight (that read s
   assert.strictEqual(t.timers.length, 0, 'settled: nothing queued');
 });
 
+test('Dexter 3: the hold read waits while a Stop\'s own read runs (an ask or a stop), and follows after it', async () => {
+  let answerAsk = null;
+  const t = holdRig();
+  t.c = createHomeController({
+    record: { readFresh: () => t.s.record, pin() {}, remove() {} }, readRecents: async () => [],
+    windows: () => t.s.windows, windowless: async () => { t.s.windowlessReads++; return t.s.windowless; },
+    projectOf, exists: () => true, keyOf, labelOf, push: (p) => t.pushed.push(p), now: () => t.s.time, log: () => {},
+    defer: () => {}, later: (ms, fn) => t.timers.push([ms, fn]),
+    effects: { askStop: () => new Promise((r) => { answerAsk = r; }) },
+  });
+  t.s.windowless = { windowless: [{ cwd: 'C:\\a\\dev' }], running: [{ cwd: 'C:\\a\\dev' }, { cwd: 'C:\\b\\dev' }], verified: true };
+  await t.c.refresh({ force: true });
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  t.s.time += 1;
+  t.s.windows = [];
+  t.c.sync();                                        // b is held
+  const asking = t.c.act({ action: 'stop-ask', key: 'c:\\a' });
+  const before = t.s.windowlessReads;
+  await tick(t, LEAVE_HOLD_MS);
+  assert.strictEqual(t.s.windowlessReads, before, 'no hold read while the ask reads the hosts');
+  assert.strictEqual(t.timers.length, 1, 'queued again');
+  answerAsk({ ok: true, token: 'tok', count: 1 });
+  await asking;
+  await tick(t, LEAVE_HOLD_MS);
+  assert.strictEqual(t.s.windowlessReads, before + 1, 'the hold read follows after it');
+});
+
+test('Dexter 5: Remove on a held card drops its slot: if its session then lists windowless, it joins the END', async () => {
+  const t = holdRig();
+  await closeB(t);
+  assert.deepStrictEqual(t.c.act({ action: 'remove', key: 'c:\\b' }), { ok: true });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c']);
+  t.s.windowless = { windowless: [{ cwd: 'C:\\b\\dev' }], running: [{ cwd: 'C:\\b\\dev' }], verified: true };
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c', 'c:\\b'], 'a new entry, at the end: c does not move');
+});
+
 test('Dexter 1: an unverified read changes no card\'s place and lets no hold go; the next verified read keeps every slot', async () => {
   const t = holdRig();
   t.s.record = { projects: ['a', 'b', 'c', 'd'].map((k) => ({ root: `C:\\${k}`, lastOpened: 1 })), pins: [], removed: [] };
