@@ -46,8 +46,9 @@
  * flips the pins and the order (PR #262 Dexter 5).
  *
  * deps: record { readFresh, pin, remove } (app/home-record.js), readRecents() -> Promise<list | null>, windows() -> the model's windows,
- * windowless() -> Promise<[{ cwd }] | { windowless: [{ cwd }], running: [{ cwd }], verified }> (sessionFacts; an object that is not
- * verified changes nothing), projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
+ * windowless({ force }) -> Promise<[{ cwd }] | { windowless: [{ cwd }], running: [{ cwd }], unknown: [{ cwd }], told }> (sessionFacts;
+ * force: a read that starts after the ask, never one in flight: PR #267 Dexter 1; an answer that is not `told` changes nothing),
+ * projectOf, exists, keyOf, labelOf, push(payload), effects { open(cwd), goTo(root),
  * closeWindow(root), showInExplorer(root), chooseFolder(), askStop(key), stopSessions(key, token), newLane(root, branch)
  * (app/home-actions.js) }, now(), log; optional defer(fn), later(ms, fn) (an unref'd setTimeout), onSourcesChanged().
  */
@@ -287,7 +288,8 @@ function createHomeController(deps) {
         const from = clock();
         // a held slot is weighed against when the read STARTED (build); a failed read keeps the last list and releases nothing
         // a list (the windowless rows), or { windowless, running } (O1: every running host too, so a hold knows a session ended)
-        reads.push(Promise.resolve().then(windowless).then((w) => {
+        // `force` goes down: the read is shared with the tray, and a forced one must never be a read that started before (PR #267 Dexter 1)
+        reads.push(Promise.resolve().then(() => windowless({ force: force === true })).then((w) => {
           // PR #269 Dexter 1: a read that tells nothing (sessionFacts `told` false) is a failed read: the last facts stand. A project the
           // read is unsure of (`unknown`: a doubt names it, or its window count timed out) keeps its last facts: its windowless rows
           // stay, and it counts as running, so no card changes its place and no hold is let go on a guess.

@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { EventEmitter } = require('events');
-const { createTrayController } = require('../app/tray-controller');
+const { createTrayController, LAST_READ_MAX_AGE_MS } = require('../app/tray-controller');
 
 class FakeTray extends EventEmitter {
   constructor(image) {
@@ -177,6 +177,165 @@ test('right click: a background list that fails still opens the menu, without th
   await new Promise(r => setImmediate(r));
   assert.strictEqual(built.length, 1);
   assert.strictEqual(FakeTray.made[0].popups.length, 1);
+});
+
+// fix/tray-menu-speed: the background list costs two powershell.exe runs (7.7-9.2 s measured on Raider, 2026-11-28), so the menu opens
+// from the last read and the read is refreshed after it.
+const xRow = { items: [{ label: 'x', open: null, stop: true, row: { windows: 0, port: 9 } }], footer: null };
+const labelsOf = (t) => t.filter(x => x.type !== 'separator').map(x => x.label);
+
+// lastBackground() -> { model, at, failed }: the kept list (app/shared-read.js latest()), made a model now. state.time is 1000.
+const kept = (model, over = {}) => ({ model, at: 1000, failed: false, ...over });
+const yRow = { items: [{ label: 'y', open: null, stop: true, row: { windows: 0, port: 8 } }], footer: null };
+const tick = () => new Promise(r => setImmediate(r));
+
+test('right click with a recent read kept: the menu opens at once from it, without waiting for a new read', async () => {
+  let reads = 0;
+  const never = new Promise(() => {});
+  const { c, built } = setup({ lastBackground: () => kept(xRow), background: () => { reads++; return never; } });
+  c.sync();
+  reads = 0;
+  FakeTray.made[0].emit('right-click');
+  await tick();
+  assert.strictEqual(built.length, 1, 'shown while the new read still runs');
+  assert.ok(labelsOf(built[0]).includes('x'), 'the windowless rows of the kept read');
+  assert.strictEqual(FakeTray.made[0].popups.length, 1);
+  assert.strictEqual(reads, 1, 'and a new read was started for the next time');
+});
+
+test('right click with nothing read yet: the menu waits for the read, as before', async () => {
+  const { c, built } = setup({ lastBackground: () => null, background: async () => xRow });
+  c.sync();
+  FakeTray.made[0].emit('right-click');
+  await tick();
+  assert.strictEqual(built.length, 1);
+  assert.ok(labelsOf(built[0]).includes('x'));
+});
+
+// PR #267 Miguel Y2: the kept list has an age limit (LAST_READ_MAX_AGE_MS, 60 s: a default for Ricardo's open question).
+test('the kept list is used up to its age limit; at the limit or past it the menu waits for a new read', async () => {
+  for (const [age, from] of [[0, 'x'], [LAST_READ_MAX_AGE_MS - 1, 'x'], [LAST_READ_MAX_AGE_MS, 'y'], [LAST_READ_MAX_AGE_MS * 10, 'y']]) {
+    const { c, state, built } = setup({ lastBackground: () => kept(xRow, { at: 1000 }), background: async () => yRow });
+    c.sync();
+    state.time = 1000 + age;
+    FakeTray.made[0].emit('right-click');
+    await tick();
+    const labels = labelsOf(built[0]);
+    assert.ok(labels.includes(from) && !labels.includes(from === 'x' ? 'y' : 'x'), `age ${age} ms: the menu is from ${from === 'x' ? 'the kept list' : 'a new read'}`);
+  }
+});
+
+test('a kept list whose last read failed, or with no time, or from the future (a clock set back), is not used: the menu waits', async () => {
+  for (const over of [{ failed: true }, { at: null }, { at: undefined }, { at: '1000' }, { at: NaN }, { at: 5000 }]) {
+    const { c, built } = setup({ lastBackground: () => kept(xRow, over), background: async () => yRow });
+    c.sync();
+    FakeTray.made[0].emit('right-click');
+    await tick();
+    assert.ok(labelsOf(built[0]).includes('y') && !labelsOf(built[0]).includes('x'), JSON.stringify(over));
+  }
+});
+
+test('the tray starts a read when it is made, so the first right click finds one', () => {
+  let reads = 0;
+  const { c } = setup({ lastBackground: () => null, background: async () => { reads++; return xRow; } });
+  c.sync(); c.sync(); c.sync();
+  assert.strictEqual(reads, 1, 'once, when the Tray is made; not at every sync');
+});
+
+test('an older wiring with no kept list (no lastBackground) starts no read when the Tray is made', () => {
+  let reads = 0;
+  const { c } = setup({ background: async () => { reads++; return xRow; } });
+  c.sync();
+  assert.strictEqual(reads, 0);
+});
+
+test('a refresh that fails after the menu opened from the kept list is logged, never unhandled', async () => {
+  const lines = [];
+  let fail;
+  const failing = new Promise((_, rej) => { fail = rej; });
+  const { c, built } = setup({ lastBackground: () => kept(xRow), background: () => failing, log: m => lines.push(m) });
+  c.sync();
+  FakeTray.made[0].emit('right-click');
+  await tick();
+  assert.strictEqual(built.length, 1, 'built before the read failed');
+  assert.ok(labelsOf(built[0]).includes('x'), 'from the kept list');
+  fail(new Error('ps failed'));
+  await tick();
+  assert.ok(lines.some(l => /could not list background sessions: ps failed/.test(l)));
+});
+
+test('a lastBackground that throws is logged as such, and the menu waits for the read', async () => {
+  const lines = [];
+  const { c, built } = setup({ lastBackground: () => { throw new Error('bad cache'); }, background: async () => xRow, log: m => lines.push(m) });
+  c.sync();
+  FakeTray.made[0].emit('right-click');
+  await tick();
+  assert.ok(labelsOf(built[0]).includes('x'));
+  assert.ok(lines.some(l => /could not read the kept background list: bad cache/.test(l)), JSON.stringify(lines));
+});
+
+// PR #267 Dexter 2: "Stopped is its own answer: the row is gone from the next list" (app/background-actions.js).
+test('a Stop from the menu that ended the session tells backgroundStopped(row); a cancelled or kept one does not', async () => {
+  for (const [outcome, told] of [['stopped', true], ['gone', true], ['cancelled', false], ['kept', false], ['failed', false]]) {
+    const stopped = [];
+    const { c, built } = setup({
+      lastBackground: () => kept(xRow), background: () => new Promise(() => {}), backgroundStopped: (row) => stopped.push(row),
+      actions: { stopBackground: async () => ({ outcome }), hideAll() {}, showAll() {}, setStartMinimised() {}, quit() {}, focusWindow() {}, openBackground() {} },
+    });
+    c.sync();
+    FakeTray.made[0].emit('right-click');
+    await tick();
+    built[0].find(x => x.label === 'x').submenu.find(x => /^Stop/.test(x.label)).click();
+    await tick();
+    assert.deepStrictEqual(stopped, told ? [{ windows: 0, port: 9 }] : [], outcome);
+  }
+});
+
+test('a stopBackground that throws or rejects is logged, and nothing is forgotten', async () => {
+  for (const stop of [() => { throw new Error('sync no'); }, async () => { throw new Error('async no'); }]) {
+    const lines = [];
+    const stopped = [];
+    const { c, built } = setup({
+      lastBackground: () => kept(xRow), background: () => new Promise(() => {}), backgroundStopped: (row) => stopped.push(row), log: m => lines.push(m),
+      actions: { stopBackground: stop, hideAll() {}, showAll() {}, setStartMinimised() {}, quit() {}, focusWindow() {}, openBackground() {} },
+    });
+    c.sync();
+    FakeTray.made[0].emit('right-click');
+    await tick();
+    assert.doesNotThrow(() => built[0].find(x => x.label === 'x').submenu.find(x => /^Stop/.test(x.label)).click());
+    await tick();
+    assert.deepStrictEqual(stopped, []);
+    assert.ok(lines.some(l => /tray: Stop failed: (sync|async) no/.test(l)), JSON.stringify(lines));
+  }
+});
+
+test('with the real shared read: after a Stop from the menu, the next menu has no row for it, even from a read started before', async () => {
+  const { createSharedRead } = require('../app/shared-read');
+  let resolveRead;
+  const reads = [Promise.resolve(xRow), new Promise((r) => { resolveRead = r; }), Promise.resolve({ items: [], footer: null })];
+  const shared = createSharedRead({ read: () => reads.shift(), now: () => 1000 });
+  const without = (m, row) => ({ ...m, items: m.items.filter((it) => !(it.row && it.row.port === row.port)) });
+  const { c, built } = setup({
+    background: () => shared.refresh(),
+    lastBackground: () => { const l = shared.latest(); return l ? { model: l.value, at: l.at, failed: l.failed } : null; },
+    backgroundStopped: (row) => { shared.forget((m) => without(m, row)); shared.refresh({ fresh: true }).catch(() => {}); },
+    actions: { stopBackground: async () => ({ outcome: 'stopped' }), hideAll() {}, showAll() {}, setStartMinimised() {}, quit() {}, focusWindow() {}, openBackground() {} },
+  });
+  c.sync();                                         // the Tray's first read: x
+  await tick();
+  FakeTray.made[0].emit('right-click');             // opens from x; starts read 2 (it still sees x)
+  await tick();
+  assert.ok(labelsOf(built[0]).includes('x'));
+  built[0].find(x => x.label === 'x').submenu.find(x => /^Stop/.test(x.label)).click();
+  await tick();
+  FakeTray.made[0].emit('right-click');             // before read 2 lands
+  await tick();
+  assert.ok(!labelsOf(built[1]).includes('x'), 'not in the kept list');
+  resolveRead(xRow);                                // read 2 lands: it started before the stop
+  await tick(); await tick();
+  FakeTray.made[0].emit('right-click');
+  await tick();
+  assert.ok(!labelsOf(built[2]).includes('x'), 'not from the read that started before the stop');
 });
 
 test('the menu rows reach the actions', async () => {

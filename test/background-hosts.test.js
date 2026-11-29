@@ -504,3 +504,30 @@ test('M12: identitiesIn opens only <digits>.json, and reads the port from the na
   assert.deepStrictEqual(got.map(x => x.port).sort((a, b) => a - b), [5, 123, 7701]);
   assert.deepStrictEqual(got.find(x => x.port === 5).parsed, { name: '5.json' });
 });
+
+// PR #267 Dexter 2: a session stopped from the tray's menu is dropped from the kept list (app/shared-read.js forget).
+test('withoutHost drops the row of exactly that host (pid, port and OS start), and keeps everything else of the list', () => {
+  const { withoutHost } = require('../host/background-hosts');
+  const a = { pid: 10, port: 7701, processStartedAt: '111', cwd: 'C:\a' };
+  const sameAgain = { pid: 10, port: 7701, processStartedAt: '111', cwd: 'C:\a' };
+  const reused = { pid: 10, port: 7701, processStartedAt: '222', cwd: 'C:\a' };     // the pid reused by a new host
+  const b = { pid: 11, port: 7702, processStartedAt: '111', cwd: 'C:\b' };
+  const list = { rows: [a, reused, b], verified: true, doubts: [] };
+  const out = withoutHost(list, sameAgain);
+  assert.deepStrictEqual(out.rows, [reused, b]);
+  assert.strictEqual(out.verified, true);
+  assert.deepStrictEqual(out.doubts, []);
+  assert.deepStrictEqual(list.rows, [a, reused, b], 'the list it was given is not changed');
+  assert.deepStrictEqual(withoutHost(list, { pid: 10, port: 9999, processStartedAt: '111' }).rows, [a, reused, b], 'another port: not that host');
+});
+
+test('withoutHost on no list, a list with no rows, or a row that is no host gives the list back as it was', () => {
+  const { withoutHost } = require('../host/background-hosts');
+  const list = { rows: [{ pid: 1, port: 2, processStartedAt: '3' }], verified: false, doubts: [] };
+  for (const row of [null, undefined, {}, { pid: '1', port: 2, processStartedAt: '3' }, { pid: 1, port: 2 }]) {
+    assert.strictEqual(withoutHost(list, row), list, JSON.stringify(row));
+  }
+  assert.strictEqual(withoutHost(null, { pid: 1, port: 2, processStartedAt: '3' }), null);
+  const noRows = { verified: false };
+  assert.strictEqual(withoutHost(noRows, { pid: 1, port: 2, processStartedAt: '3' }), noRows);
+});

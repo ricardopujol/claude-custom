@@ -208,4 +208,16 @@ function identitiesIn(install) {
     });
 }
 
-module.exports = { listBackgroundHosts, filetimeToMs, installsBeside, identitiesIn };
+/**
+ * The list without the row of one host, matched by pid, port AND the OS start it was proven by (a reused pid is another host):
+ * for a list kept after that host was stopped (app/shared-read.js forget, PR #267 Dexter 2). A new list; the one given is unchanged.
+ * Anything that is no list, or a row that names no proven host, gives the list back as it was.
+ */
+function withoutHost(list, row) {
+  if (!list || typeof list !== 'object' || !Array.isArray(list.rows)) return list;
+  if (!row || !validPid(row.pid) || !validPort(row.port) || typeof row.processStartedAt !== 'string') return list;
+  const same = r => r && r.pid === row.pid && r.port === row.port && r.processStartedAt === row.processStartedAt;
+  return { ...list, rows: list.rows.filter(r => !same(r)) };
+}
+
+module.exports = { listBackgroundHosts, filetimeToMs, installsBeside, identitiesIn, withoutHost };
