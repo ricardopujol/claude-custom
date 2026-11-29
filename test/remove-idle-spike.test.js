@@ -236,3 +236,77 @@ test('real PowerShell (Dexter Q11-1): a git repository with an edit inside .venv
   assert.match(run(w.spike).err, /^it has a git repository inside node_modules /);
   assert.ok(fs.existsSync(path.join(w.spike, 'node_modules', 'y', '.git')));
 });
+
+const RULES = path.join(__dirname, '..', 'host', 'remove-idle-spike-rules.ps1');
+const Q11_MORE = `${Q11_IGNORE}.env\n*.pem\n`;
+/** A project whose dev commits `tracked` (relative path -> text) before the spike is made. */
+function projectWith(ignore, tracked) {
+  const p = project(ignore);
+  for (const [rel, text] of Object.entries(tracked)) {
+    fs.mkdirSync(path.dirname(path.join(p.dev, rel)), { recursive: true });
+    fs.writeFileSync(path.join(p.dev, rel), text);
+    git(p.dev, 'add', rel);
+  }
+  git(p.dev, 'commit', '-q', '-m', 'tracked');
+  git(p.spike, 'merge', '-q', '--no-edit', 'develop');
+  return p;
+}
+/** Get-CopiedItems on a dev, called alone (it reads only). */
+function copiedItems(dev) {
+  const cmd = `. '${path.join(SKILL, 'Worktree.ps1')}'; . '${RULES}'; @(Get-CopiedItems '${dev}') -join '|'`;
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', cmd], { encoding: 'utf8', windowsHide: true, timeout: 120_000 });
+  assert.strictEqual(r.status, 0, r.stderr);
+  return (r.stdout || '').trim();
+}
+
+test('real PowerShell (Dexter Q11-2): a manifest setup would refuse grants nothing: "/documentation", "copy" as a string, a non-string item', { skip }, () => {
+  for (const manifest of [{ copy: ['/documentation'] }, { copy: ['\\documentation'] }, { copy: 'documentation' }, { copy: ['documentation', 5] }, { copy: ['documentation'], extra: 1 }]) {
+    const p = project(Q11_MORE);
+    setup(p.dev, JSON.stringify(manifest));
+    fs.mkdirSync(path.join(p.dev, 'documentation'));
+    fs.writeFileSync(path.join(p.dev, 'documentation', 'notes.md'), '# notes');
+    fs.mkdirSync(path.join(p.spike, 'documentation'));
+    fs.writeFileSync(path.join(p.spike, 'documentation', 'notes.md'), '# notes');
+    const r = run(p.spike);
+    assert.strictEqual(r.code, 2, `${JSON.stringify(manifest)}: ${r.err}`);
+    assert.strictEqual(fs.readFileSync(path.join(p.spike, 'documentation', 'notes.md'), 'utf8'), '# notes');
+  }
+  for (const manifest of [{ copy: '.env' }, { copy: ['.env', 5] }]) {
+    const p = project(Q11_MORE);
+    setup(p.dev, JSON.stringify(manifest));
+    fs.writeFileSync(path.join(p.dev, '.env'), 'A=1');
+    fs.writeFileSync(path.join(p.spike, '.env'), 'A=1');
+    assert.match(run(p.spike).err, /\(\.env\)/, JSON.stringify(manifest));
+    assert.ok(fs.existsSync(path.join(p.spike, '.env')));
+  }
+  const ok = project(Q11_MORE);
+  setup(ok.dev, JSON.stringify({ copy: ['certs/', 'a\\b'], run: [] }));
+  assert.strictEqual(copiedItems(ok.dev), 'certs|a/b', 'a valid manifest: a folder\'s trailing slash and backslashes are fine');
+});
+
+test('real PowerShell (Dexter Q11-5): an item with an empty, "." or ".." segment is dropped', { skip }, () => {
+  const p = project(Q11_IGNORE);
+  setup(p.dev, JSON.stringify({ copy: ['a//b', 'a/./b', 'a/../b', 'ok/x'] }));
+  assert.strictEqual(copiedItems(p.dev), 'ok/x');
+});
+
+test('real PowerShell (Dexter Q11-4): a file git lists on its own inside a copied folder does not block', { skip }, () => {
+  const p = projectWith(Q11_MORE, { 'certs/README.md': 'tracked' });
+  setup(p.dev, JSON.stringify({ copy: ['certs'] }));
+  fs.writeFileSync(path.join(p.dev, 'certs', 'a.pem'), 'KEY');
+  fs.writeFileSync(path.join(p.spike, 'certs', 'a.pem'), 'KEY');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 0, r.err);
+  assert.ok(!fs.existsSync(p.spike));
+});
+
+test('real PowerShell (Dexter Q11-6): names compare ordinally: "node_modules" + a soft hyphen is another name and blocks', { skip }, () => {
+  const p = project('node_modules*\n');
+  git(p.dev, 'config', 'core.quotePath', 'false');
+  const lookAlike = path.join(p.spike, 'node_modules­');
+  fs.mkdirSync(lookAlike);
+  fs.writeFileSync(path.join(lookAlike, 'mine.txt'), 'a person\'s files');
+  const r = run(p.spike);
+  assert.strictEqual(r.code, 2, r.err);
+  assert.strictEqual(fs.readFileSync(path.join(lookAlike, 'mine.txt'), 'utf8'), 'a person\'s files');
+});

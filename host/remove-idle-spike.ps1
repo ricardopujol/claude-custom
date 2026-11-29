@@ -9,10 +9,10 @@
       - it does not hold -Branch now (another branch, or a detached HEAD with commits that would be lost), or -Branch is not spike/*;
       - it has uncommitted or untracked files (Get-WorktreeChanges), another worktree inside it (Get-NestedWorktrees), or a
         gitignored file or folder that is not a directory link and cannot be made again (notes, documentation, a .env: git worktree
-        remove would delete them without a word). What CAN be made again is allowed (PR #270 Q11, Miguel N1; Get-RemakeableNames):
+        remove would delete them without a word). What CAN be made again is allowed (PR #270 Q11, Miguel N1):
         a top-level node_modules or .venv folder, and exactly the items dev\.claude-custom\worktree-setup.json "copy" puts into a new
-        worktree (read now; a list that cannot be read allows node_modules and .venv only). Matched by exact name, case-insensitive;
-        a folder holding a copied item is allowed only when every ignored file in it is a copied item;
+        worktree (read as setup reads it; a manifest setup would refuse allows node_modules and .venv only). The rules are in
+        host\remove-idle-spike-rules.ps1; any allowed folder with a git repository inside it still blocks;
       - it is `git worktree lock`ed;
       - something is using it (Test-FolderFree, with the skill's grace): on a busy folder git deletes files first and fails after.
     Then every directory link in it is unlinked first (Remove-DirectoryLinks: git follows a junction and would empty its target, such
@@ -35,64 +35,9 @@ $ErrorActionPreference = 'Stop'
 
 function Write-Refusal([string]$Text) { [Console]::Error.WriteLine($Text); exit 2 }
 
-# PR #270 Q11: the worktree-relative items (forward slashes, no trailing slash) that worktree-setup.json copies into a new worktree.
-# Only plain relative strings; one that is rooted or climbs (..) is dropped. A file that cannot be read or parsed gives none.
-function Get-CopiedItems([string]$DevPath) {
-    try {
-        $cfg = Get-Content -LiteralPath (Join-Path $DevPath '.claude-custom\worktree-setup.json') -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
-    } catch { return @() }
-    if ($null -eq $cfg -or $null -eq $cfg.PSObject.Properties['copy']) { return @() }
-    return @(@($cfg.copy) | Where-Object { $_ -is [string] -and $_.Trim() } | ForEach-Object { $_.Trim().Replace('\', '/').Trim('/') } | Where-Object {
-        $parts = $_ -split '/'
-        $_ -and -not [IO.Path]::IsPathRooted($_) -and -not ($parts | Where-Object { $_ -eq '..' -or $_ -eq '.' -or -not $_ })
-    })
-}
-
-# PR #270 Q11: is this gitignored entry (as `git ls-files --directory` prints it, relative, a folder ending in /) one that can be made
-# again? Case-insensitive, exact names only.
-function Test-Remakeable([string]$Root, [string]$Entry, [string[]]$Copied) {
-    $rel = $Entry.TrimEnd('/')
-    $isDir = $Entry.EndsWith('/')
-    if ($isDir -and $rel -notmatch '/' -and @('node_modules', '.venv') -contains $rel) { return $true }    # top level only
-    if ($Copied -contains $rel) { return $true }
-    if (-not $isDir) { return $false }
-    $prefix = "$rel/"
-    if (-not ($Copied | Where-Object { $_.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) })) { return $false }
-    # A folder that holds a copied item: every ignored file in it must be a copied item (or inside a copied folder)
-    $r = Invoke-GitRaw $Root @('ls-files', '--others', '--ignored', '--exclude-standard', '--', $rel)
-    if ($r.exit -ne 0) { return $false }
-    $files = @($r.out -split "`n" | ForEach-Object { $_.TrimEnd("`r").Trim('"') } | Where-Object { $_ })
-    foreach ($f in $files) {
-        $inside = $Copied -contains $f -or ($Copied | Where-Object { $f.StartsWith("$_/", [StringComparison]::OrdinalIgnoreCase) })
-        if (-not $inside) { return $false }
-    }
-    return $true
-}
-
-# PR #270 Dexter Q11-1: a git repository (a `.git` folder or file: a clone, a worktree of another repo) anywhere inside a folder that
-# may go holds work that cannot be made again (`pip install -e git+...` clones into .venv\src\<pkg>; `--directory` shows only .venv/).
-# Walks the folder without following links (they are unlinked before the removal). Returns $null, or
-# @{ Kind = 'git' | 'unreadable'; Path = <full path> } for the first one found (a folder that cannot be listed is not known to be free
-# of one).
-function Find-NestedGit([string]$Dir) {
-    $top = Get-Item -LiteralPath $Dir -Force -ErrorAction SilentlyContinue
-    if (-not $top -or -not $top.PSIsContainer -or ($top.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $null }
-    $stack = New-Object System.Collections.Stack
-    $stack.Push($top)
-    while ($stack.Count) {
-        $d = $stack.Pop()
-        try { $kids = $d.GetFileSystemInfos() } catch { return @{ Kind = 'unreadable'; Path = $d.FullName } }
-        foreach ($c in $kids) {
-            if ([string]::Equals($c.Name, '.git', [StringComparison]::OrdinalIgnoreCase)) { return @{ Kind = 'git'; Path = $c.FullName } }
-            if ($c.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
-            if ($c -is [IO.DirectoryInfo]) { $stack.Push($c) }
-        }
-    }
-    return $null
-}
-
 try {
     . (Join-Path $ScriptsDir 'Worktree.ps1')
+    . (Join-Path $PSScriptRoot 'remove-idle-spike-rules.ps1')    # Get-CopiedItems, Test-Remakeable, Find-NestedGit (PR #270 Q11)
     $full = [IO.Path]::GetFullPath($Path).TrimEnd('\')
     if (-not (Test-Path -LiteralPath $full -PathType Container)) { [Console]::Out.WriteLine("already removed: $full"); exit 0 }
     if (-not $Branch.StartsWith('spike/')) { Write-Refusal "it is not a spike/* branch" }
