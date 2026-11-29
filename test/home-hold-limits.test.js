@@ -23,7 +23,7 @@ function rig(over = {}) {
     windowless: async () => {
       s.reads++;
       if (s.fail) throw new Error('powershell timed out');
-      return { windowless: [], running: [{ cwd: 'C:\\b\\dev' }], verified: true };
+      return { windowless: [], running: [{ cwd: 'C:\\b\\dev' }], told: true };
     },
     projectOf, exists: () => true, keyOf, labelOf,
     push: () => { s.pushes++; },
@@ -78,7 +78,7 @@ test('R2: a refresh in flight when Home closes holds nothing new when it lands',
   t.c.closed();
   t.s.windows = [win('C:\\a')];                       // b's window closes while Home is closed
   await flush();
-  land({ windowless: [], running: [{ cwd: 'C:\\b\\dev' }], verified: true });
+  land({ windowless: [], running: [{ cwd: 'C:\\b\\dev' }], told: true });
   await r;
   for (let i = 0; i < 4; i++) await flush();
   assert.strictEqual(t.timers.length, 0, 'no hold, no timer');

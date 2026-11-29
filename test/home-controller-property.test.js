@@ -35,7 +35,7 @@ const op = fc.oneof(
 );
 
 async function play(ops) {
-  const s = { time: 1000, windows: new Set(), running: new Set(), listed: new Set(), verified: true, removed: [] };
+  const s = { time: 1000, windows: new Set(), running: new Set(), listed: new Set(), told: true, removed: [] };
   // the facts behind each push: a key's version moves with every op on it, the epoch with Home hidden or shown
   const ver = Object.fromEntries(NAMES.map((k) => [k, 0]));
   let epoch = 0;
@@ -52,11 +52,12 @@ async function play(ops) {
     windows: () => NAMES.filter((k) => s.windows.has(k)).map((k) => ({ root: root(k), label: k, tabs: 1, needs: 0, lanes: [] })),
     windowless: async () => {
       const rows = (set) => [...set].map((k) => ({ cwd: `${root(k)}\\dev` }));
-      // an unverified read is an OS timeout: host/background-hosts.js answers rows [] unverified
+      // an unverified read is an OS timeout: host/background-hosts.js answers rows [] with every claim a doubt (sessionFacts: every
+      // running project unknown); every other read lists the facts
       const verified = s.verified;
       s.verified = true;                              // one read answers unverified, whichever read it is
-      if (!verified) return { windowless: [], running: [], verified: false };
-      return { windowless: rows(s.listed), running: rows(s.running), verified: true };
+      if (!verified) return { windowless: [], running: [], unknown: rows(s.running), told: true };
+      return { windowless: rows(s.listed), running: rows(s.running), unknown: [], told: true };
     },
     projectOf, exists: () => true, keyOf, labelOf,
     push: (p) => {
@@ -102,13 +103,14 @@ test('property (Dexter 7): between any two pushes, the Open now cards in both ke
       const pb = pushes[i];
       const a = pa.keys;
       const b = pb.keys;
-      // a card that is live at both pushes, with nothing about it changed and Home shown throughout, is in both (an unverified read
-      // or a tick never drops it: Dexter 1)
-      if (pa.epoch === pb.epoch) {
-        for (const k of a) {
-          const name = k.slice(3);
-          if (pa.live.has(k) && pb.live.has(k) && pa.ver[name] === pb.ver[name]) assert.ok(b.includes(k), `push ${i}: ${k} left: ${JSON.stringify(a)} -> ${JSON.stringify(b)}`);
-        }
+      // within one showing of Home only: while Home is closed or hidden nothing is held (Miguel Y3, a design question), so a card
+      // held when Home hides may come back at the end
+      if (pa.epoch !== pb.epoch) continue;
+      // a card that is live at both pushes, with nothing about it changed, is in both (an unverified read or a tick never drops it:
+      // Dexter 1)
+      for (const k of a) {
+        const name = k.slice(3);
+        if (pa.live.has(k) && pb.live.has(k) && pa.ver[name] === pb.ver[name]) assert.ok(b.includes(k), `push ${i}: ${k} left: ${JSON.stringify(a)} -> ${JSON.stringify(b)}`);
       }
       const stayed = b.filter((k) => a.includes(k));
       assert.deepStrictEqual(stayed, a.filter((k) => b.includes(k)), `push ${i}: ${JSON.stringify(a)} -> ${JSON.stringify(b)}`);
@@ -119,6 +121,6 @@ test('property (Dexter 7): between any two pushes, the Open now cards in both ke
 
 test('Dexter 1, as a fixed sequence: a card windowless at a verified read stays through an unverified one', async () => {
   const pushes = await play([{ op: 'open', k: 'a' }, { op: 'close', k: 'a', runsOn: true }, { op: 'lists', k: 'a' },
-    { op: 'read', verified: true }, { op: 'read', verified: false }]);
+    { op: 'read', told: true }, { op: 'read', told: false }]);
   assert.deepStrictEqual(pushes.slice(-2).map((x) => x.keys), [['c:\\a'], ['c:\\a']]);
 });

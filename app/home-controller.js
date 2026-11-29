@@ -107,20 +107,31 @@ function windowFacts(projectWindows, needsYouKeys) {
 }
 
 /**
- * The sessions facts one host-list read gives Home (main's homeSessionRows): { windowless, running, verified }, each row { cwd }.
- * `running` is every host, with a window or not (O1's hold). `verified` (PR #269 Dexter 1) is the read's own flag
- * (host/background-hosts.js), AND every row's window count was read: a count that timed out is null, and a null is never a 0.
- *   list         listBackground()'s { rows, verified }
+ * The sessions facts one host-list read gives Home (main's homeSessionRows): { windowless, running, unknown, told }, each row { cwd }.
+ * `running` is every host, with a window or not (O1's hold). PR #269 Dexter 1: what the read is unsure of keeps its last facts, by
+ * the rule Stop already uses (app/home-actions.js: a doubt counts against the folder it names):
+ *   unknown   the folders of the read's doubts (host/background-hosts.js), and of every row whose window count could not be read
+ *             (null, never a 0): those projects keep the cards' last facts, everything else follows the read
+ *   told      false when the read is unverified and a doubt names no folder (or there is no doubt to go on): nothing changes
+ * Measured on Raider: every read carried one doubt about another install's host, so "unverified means nothing" froze Home.
+ *   list         listBackground()'s { rows, verified, doubts }
  *   modelOf      list -> { items: [{ row }] } (main's backgroundModelOf)
  *   windowlessOf model -> the windowless items (app/tray-model.js windowlessItems)
  */
 function sessionFacts(list, modelOf, windowlessOf) {
-  const rows = isObj(list) && Array.isArray(list.rows) ? list.rows : [];
-  const verified = isObj(list) && list.verified === true && rows.every((r) => isObj(r) && isCount(r.windows));
-  const m = modelOf(isObj(list) ? list : { rows: [], verified: false });
+  if (!isObj(list)) return { windowless: [], running: [], unknown: [], told: false };
+  const rows = Array.isArray(list.rows) ? list.rows : [];
+  const doubts = Array.isArray(list.doubts) ? list.doubts : [];
+  const named = (d) => isObj(d) && typeof d.cwd === 'string' && d.cwd;
+  const told = list.verified === true || (doubts.length > 0 && doubts.every(named));
+  const m = modelOf(list);
   const cwds = (items) => (Array.isArray(items) ? items : []).filter((it) => it && isObj(it.row) && typeof it.row.cwd === 'string')
     .map((it) => ({ cwd: it.row.cwd }));
-  return { windowless: cwds(windowlessOf(m)), running: cwds(m && m.items), verified };
+  const unknown = [
+    ...(list.verified === true ? [] : doubts.filter(named).map((d) => ({ cwd: d.cwd }))),
+    ...rows.filter((r) => isObj(r) && typeof r.cwd === 'string' && !isCount(r.windows)).map((r) => ({ cwd: r.cwd })),
+  ];
+  return { windowless: cwds(windowlessOf(m)), running: cwds(m && m.items), unknown, told };
 }
 
 const pathsOf = (list, field) => JSON.stringify((Array.isArray(list) ? list : []).map((x) => (isObj(x) ? x[field] : null)));
@@ -277,13 +288,16 @@ function createHomeController(deps) {
         // a held slot is weighed against when the read STARTED (build); a failed read keeps the last list and releases nothing
         // a list (the windowless rows), or { windowless, running } (O1: every running host too, so a hold knows a session ended)
         reads.push(Promise.resolve().then(windowless).then((w) => {
-          // PR #269 Dexter 1: an unverified read (an OS timeout: rows [] unverified, or a window count that could not be read) is
-          // "not told", as a failed read: the last verified facts stand, so no card changes its place and no hold is let go
-          if (isObj(w) && w.verified !== true) { log('[main] home: the sessions read was not verified; the last facts stand'); return; }
+          // PR #269 Dexter 1: a read that tells nothing (sessionFacts `told` false) is a failed read: the last facts stand. A project the
+          // read is unsure of (`unknown`: a doubt names it, or its window count timed out) keeps its last facts: its windowless rows
+          // stay, and it counts as running, so no card changes its place and no hold is let go on a guess.
+          if (isObj(w) && w.told !== true) { log('[main] home: the sessions read told nothing; the last facts stand'); return; }
           const list = Array.isArray(w) ? w : isObj(w) && Array.isArray(w.windowless) ? w.windowless : null;
           if (list === null) return;
-          sessions = list;
-          runningKeys = isObj(w) && Array.isArray(w.running) ? keysOfRows(w.running) : null;
+          const unsure = isObj(w) ? keysOfRows(w.unknown) : new Set();
+          const keyOfRow = (r) => (isObj(r) && typeof r.cwd === 'string' && r.cwd ? sessionKeyOf(r.cwd, { projectOf, keyOf }) : null);
+          sessions = [...list.filter((r) => !unsure.has(keyOfRow(r))), ...sessions.filter((r) => unsure.has(keyOfRow(r)))];
+          runningKeys = isObj(w) && Array.isArray(w.running) ? new Set([...keysOfRows(w.running), ...unsure]) : null;
           sessionsAt = now();
           sessionsReadFrom = from;
         }, (err) => log(`[main] home: the windowless sessions read failed: ${err && err.message}`)));
