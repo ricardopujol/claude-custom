@@ -93,6 +93,25 @@ function laneFormHtml(form) {
     + '<button data-act="lane-create">Create</button><button data-act="lane-cancel">Cancel</button></div>';
 }
 
+// W-PR2 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md W4, W5): main's cleanup lines for this card, then each idle spike's question
+// with Remove / Keep, naming the spike by its path. Nothing when there is nothing to say.
+function cleanupHtml(c) {
+  const l = c && c.cleanup && typeof c.cleanup === 'object' ? c.cleanup : null;
+  if (!l) return '';
+  const texts = (list) => (Array.isArray(list) ? list.filter((t) => typeof t === 'string' && t) : []);
+  const removed = texts(l.removed).map((t) => `<div class="cleanup-line removed">${esc(t)}</div>`);
+  const blocked = texts(l.blocked).map((t) => `<div class="cleanup-line blocked">${esc(t)}</div>`);
+  const spikes = (Array.isArray(l.spikes) ? l.spikes : []).filter((x) => x && typeof x.path === 'string' && typeof x.text === 'string')
+    // PR #270 Miguel Y2: while a Remove or Keep runs for it (main's `pending`), the question shows with no buttons
+    .map((x) => `<div class="spike"><span class="spike-question">${esc(x.text)}</span>`
+      + (x.pending === true ? ''
+        : `<button data-act="spike-remove" data-lane="${esc(x.path)}" class="danger">Remove</button>`
+        + `<button data-act="spike-keep" data-lane="${esc(x.path)}">Keep</button>`)
+      + '</div>');
+  const all = [...removed, ...blocked, ...spikes];
+  return all.length === 0 ? '' : `<div class="cleanup">${all.join('')}</div>`;
+}
+
 function cardHtml(c, now, ui) {
   const u = ui && typeof ui === 'object' ? ui : {};
   const needs = isCount(c.needs) && c.needs > 0;
@@ -106,6 +125,7 @@ function cardHtml(c, now, ui) {
     + `<div class="root">${esc(c.root)}</div>`
     + `<div class="status"><span class="state">${esc(stateText(c))}</span>${used ? `<span class="used">${esc(used)}</span>` : ''}</div>`
     + lanes
+    + cleanupHtml(c)
     + below(c, u)
     + (u.notes && typeof u.notes[c.key] === 'string' ? `<div class="card-note" role="status">${esc(u.notes[c.key])}</div>` : '')
     + '</div>';
@@ -156,7 +176,7 @@ function clickTarget(el) {
   const action = btn.getAttribute('data-act');
   const key = card.getAttribute('data-key');
   if (!action || !key) return null;
-  return action === 'lane' ? { action, key, lane: btn.getAttribute('data-lane') } : { action, key };
+  return action === 'lane' || action === 'spike-remove' || action === 'spike-keep' ? { action, key, lane: btn.getAttribute('data-lane') } : { action, key };
 }
 
 // What a record edit says when main refused it (PR #263 Miguel Y3): "<name> was not removed: <main's reason>."
@@ -218,12 +238,15 @@ function start(doc, home) {
       tpl.innerHTML = cardHtml(c, last.now, ui);
       const fresh = tpl.content.firstElementChild;
       if (old && ui.forms[c.key] && old.querySelector('.lane-form')) {
-        const swap = (sel) => {
+        // a part new to the kept card goes where a fresh render puts it: before `before` when that is there (PR #270 Miguel G7)
+        const swap = (sel, before) => {
           const a = old.querySelector(sel);
           const b = fresh.querySelector(sel);
-          if (a && b) a.replaceWith(b); else if (a) a.remove(); else if (b) old.appendChild(b);
+          const at = before ? old.querySelector(before) : null;
+          if (a && b) a.replaceWith(b); else if (a) a.remove(); else if (b && at) at.before(b); else if (b) old.appendChild(b);
         };
         swap('.status');
+        swap('.cleanup', '.lane-form');
         swap('.card-note');
         old.className = fresh.className;
         return old;
@@ -343,6 +366,19 @@ function start(doc, home) {
     if (pageAct(t, c)) return;
     const name = c ? c.label : 'The project';
     notice.textContent = '';
+    if (t.action === 'spike-remove' || t.action === 'spike-keep') {
+      // W-PR2: main checks again and answers; a refusal is said on the card, word for word
+      const offer = c && c.cleanup && Array.isArray(c.cleanup.spikes) ? c.cleanup.spikes.find((x) => x && x.path === t.lane) : null;
+      const branch = offer && typeof offer.branch === 'string' ? offer.branch : 'The spike';
+      delete ui.notes[t.key];
+      Promise.resolve(home.act(t)).then((r) => r, () => null).then((r) => {
+        if (r && r.ok === true) return;
+        const why = r && typeof r.error === 'string' && r.error ? r.error.replace(/\.+$/, '') : 'no answer';
+        ui.notes[t.key] = `${branch} was not ${t.action === 'spike-remove' ? 'removed' : 'kept'}: ${why}.`;
+        render();
+      });
+      return;
+    }
     // said from main's answer, never before it (PR #263 Miguel Y3): act is an invoke
     Promise.resolve(home.act(t)).then((r) => {
       if (r && r.ok === true) {
@@ -356,7 +392,7 @@ function start(doc, home) {
   doc.getElementById('choose').addEventListener('click', () => home.act({ action: 'choose-folder' }));
 }
 
-const API = { cardsHtml, summaryText, usedText, stateText, clickTarget, start };
+const API = { cleanupHtml, cardsHtml, summaryText, usedText, stateText, clickTarget, start };
 
 if (typeof module !== 'undefined' && module.exports) module.exports = API;
 else {
