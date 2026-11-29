@@ -6,7 +6,7 @@
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const { createHomeController, pagePayload, EMPTY_TEXT, WIRED_ACTIONS } = require('../app/home-controller');
+const { createHomeController, pagePayload, EMPTY_TEXT, WIRED_ACTIONS, LEAVE_READS_MS, LEAVE_HOLD_MS } = require('../app/home-controller');
 
 const keyOf = (p) => (typeof p === 'string' && p ? p.replace(/[\\/]+$/, '').toLowerCase() : null);
 const labelOf = (root) => String(root).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
@@ -426,3 +426,173 @@ test('before any push the page asks: model() answers the last payload, or the bu
   assert.deepStrictEqual(t.c.model().cards.map((c) => c.key), ['c:\\a', 'c:\\b']);
   await flush();
 });
+
+// ---- O1: "Open now" (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md): main keeps the entry order from build to build ------------------
+
+const win = (root) => ({ root, label: root.split('\\').pop(), tabs: 1, needs: 0, lanes: [] });
+const openKeys = (p) => p.cards.filter((c) => c.section === 'open').map((c) => c.key);
+
+test('O1: the page gets each card\'s section; Open now keeps its order of entry whatever order the windows are listed in', () => {
+  const t = rig();
+  t.s.record = { projects: [{ root: 'C:\\a', lastOpened: 20 }, { root: 'C:\\b', lastOpened: 10 }, { root: 'C:\\c', lastOpened: 5 }], pins: ['C:\\c'], removed: [] };
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a'], 'a joins the end');
+  t.s.windows = [win('C:\\c'), win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a', 'c:\\c'], 'a pinned card that opens joins the end too');
+  assert.deepStrictEqual(t.last().cards.map((c) => c.section), ['open', 'open', 'open']);
+  t.s.windows = [win('C:\\c'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(t.last().cards.map((c) => [c.key, c.section]), [['c:\\b', 'open'], ['c:\\c', 'open'], ['c:\\a', 'other']]);
+});
+
+test('O1: the filter never changes the kept order (the order is built from every card, not the shown ones)', () => {
+  const t = rig();
+  t.s.windows = [win('C:\\a')];
+  t.c.sync();
+  t.c.act({ action: 'filter', text: 'b' });
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.c.act({ action: 'filter', text: '' });
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+});
+
+test('O1: a window that closed while its sessions run keeps its place: main reads the sessions again and holds the slot meanwhile', async () => {
+  const deferred = [];
+  const t = rig({ defer: (fn) => deferred.push(fn) });
+  t.s.record = { projects: [{ root: 'C:\\a', lastOpened: 1 }, { root: 'C:\\b', lastOpened: 1 }, { root: 'C:\\c', lastOpened: 1 }], pins: [], removed: [] };
+  await t.c.refresh({ force: true });
+  t.s.windows = [win('C:\\a'), win('C:\\b'), win('C:\\c')];
+  t.c.sync();
+  const reads = t.s.windowlessReads;
+  t.s.windows = [win('C:\\a'), win('C:\\c')];
+  t.s.windowless = [{ cwd: 'C:\\b\\dev' }];      // b's sessions run on; the cached list does not know yet
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c'], 'until the read, b shows closed');
+  assert.strictEqual(deferred.length, 1, 'a read of the sessions is queued');
+  deferred.shift()();
+  await flush(); await flush();
+  assert.strictEqual(t.s.windowlessReads, reads + 1, 'the sessions were read again (they were fresh by the clock)');
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b', 'c:\\c'], 'b is back in its own slot, not at the end');
+  assert.strictEqual(t.last().cards.find((c) => c.key === 'c:\\b').state, 'windowless');
+});
+
+test('O1: a host that lists itself windowless a moment late still gets its slot back: one more read LEAVE_HOLD_MS after the close', async () => {
+  const deferred = [];
+  const timers = [];
+  const t = rig({ defer: (fn) => deferred.push(fn), later: (ms, fn) => timers.push([ms, fn]) });
+  await t.c.refresh({ force: true });
+  t.s.windows = [win('C:\\a'), win('C:\\b'), win('C:\\c')];
+  t.c.sync();
+  t.s.windows = [win('C:\\a'), win('C:\\c')];
+  t.c.sync();
+  deferred.shift()();
+  await flush(); await flush();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c'], 'the first read did not see b yet');
+  assert.deepStrictEqual(timers.map(([ms]) => ms), [...LEAVE_READS_MS], 'the later reads are queued');
+  assert.strictEqual(LEAVE_HOLD_MS, LEAVE_READS_MS[LEAVE_READS_MS.length - 1]);
+  let reads = t.s.windowlessReads;
+  t.s.time += LEAVE_READS_MS[0];
+  timers.shift()[1]();
+  await flush(); await flush();
+  assert.strictEqual(t.s.windowlessReads, reads + 1, 'read again');
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\c'], 'still not seen, still held');
+  t.s.windowless = [{ cwd: 'C:\\b\\dev' }];
+  t.s.time += LEAVE_READS_MS[1] - LEAVE_READS_MS[0];
+  timers.shift()[1]();
+  await flush(); await flush();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b', 'c:\\c'], 'b is back in its own slot');
+  reads = t.s.windowlessReads;
+  t.s.windows = [win('C:\\a'), win('C:\\c')];
+  t.c.sync();
+  assert.strictEqual(timers.length, 0, 'nothing left: no new read queued');
+});
+
+test('O1: a later read is skipped when no slot is held any more', async () => {
+  const timers = [];
+  const t = rig({ defer: () => {}, later: (ms, fn) => timers.push(fn) });
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\a')];
+  t.c.sync();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();                                      // b came back: its slot is released
+  const reads = t.s.windowlessReads;
+  for (const fn of timers) fn();
+  await flush(); await flush();
+  assert.strictEqual(t.s.windowlessReads, reads, 'no powershell for a slot nobody holds');
+});
+
+test('O1: a window that closed with no session left loses its slot after the later read: it opens again at the end', async () => {
+  const deferred = [];
+  const timers = [];
+  const t = rig({ defer: (fn) => deferred.push(fn), later: (ms, fn) => timers.push([ms, fn]) });
+  await t.c.refresh({ force: true });
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  deferred.shift()();
+  await flush(); await flush();
+  t.s.time += LEAVE_READS_MS[0];
+  timers.shift()[1]();
+  await flush(); await flush();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'within the hold, a takes its own slot back');
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  t.s.time += LEAVE_HOLD_MS;
+  while (timers.length) timers.shift()[1]();
+  await flush(); await flush();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a']);
+});
+
+test('O1: a project opened again while its slot is held (within LEAVE_HOLD_MS) takes its own slot back', async () => {
+  const t = rig({ defer: () => {}, later: () => {} });
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\b')];
+  t.c.sync();
+  t.s.windows = [win('C:\\b'), win('C:\\a')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b']);
+});
+
+test('O1: track() (Home not open) keeps the order of entry and pushes nothing; it queues no read', () => {
+  const deferred = [];
+  const t = rig({ defer: (fn) => deferred.push(fn) });
+  t.s.windows = [win('C:\\b')];
+  t.c.track();
+  t.s.windows = [win('C:\\a'), win('C:\\b')];
+  t.c.track();
+  t.s.windows = [win('C:\\a')];
+  t.c.track();
+  t.s.windows = [win('C:\\b'), win('C:\\a')];
+  t.c.track();
+  assert.strictEqual(t.pushed.length, 0, 'nothing pushed');
+  assert.strictEqual(deferred.length, 0, 'no powershell while Home is not open');
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\a', 'c:\\b'], 'b closed and opened again after a: it is last');
+});
+
+test('O1: a windows read that throws keeps the kept order (the next good read finds every card in its place)', () => {
+  let fail = false;
+  let list = [win('C:\\b')];
+  const t = rig({ windows: () => { if (fail) throw new Error('gone'); return list; } });
+  t.c.sync();
+  list = [win('C:\\b'), win('C:\\a')];
+  t.c.sync();
+  fail = true;
+  t.c.sync();
+  fail = false;
+  list = [win('C:\\a'), win('C:\\b')];
+  t.c.sync();
+  assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a']);
+});
+

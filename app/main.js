@@ -1485,7 +1485,9 @@ function windowsChanged() {
   seenGate();
   if (trayController) trayController.sync();
   appLifecycle.syncRecord();
-  if (homeWindow.isOpen()) homeController.sync();     // Jiandu Home: a fresh model at every shell change (the strip push is stripPushed)
+  // Jiandu Home: a fresh model at every shell change (the strip push is stripPushed); while it is not open, the order of entry of its
+  // "Open now" is still kept (O1: documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md), with no push and no sessions read
+  if (homeWindow.isOpen()) homeController.sync(); else homeController.track();
 }
 
 // What every project window is handed (app/project-window.js). The Resources service, the tray and the lean/indexing units are read live.
@@ -1683,7 +1685,9 @@ function homeProbeApi() {
       const dom = w ? await page(`({ title: document.title, cards: [...document.querySelectorAll('.card')].map((c) => ({ key: c.dataset.key,
         cls: c.className, state: (c.querySelector('.state') || {}).textContent || '',
         ask: (c.querySelector('.confirm .question') || {}).textContent || null, note: (c.querySelector('.card-note') || {}).textContent || null,
-        form: !!c.querySelector('.lane-form') })), summary: document.getElementById('summary').textContent,
+        form: !!c.querySelector('.lane-form'), section: (c.closest('[data-section]') || { dataset: {} }).dataset.section || null })),
+        heads: [...document.querySelectorAll('[data-section]:not([hidden]) .section-head')].map((h) => h.textContent),
+        summary: document.getElementById('summary').textContent,
         empty: (document.querySelector('.empty') || {}).textContent || null, notice: document.getElementById('notice').textContent,
         filter: document.getElementById('filter').value, url: location.href, homeDisplay: typeof window.homeDisplay })`) : null;
       return { open: homeWindow.isOpen(), visible: homeWindow.isVisible(), focused: !!w && w.isFocused(), bounds: w ? w.getBounds() : null, dom };
