@@ -211,11 +211,12 @@
        stripRoom) reads this computed min-width, so the refit agrees. These rules must stay AFTER the base rule above. */
     #index { min-width: clamp(24px, calc(100vw - 641px), 150px); }
     body.frameless #index { min-width: clamp(24px, calc(100vw - 729px), 150px); }
-    /* Ricardo, 2026-12-01: "get rid of" the "N filed" counter, the ☾ Lean button and STOP ALL on the strip. Hidden, not deleted:
-       their code and IPC stay, so the change is one rule to undo. The lean chip (Back to normal) still shows when a /bedtime night
-       turns lean on, because it is the only way out. The budget above still counts the gone buttons' 183 px, so on a narrow
-       window the note form can shrink further than it must; nothing overlaps. */
-    #index-count, #lean-btn, #stop-all { display: none; }
+    /* Ricardo, 2026-12-01: "get rid of" the ☾ Lean button and STOP ALL on the strip ("just keep the 0 of filed": the "N filed"
+       counter stays). Hidden, not deleted: their code and IPC stay, so the change is one rule to undo. The lean chip (Back to
+       normal) still shows when a /bedtime night turns lean on, because it is the only way out. The budget above still counts the
+       gone buttons' 127 px (Lean 52 + Stop all 75), so on a narrow window the note form can shrink further than it must; nothing
+       overlaps. */
+    #lean-btn, #stop-all { display: none; }
     #index-note { flex: 1 1 auto; min-width: 0; height: 100%; border: 0; outline: none; background: transparent;
       color: var(--text); font: inherit; font-size: 12px; padding: 0; user-select: text; }
     #index-note::placeholder { color: var(--dim); }
