@@ -1452,9 +1452,12 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
         return { ok: true, on, attached: dbg.isAttached() };
       },
       // #62: press the strip's own Lean button / Back to normal (the click handler, not a shortcut around it).
+      // PR #271: the Lean button is hidden by CSS on purpose (Ricardo, 2026-12-01), so for it only its `hidden` attribute (the lean
+      // state paintLean sets) counts, not whether it is drawn. Back to normal must still be drawn.
       async stripLean(button) {
+        const drawnCheck = button === 'lean-btn' ? 'false' : '(b.offsetParent === null && !b.getClientRects().length)';
         const clicked = await win.webContents.executeJavaScript(
-          `(() => { const b = document.getElementById(${JSON.stringify(button)}); if (!b || b.hidden || (b.offsetParent === null && !b.getClientRects().length)) return false; b.click(); return true; })()`);
+          `(() => { const b = document.getElementById(${JSON.stringify(button)}); if (!b || b.hidden || ${drawnCheck}) return false; b.click(); return true; })()`);
         return { ok: clicked === true, clicked: clicked === true };
       },
       async quit(graceful) {
