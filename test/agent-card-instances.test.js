@@ -121,7 +121,7 @@ test('A11 S5: agent-card-display\'s header no longer says its counts are for a Ã
 test('A11 S8: the live roster card is drawn by activeCardHtml, which renderRoster calls per card', () => {
   const js = read('app/renderer.js');
   assert.match(js, /function activeCardHtml\(r, counts\) \{/);
-  assert.match(js, /paintAgents\(shown\.flatMap\(\(r\) => window\.agentStateDisplay\.instanceRows\(r\)\)\.map\(\(r\) => \(r\.explainer \? explainerCardHtml\(false\) : activeCardHtml\(r, counts\)\)\)\.join\(''\)\);/);
+  assert.match(js, /paintAgents\(shown\.flatMap\(\(r\) => window\.agentStateDisplay\.instanceRows\(r\)\)\.map\(\(r\) => \(r\.explainer \? explainerCardHtml\(false\) : activeCardHtml\(r, counts\)\)\)\.join\(''\) \+\s*visitorsHtml\(\)\);/);   // #205: then the visitors
 });
 
 // ---- PR #239 Miguel Y1 (A9): two cards on one face key each keep their own live video ----------------------------------------
