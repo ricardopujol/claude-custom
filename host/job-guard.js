@@ -236,6 +236,9 @@ function createJobGuard({ spawnFn = spawn, platform = process.platform, powershe
     s.outcome = o;
     if (s !== cur) return;
     try { onOutcome(o); } catch { /* the guard never breaks the host */ }
+    // An arm with a stop held is not an answer: the held KILL goes out in the same tick, and the wait goes on for ITS answer
+    // (KILLED, KILL-FAILED, the helper leaving) or the waiter's own bound (BACKLOG #230).
+    if (o === 'armed' && s.pendingKill) return;
     if (!WAITING.has(o)) for (const w of [...waiters]) w(o);
   }
   const running = (s) => !!s && !!s.child && s.child.exitCode === null && s.child.signalCode === null;
@@ -390,7 +393,8 @@ function createJobGuard({ spawnFn = spawn, platform = process.platform, powershe
 
   function disarm() { if (cur) release(cur, 'disarmed'); }
 
-  // Resolves with the outcome once no stop is waiting for an answer, or after ms, whichever is first.
+  // Resolves with the outcome once no stop is waiting for an answer, or after ms, whichever is first. A stop held before the arm is
+  // waited for through the arm until the KILL it becomes is answered, all inside the same ms (BACKLOG #230).
   function settled(ms) {
     const s = cur;
     if (!s || !WAITING.has(s.outcome)) return Promise.resolve(s ? s.outcome : null);

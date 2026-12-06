@@ -271,12 +271,11 @@ test('settled: an unanswered SENT stop is waited for until the answer, which wak
   assert.ok(Date.now() - t0 < 2000, `${Date.now() - t0} ms`);
 });
 
-// BACKLOG #230 (found by the #228 kill-test lane, NOT fixed here: product code): a stop held before the arm, and then sent AT the arm while the
-// host waits in leave(), is not waited for. setOutcome(s, 'armed') wakes the waiters ('armed' is not a waiting outcome), and sendKill
-// runs in the same tick, so leave's .then sees 'sent' and calls it 'kill-unanswered' about 2 ms after KILL went out. The host then
-// exits, and the helper dies with it (it is in libuv's kill-on-close job: PR #235 K4), so the KILL can be lost. Measured in memory
-// 2026-11-27: leave -> 'kill-unanswered' after 2 ms, KILLED arrived 200 ms later. Un-skip in the PR that fixes BACKLOG #230.
-test('leave: a held stop sent at the arm is waited for until its answer', { skip: 'BACKLOG #230: a held stop sent at the arm is not waited for by leave()' }, async () => {
+// BACKLOG #230: a stop held before the arm, and then sent AT the arm while the host waits in leave(), must be waited for. Before the
+// fix, setOutcome(s, 'armed') woke the waiters ('armed' is not a waiting outcome) and sendKill ran in the same tick, so leave's .then
+// saw 'sent' and called it 'kill-unanswered' about 2 ms after KILL went out; the host then exited, the helper died with it (libuv's
+// kill-on-close job: PR #235 K4), and the KILL could be lost. Measured in memory 2026-11-27: KILLED arrived 200 ms later.
+test('leave: a held stop sent at the arm is waited for until its answer', async () => {
   const h = fakeHelper();
   const { g } = guardWith(h, { timeoutMs: 5000 });
   let release;
@@ -289,6 +288,24 @@ test('leave: a held stop sent at the arm is waited for until its answer', { skip
   h.say('READY 5 1234');
   setTimeout(() => h.say('KILLED'), 100);
   assert.strictEqual(await lv, 'killed');
+});
+
+test('leave: a held stop sent at the arm and never answered is waited for until the bound, then said unanswered (#230)', async () => {
+  const h = fakeHelper();
+  const { g, lines } = guardWith(h, { timeoutMs: 5000 });
+  let release;
+  g.attach({ pid: 777, startOf: () => new Promise((r) => { release = r; }) });
+  assert.strictEqual(g.kill(), 'held');
+  const t0 = Date.now();
+  const lv = g.leave(300);
+  await tick();
+  release('1234');
+  await tick();
+  h.say('READY 5 1234');
+  assert.deepStrictEqual(h.stdin.written, ['START 1234\n', 'KILL\n'], 'the held stop went out at the arm');
+  assert.strictEqual(await lv, 'kill-unanswered');
+  assert.ok(Date.now() - t0 >= 250, `waited for the bound, not woken by the arm (${Date.now() - t0} ms)`);
+  assert.ok(lines.some((l) => /before the job answered the stop/.test(l)), lines.join('\n'));
 });
 
 test('settled: KILL-FAILED and a helper leaving also wake the wait at once', async () => {
