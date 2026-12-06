@@ -38,4 +38,6 @@ test('listDeps lists this install first, then the builds beside it', () => {
   const d = listDeps(own);
   assert.deepStrictEqual(d.installs(), [own, sib]);
   for (const k of ['identities', 'startTimes', 'windowCounts']) assert.strictEqual(typeof d[k], 'function', k);
+  // #240: the list tells a reused pid in another Windows session from a doubt only with the real session query.
+  assert.strictEqual(d.sessions, require('../host/proc-start').sessionIds);
 });

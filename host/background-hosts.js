@@ -34,12 +34,14 @@
  * offered on a guess.
  *
  * `verified: false` means some host may be missing: the OS couldn't be asked,
- * a live pid's start time couldn't be read, or an install couldn't be listed.
+ * a live pid's start time couldn't be read (unless it runs in another Windows
+ * session: a reused pid, #240), or an install couldn't be listed.
  * `windows` is the OS's count (host/window-count.js), null when it couldn't
  * tell -- NEVER 0 for "unknown".
  *
  * deps: installs() -> [path], identities(install) -> [{ port, parsed }],
- *       startTimes(pids) -> Map|null, windowCounts([{pid, port}]) -> Map|null
+ *       startTimes(pids) -> Map|null, windowCounts([{pid, port}]) -> Map|null,
+ *       sessions(pids) -> { own, of: Map }|null (optional; without it, every unreadable start stays a doubt)
  */
 
 const fs = require('fs');
@@ -73,6 +75,24 @@ function claimOf(install, port, parsed) {
   if (parsed.side === true) claim.side = true;
   if (parsed.kind === 'shell') claim.kind = 'shell';
   return claim;
+}
+
+/**
+ * The claims whose live pid had an unreadable start that are STILL doubts (#240). A host runs in the Windows session of
+ * the person who started it, so a pid in ANOTHER session is a reused pid (measured 2026-12-06: a dead dev host's pid 2552
+ * held by a svchost in session 0, start unreadable, kept every read unverified for the whole boot). Only a proven other
+ * session drops one; no `deps.sessions`, a failed or thrown query, or any session that isn't an integer keeps it a doubt.
+ *   deps.sessions(pids) -> { own: int, of: Map pid -> int|null } | null   (host/proc-start.js sessionIds)
+ */
+async function notReusedElsewhere(unreadable, deps) {
+  if (unreadable.length === 0 || typeof deps.sessions !== 'function') return unreadable;
+  let s;
+  try { s = await deps.sessions([...new Set(unreadable.map(c => c.pid))]); } catch { return unreadable; }
+  if (!s || !Number.isInteger(s.own) || !(s.of instanceof Map)) return unreadable;
+  return unreadable.filter((c) => {
+    const sid = s.of.get(c.pid);
+    return !(Number.isInteger(sid) && sid !== s.own);
+  });
 }
 
 async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
@@ -119,11 +139,12 @@ async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
   }
 
   const byPid = new Map();
+  const unreadableStart = [];
   for (const c of claims) {
     if (!starts.has(c.pid)) continue;                  // not running
     const os = starts.get(c.pid);
     const osMs = filetimeToMs(os);
-    if (osMs === null) { doubts.push({ install: c.install, cwd: c.cwd }); continue; } // running, start unreadable
+    if (osMs === null) { unreadableStart.push(c); continue; }    // running, start unreadable: settled below
     const exact = c.exactStart !== undefined;
     if (exact ? os !== c.exactStart : osMs > c.startedAt) continue;   // a reused pid
     const own = samePath(c.install, ownInstall);
@@ -133,6 +154,7 @@ async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
     const keep = c.startedAt > seen.startedAt ? { ...c, processStartedAt: os, exact } : seen;
     byPid.set(c.pid, { ...keep, own: seen.own && own });
   }
+  doubts.push(...(await notReusedElsewhere(unreadableStart, deps)).map(c => ({ install: c.install, cwd: c.cwd })));
   const proven = [...byPid.values()];
   if (proven.length === 0) return { rows: [], verified: doubts.length === 0, doubts };
 

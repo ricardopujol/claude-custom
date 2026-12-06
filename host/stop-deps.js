@@ -11,7 +11,7 @@
 
 const path = require('path');
 const { installsBeside, identitiesIn } = require('./background-hosts');
-const { isAlive, startTimes } = require('./proc-start');
+const { isAlive, startTimes, sessionIds } = require('./proc-start');
 const { windowCount, windowCounts } = require('./window-count');
 const { readIdentity, readTokenFile } = require('./host-identity');
 const { sendControl } = require('./host-client');
@@ -24,6 +24,7 @@ function listDeps(installDir) {
     installs: () => installsBeside(installDir),
     identities: identitiesIn,
     startTimes,
+    sessions: sessionIds,
     windowCounts,
   };
 }

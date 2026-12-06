@@ -531,3 +531,68 @@ test('withoutHost on no list, a list with no rows, or a row that is no host give
   const noRows = { verified: false };
   assert.strictEqual(withoutHost(noRows, { pid: 1, port: 2, processStartedAt: '3' }), noRows);
 });
+
+// --- #240: a dead host's pid that Windows gave to a process in another session -----------------------------------------
+// MEASURED 2026-12-06 (Raider): dev\.harness\hosts\7787.json names pid 2552, a host started 2026-11-24. Pid 2552 is now a
+// svchost in session 0 (Services); its start time can't be read from this user, so every read was "unverified" for the
+// whole boot. A host runs in the session of the person who started it: a pid in ANOTHER session is a reused pid.
+const DEV = 'C:\Users\ricar\VibeCode\claude-custom\dev';
+function world240(sessions) {
+  const started = Date.parse('2026-11-24T22:28:00Z');
+  const { w, deps, calls } = world({
+    files: {
+      [OWN]: { 7701: { port: 7701, cwd: 'C:\proj', pid: 101, startedAt: 5000 } },
+      [DEV]: { 7787: { port: 7787, cwd: DEV, pid: 2552, startedAt: started, processStartedAt: ft(started - 400) } },
+    },
+    procs: new Map([[101, ft(4800)], [2552, null]]),
+  });
+  calls.sessions = [];
+  if (sessions !== undefined) {
+    deps.sessions = async (pids) => { calls.sessions.push(pids); return typeof sessions === 'function' ? sessions(pids) : sessions; };
+  }
+  return { w, deps, calls };
+}
+
+test('#240: a live pid with an unreadable start, in ANOTHER Windows session, is a reused pid: no row, no doubt', async () => {
+  const { deps, calls } = world240({ own: 2, of: new Map([[2552, 0]]) });
+  const r = await list(deps);
+  assert.deepStrictEqual(r.rows.map(x => x.pid), [101]);
+  assert.strictEqual(r.verified, true);
+  assert.deepStrictEqual(r.doubts, []);
+  assert.deepStrictEqual(calls.sessions, [[2552]], 'asked once, only about the pid whose start was unreadable');
+});
+
+test('#240: in OUR session, an unreadable start is still a doubt (it may be an elevated host of ours)', async () => {
+  const { deps } = world240({ own: 2, of: new Map([[2552, 2]]) });
+  const r = await list(deps);
+  assert.strictEqual(r.verified, false);
+  assert.deepStrictEqual(r.doubts, [{ install: DEV, cwd: DEV }]);
+});
+
+test('#240: sessions that could not be told stay a doubt: no query, a failed one, a thrown one, a missing pid or own session', async () => {
+  const cases = {
+    'no sessions dep': undefined,
+    'query failed': null,
+    'it throws': () => { throw new Error('boom'); },
+    'pid missing': { own: 2, of: new Map() },
+    'pid session null': { own: 2, of: new Map([[2552, null]]) },
+    'own session null': { own: null, of: new Map([[2552, 0]]) },
+    'own session a string': { own: '2', of: new Map([[2552, 0]]) },
+    'pid session a string': { own: 2, of: new Map([[2552, '0']]) },
+    'no map': { own: 2 },
+  };
+  for (const [name, answer] of Object.entries(cases)) {
+    const { deps } = world240(answer);
+    const r = await list(deps);
+    assert.strictEqual(r.verified, false, name);
+    assert.deepStrictEqual(r.doubts, [{ install: DEV, cwd: DEV }], name);
+    assert.deepStrictEqual(r.rows.map(x => x.pid), [101], name);
+  }
+});
+
+test('#240: sessions are never asked when every live start was readable', async () => {
+  const { deps, calls } = world240({ own: 2, of: new Map() });
+  deps.startTimes = async pids => new Map(pids.filter(p => p === 101).map(p => [p, ft(4800)]));
+  await list(deps);
+  assert.deepStrictEqual(calls.sessions, []);
+});

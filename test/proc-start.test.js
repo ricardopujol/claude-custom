@@ -312,3 +312,44 @@ test('REAL powershell: a killed process whose handle is still HELD (a corpse Win
     try { holder.kill(); } catch { /* gone */ }
   }
 });
+
+// --- #240: Windows session ids, to tell a reused pid in another session (a service) from a host of ours ------------------
+const { sessionIds } = require('../host/proc-start');
+
+test('sessionIds parses "<pid> <session>" lines and the query\'s own session ("SELF <session>")', async () => {
+  const { exec } = fakeExec({ stdout: '2552 0\r\n101 2\r\nSELF 2\r\nEND\r\n' });
+  const s = await sessionIds([2552, 101], opts({ exec }));
+  assert.strictEqual(s.own, 2);
+  assert.deepStrictEqual([...s.of], [[2552, 0], [101, 2]]);
+});
+
+test('sessionIds: a pid not running is absent; junk, a BOM and pids nobody asked about are ignored', async () => {
+  const bom = String.fromCharCode(0xfeff);
+  const { exec } = fakeExec({ stdout: `${bom}WARNING: x\n77 1\n12 x\n12 3\nSELF 3\nEND\n` });
+  const s = await sessionIds([12, 99], opts({ exec }));
+  assert.deepStrictEqual([...s.of], [[12, 3]]);
+  assert.strictEqual(s.own, 3);
+});
+
+test('sessionIds is null when it could not ask: no END, no SELF, a failed exec, off Windows', async () => {
+  assert.strictEqual(await sessionIds([12], opts(fakeExec({ stdout: '12 0\nSELF 2\n' }))), null);
+  assert.strictEqual(await sessionIds([12], opts(fakeExec({ stdout: '12 0\nEND\n' }))), null);
+  assert.strictEqual(await sessionIds([12], opts(fakeExec({ reject: new Error('timeout') }))), null);
+  const off = fakeExec({ stdout: 'SELF 1\nEND\n' });
+  assert.strictEqual(await sessionIds([12], { platform: 'linux', exec: off.exec }), null);
+  assert.strictEqual(off.calls.length, 0);
+});
+
+test('sessionIds: only positive integer pids reach the command line, by powershell.exe\'s absolute path; none valid spawns nothing', async () => {
+  const { exec, calls } = fakeExec({ stdout: 'SELF 1\nEND\n' });
+  await sessionIds([12, 0, -1, 1.5, '7', null, 34], opts({ exec }));
+  assert.strictEqual(calls.length, 1);
+  assert.ok(require('path').isAbsolute(calls[0].file));
+  assert.ok(calls[0].args.includes('-NoProfile') && calls[0].args.includes('-NonInteractive'));
+  const script = calls[0].args[calls[0].args.length - 1];
+  assert.match(script, /Get-Process -Id 12,34 /);
+  assert.doesNotMatch(script, /-1|1\.5|,7|,0/);
+  const none = fakeExec({ stdout: 'SELF 1\nEND\n' });
+  assert.strictEqual(await sessionIds([0, 'x'], opts({ exec: none.exec })), null);
+  assert.strictEqual(none.calls.length, 0);
+});
