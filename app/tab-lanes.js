@@ -254,8 +254,8 @@ function lanesMenuRows(menu, hiddenEntries) {
   const dev = isEntry(m.develop) ? m.develop : null;
   if (dev) out.push({ type: 'row', label: isString(dev.label) && dev.label !== '' ? dev.label : dev.key, key: dev.key, state: 'closed', action: 'reopen' });
   const hidden = (Array.isArray(hiddenEntries) ? hiddenEntries : []).filter(isEntry)
-    // A claim-only lane (#223) runs no session: it is not "running" (PR #275 Dexter F3).
-    .map(e => ({ type: 'row', label: isString(e.label) && e.label !== '' ? e.label : e.key, key: e.key, state: claimOnly(e) ? 'not started' : 'running', action: 'select' }));
+    // A claim-only lane (#223) runs no session: it is not "running" (PR #275 Dexter F3), and no "not started" suffix either (#210).
+    .map(e => ({ type: 'row', label: isString(e.label) && e.label !== '' ? e.label : e.key, key: e.key, state: claimOnly(e) ? '' : 'running', action: 'select' }));
   const asRows = (rows) => (Array.isArray(rows) ? rows : []).filter(isEntry)
     .map(r => ({ type: 'row', label: isString(r.label) && r.label !== '' ? r.label : r.key, key: r.key, state: isString(r.state) ? r.state : '', action: r.closed === true ? 'reopen' : 'select' }));
   const rest = [];

@@ -312,9 +312,9 @@ test('Dexter F3: running lanes get the strip\'s slots before a claim-only lane; 
   assert.deepStrictEqual(keys(roomy.shown), ['dev', 'b', 'c', 'd'], 'with room, the strip keeps its order');
 });
 
-test('Dexter F3: a claim-only lane in +N is not "running" in the Lanes menu; a running one still is', () => {
+test('Dexter F3 + #210: a claim-only lane in +N is not "running" in the Lanes menu and has no suffix; a running one still is', () => {
   const rows = L.lanesMenuRows({}, [lane('b', { occupancy: mark }), lane('c', { started: true })]);
-  assert.deepStrictEqual(rows.filter(x => x.type === 'row').map(x => [x.key, x.state]), [['b', 'not started'], ['c', 'running']]);
+  assert.deepStrictEqual(rows.filter(x => x.type === 'row').map(x => [x.key, x.state]), [['b', ''], ['c', 'running']]);
 });
 
 test('Dexter F7: a merged lane kept on disk stays a Merged row with an agent in it; a live claim-only lane is on the strip', () => {
