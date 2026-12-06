@@ -3199,7 +3199,8 @@ test('ctrl-close R4: a re-check whose git read throws asks, and an unchanged one
 const OCC_NOW = 1_000_000_000;
 const claimIn = (name, over = {}) => ({
   agentId: 'a1', agent: 'electron-pro', worktree: wt(name), also: [], fromBranch: 'develop', fromRoot: wt('dev'),
-  hostPid: 4242, hostStartedAt: '1', firstAt: OCC_NOW - 4 * 60000, lastAt: OCC_NOW - 1000, count: 3, ...over,
+  hostPid: 4242, hostStartedAt: '1', firstAt: OCC_NOW - 4 * 60000, lastAt: OCC_NOW - 1000, count: 3,
+  wroteAt: OCC_NOW - 1000, ...over,     // a writer: only a writer marks a tab (PR #275 Dexter F4/F7)
 });
 
 test('occupancy: a tab a live claim sits in carries the strip mark; every other tab carries null', async () => {
@@ -3286,7 +3287,7 @@ test("occupancy: each started tab's page is pushed what is in it and what it lau
   claims = [];
   h.shell.refresh();
   const cleared = sentOcc().slice(first.length);
-  assert.deepStrictEqual(cleared.map(([, , p]) => p), [{ here: [], launched: [] }, { here: [], launched: [] }]);
+  assert.deepStrictEqual(cleared.map(([, , p]) => p), [{ here: [], launched: [], writing: [] }, { here: [], launched: [], writing: [] }]);
 });
 
 test("occupancy: a tab with no page yet is not pushed to, and occupancyFor answers a page's own question", async () => {

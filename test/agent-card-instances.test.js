@@ -121,7 +121,7 @@ test('A11 S5: agent-card-display\'s header no longer says its counts are for a Ã
 test('A11 S8: the live roster card is drawn by activeCardHtml, which renderRoster calls per card', () => {
   const js = read('app/renderer.js');
   assert.match(js, /function activeCardHtml\(r, counts\) \{/);
-  assert.match(js, /paintAgents\(shown\.flatMap\(\(r\) => window\.agentStateDisplay\.instanceRows\(r\)\)\.map\(\(r\) => \(r\.explainer \? explainerCardHtml\(false\) : activeCardHtml\(r, counts\)\)\)\.join\(''\)\);/);
+  assert.match(js, /paintAgents\(shown\.flatMap\(\(r\) => window\.agentStateDisplay\.instanceRows\(r\)\)\.map\(\(r\) => \(r\.explainer \? explainerCardHtml\(false\) : activeCardHtml\(r, counts\)\)\)\.join\(''\) \+\s*visitorsTail\);/);   // #205: then the visitors
 });
 
 // ---- PR #239 Miguel Y1 (A9): two cards on one face key each keep their own live video ----------------------------------------
@@ -180,5 +180,8 @@ test('A5: rosterPatch replaces everything when the cards, their order or their n
 test('A5: setRosterHtml patches through rosterPatch, keyed by data-agent and data-instance', () => {
   const js = read('app/renderer.js');
   assert.match(js, /window\.agentStateDisplay\.rosterPatch\(/);
-  assert.match(js, /n\.dataset\.agent \+ '\|' \+ \(n\.dataset\.instance \|\| ''\)/);
+  // the key now lives in agent-state-display.js rosterKeyOf (PR #275 Miguel Y1: visitor cards and the lead line are keyed too);
+  // its behaviour (name + instance, visitor, lead line) is tested in test/roster-visitors.test.js. Not read as text here: this
+  // file is in Stryker's command and agent-state-display.js is mutated (test/stryker-config.test.js).
+  assert.match(js, /const keyOf = window\.agentStateDisplay\.rosterKeyOf;/);
 });

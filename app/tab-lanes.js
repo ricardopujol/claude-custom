@@ -5,7 +5,9 @@
  * property-tested without a window.
  *
  *   1B  A branch tab is on the strip only while its lane has a running session, or it is the selected tab. Every other
- *       lane (not started, merged, closed by hand) is a row in the Lanes menu: placeLanes.
+ *       lane (not started, merged, closed by hand) is a row in the Lanes menu: placeLanes. A lane an agent works in (#47's
+ *       occupancy mark, as tab-shell's model fills it in) keeps its tab too, session or not (#223: 1B had made a builder's
+ *       lane a menu row, so its mark was never drawn).
  *   2A  Tabs shrink to MIN_TAB; the ones that still do not fit go to the same menu as "Hidden tabs", shown as +N. The
  *       selected tab, develop and every pinned lane (#167) always stay: splitOverflow, capacityFor.
  *   Pins (#167): a pinned lane is on the strip even when idle (placeLanes) and is never +N (splitOverflow).
@@ -53,6 +55,17 @@ const isPinned = e => !!e && typeof e === 'object' && e.pinned === true && !isCo
 // A lane whose folder is going, or failed to go, has something to say on the strip; it can't slip into a menu quietly.
 const needsEye = e => e.phase === 'removing' || e.badge === 'warn';
 
+// #223: a lane an agent WRITES in (#47) shows it on its tab, whether or not the lane runs a session of its own. Strict: only a mark
+// with at least one tag and a whole number of writers above zero (app/occupancy-display.js tabOccupancy `count`) counts. A mark of
+// readers only (#81), null, {} or an empty tag list is nobody here (PR #275 Dexter F7, Miguel Y4).
+const isOccupied = e => !!e.occupancy && typeof e.occupancy === 'object' && Array.isArray(e.occupancy.tags) && e.occupancy.tags.length > 0
+  && Number.isInteger(e.occupancy.count) && e.occupancy.count > 0;
+// The mark is drawn by tab-shell from the WRITERS in the lane only (PR #275 Dexter F4/F7). A merged lane kept on disk stays a Merged
+// row whoever is in it (F7: an idle teammate's claim must not bring it back as a tab).
+const occupiesStrip = e => isOccupied(e) && !MERGED_PHASES.includes(e.phase);
+// On the strip only by an agent's claim: no session of its own, not picked, not pinned, nothing to say (PR #275 Dexter F1, F3).
+const claimOnly = e => occupiesStrip(e) && !isRunning(e) && e.selected !== true && !isPinned(e) && !needsEye(e) && e.isDev !== true;
+
 const rowOf = (e, state) => ({ key: e.key, label: isString(e.label) && e.label !== '' ? e.label : e.key, state, closed: false });
 
 /**
@@ -68,7 +81,7 @@ function placeLanes(entries, closedRows) {
   const onStrip = new Set();
   for (const e of list) {
     if (isCompanion(e)) continue;
-    if (e.isDev === true || e.selected === true || isPinned(e) || isRunning(e) || needsEye(e) || hasCompanion.has(e.key)) onStrip.add(e.key);
+    if (e.isDev === true || e.selected === true || isPinned(e) || isRunning(e) || needsEye(e) || occupiesStrip(e) || hasCompanion.has(e.key)) onStrip.add(e.key);
   }
   const strip = [];
   const notStarted = [];
@@ -120,10 +133,15 @@ function splitOverflow(stripEntries, capacity) {
   const must = (u) => u.lane.isDev === true || isPinned(u.lane) || u.entries.some(x => x.selected === true || needsYou(x));
   let budget = cap - units.filter(must).reduce((n, u) => n + u.entries.length, 0);
   const shownUnits = new Set(units.filter(must));
-  let full = false;
-  for (const u of units) {
-    if (must(u) || full) continue;
-    if (u.entries.length <= budget) { budget -= u.entries.length; shownUnits.add(u); } else full = true;
+  // Two passes: the lanes that run a session first, then the lanes on the strip only by an agent's claim (#223), so a claim-only
+  // tab never pushes a running one into +N (PR #275 Dexter F3). Each pass: from the left while they fit, then nothing more.
+  const claimUnit = (u) => u.entries.length === 1 && claimOnly(u.lane);
+  for (const pass of [false, true]) {
+    let full = false;
+    for (const u of units) {
+      if (must(u) || full || claimUnit(u) !== pass) continue;
+      if (u.entries.length <= budget) { budget -= u.entries.length; shownUnits.add(u); } else full = true;
+    }
   }
   const shown = [];
   const hidden = [];
@@ -229,7 +247,8 @@ function lanesMenuRows(menu, hiddenEntries) {
   const dev = isEntry(m.develop) ? m.develop : null;
   if (dev) out.push({ type: 'row', label: isString(dev.label) && dev.label !== '' ? dev.label : dev.key, key: dev.key, state: 'closed', action: 'reopen' });
   const hidden = (Array.isArray(hiddenEntries) ? hiddenEntries : []).filter(isEntry)
-    .map(e => ({ type: 'row', label: isString(e.label) && e.label !== '' ? e.label : e.key, key: e.key, state: 'running', action: 'select' }));
+    // A claim-only lane (#223) runs no session: it is not "running" (PR #275 Dexter F3).
+    .map(e => ({ type: 'row', label: isString(e.label) && e.label !== '' ? e.label : e.key, key: e.key, state: claimOnly(e) ? 'not started' : 'running', action: 'select' }));
   const asRows = (rows) => (Array.isArray(rows) ? rows : []).filter(isEntry)
     .map(r => ({ type: 'row', label: isString(r.label) && r.label !== '' ? r.label : r.key, key: r.key, state: isString(r.state) ? r.state : '', action: r.closed === true ? 'reopen' : 'select' }));
   const rest = [];

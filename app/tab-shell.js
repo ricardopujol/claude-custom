@@ -549,12 +549,17 @@ function createShell(deps) {
 
   // What one tab's page is told: the claims that sit in its folder (its banner and keystroke confirm) and the
   // ones its own session launched (its hub cards). Only what changed is sent.
-  const EMPTY_OCCUPANCY = JSON.stringify({ here: [], launched: [] });
+  const EMPTY_OCCUPANCY = JSON.stringify({ here: [], launched: [], writing: [] });
+  // #151 for the roster too (PR #275 Dexter F2): develop's page, and its side and shell tabs, list no visitor.
+  const payloadFor = (tab, claims) => {
+    const folder = tab.folderKey || tab.key;
+    return occupancyDisplay.viewPayload(claims, folder, { keyOf, develop: state.tabs.some(t => t.isDev && keyOf(t.path) === folder) });
+  };
   function pushOccupancy() {
     const claims = readClaims();
     for (const tab of tabs.values()) {
       if (!tab.view) continue;
-      const payload = occupancyDisplay.viewPayload(claims, tab.folderKey || tab.key, { keyOf });
+      const payload = payloadFor(tab, claims);
       const text = JSON.stringify(payload);
       if (text === tab.occupancySent) continue;
       tab.occupancySent = text;
@@ -566,7 +571,7 @@ function createShell(deps) {
   function occupancyFor(sender) {
     const tab = tabForSender(sender);
     if (!tab) return null;
-    const payload = occupancyDisplay.viewPayload(readClaims(), tab.folderKey || tab.key, { keyOf });
+    const payload = payloadFor(tab, readClaims());
     tab.occupancySent = JSON.stringify(payload);
     return payload;
   }
@@ -586,7 +591,10 @@ function createShell(deps) {
   }
 
   /** The tabs you can see (1B), in strip order, from a model. Ctrl+Tab and a close's neighbour only ever land here. */
-  const visibleOf = (m) => tabLanes.placeLanes(m, []).strip;
+  // Not a lane that is on the strip only by an agent's claim (#223): the shell never picks one by itself (a close, Ctrl+Tab, the
+  // first running tab), or it would start a session in the worktree a builder writes in (PR #275 Dexter F1). A click on its tab
+  // still selects it, as a click on its Lanes row did.
+  const visibleOf = (m) => tabLanes.placeLanes(m.map(e => (e.occupancy ? { ...e, occupancy: null } : e)), []).strip;
 
   // Lanes reopened since git last listed the worktrees: state.tabs lags them, so a prune must not take their slot (PR #227 Dexter r2 A).
   const reopenedUnlisted = new Set();
