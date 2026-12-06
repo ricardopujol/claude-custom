@@ -32,7 +32,9 @@ const ROOT = path.join(__dirname, '..');
 const { killChildTree } = require(path.join(ROOT, 'host', 'kill-tree'));
 const { buildClaudeArgs } = require(path.join(ROOT, 'host', 'settings-writer'));
 const { canvasMcpEnabled } = require(path.join(ROOT, 'host', 'canvas-settings'));
-const claudeBin = path.join(execFileSync('npm', ['root', '-g'], { encoding: 'utf8', shell: true }).trim(), '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+// The npm install's native claude.exe, else the native installer's (~/.local/bin), the same two places host/host.js looks.
+const npmClaude = path.join(execFileSync('npm', ['root', '-g'], { encoding: 'utf8', shell: true }).trim(), '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+const claudeBin = fs.existsSync(npmClaude) ? npmClaude : path.join(os.homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude');
 
 let failures = 0;
 const check = (label, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail !== '' ? `  -- ${detail}` : ''}`); if (!ok) failures++; };
