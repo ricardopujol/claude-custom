@@ -150,7 +150,9 @@ const isInside = (child, parent) => {
  */
 function isRootish(dir) {
   const s = normSlashes(dir);
-  if (!s) return true;                                   // '' or '/'
+  // '' and '/': normSlashes keeps a lone '/' (its trailing-slash strip needs a character before the slash), so '/' is named here
+  // or a POSIX drop of '/x.txt' grants the whole filesystem (BACKLOG #232).
+  if (!s || s === '/') return true;
   if (/^[a-z]:$/.test(s)) return true;                   // c:
   if (s.startsWith('//')) {                              // UNC
     const segs = s.slice(2).split('/').filter(Boolean);

@@ -59,6 +59,23 @@ test('an extended-length prefix cannot smuggle a drive root through', () => {
   assert.deepStrictEqual(grantsOf({ entries: [{ path: B + B + '?' + B + 'C:' + B + 'loot.txt' }] }), []);
 });
 
+// BACKLOG #231 D1 (Mortimer 2026-11-27): the test above passes by accident on the UNC rule ("//?/c:" is two segments). One folder
+// deeper, an unstripped prefix reads as a four-segment UNC path that no rule knows, so the strip itself must be what refuses it.
+test('an extended-length prefix is stripped before the system rule judges the path (#231 D1)', () => {
+  const p = planOf({ entries: [{ path: B + B + '?' + B + win('C:', 'Windows', 'System32', 'x.dll') }] });
+  assert.deepStrictEqual(p.dirsToAdd, []);
+  assert.strictEqual(p.refused.length, 1);
+  assert.match(p.refused[0].why, /system directory/);
+});
+
+test('an extended-length UNC prefix is stripped before the share-root rule judges the path (#231 D1)', () => {
+  const p = planOf({ entries: [{ path: B + B + '?' + B + win('UNC', 'nas', 'public', 'q4.xlsx') }] });
+  assert.deepStrictEqual(p.dirsToAdd, []);
+  assert.strictEqual(p.refused.length, 1);
+  assert.match(p.refused[0].why, /root/);
+  assert.strictEqual(isRootish(B + B + '?' + B + win('UNC', 'nas', 'public')), true);
+});
+
 // --- 24-2: UNC share roots ------------------------------------------------------
 
 test('a UNC share root is REFUSED, as the module already claimed', () => {
@@ -82,6 +99,17 @@ test('a directory that CONTAINS the home directory is refused', () => {
   const p = planOf({ entries: [{ path: win('C:', 'Users', 'shared.txt') }] });
   assert.deepStrictEqual(p.dirsToAdd, []);
   assert.strictEqual(p.refused.length, 1);
+});
+
+// BACKLOG #232: normSlashes('/') stays '/', so isRootish('/') was false and a drop of '/x.txt' granted the whole filesystem.
+test('the POSIX filesystem root is refused (#232)', () => {
+  assert.strictEqual(isRootish('/'), true);
+  const p = planDrop({ entries: [{ path: '/x.txt' }], cwd: '/proj', home: '/home/r' });
+  assert.deepStrictEqual(p.dirsToAdd, []);
+  assert.strictEqual(p.refused.length, 1);
+  assert.match(p.refused[0].why, /root/);
+  const d = planDrop({ entries: [{ path: '/', isDirectory: true }], cwd: '/proj', home: '/home/r' });
+  assert.deepStrictEqual(d.dirsToAdd, [], 'a dropped "/" folder is refused too');
 });
 
 test('the POSIX twin is refused too', () => {
@@ -170,6 +198,17 @@ test('system directories are refused', () => {
                      win('C:', 'ProgramData', 'x')]) {
     const p = planOf({ entries: [{ path: win(dir, 'thing.dll') }] });
     assert.deepStrictEqual(p.dirsToAdd, [], dir + ' must never be granted');
+  }
+});
+
+// BACKLOG #231 D2 (Mortimer 2026-11-27): only folders INSIDE a system root were tested, so the rule's `key === root` half was free.
+test('a system root ITSELF is refused, as a dropped folder and as a file directly in it (#231 D2)', () => {
+  for (const entry of [{ path: win('C:', 'Windows'), isDirectory: true }, { path: win('C:', 'Windows', 'notepad.exe') },
+                       { path: win('C:', 'Program Files'), isDirectory: true }]) {
+    const p = planOf({ entries: [entry] });
+    assert.deepStrictEqual(p.dirsToAdd, [], entry.path + ' must never be granted');
+    assert.strictEqual(p.refused.length, 1, entry.path);
+    assert.match(p.refused[0].why, /system directory/, entry.path);
   }
 });
 
