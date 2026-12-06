@@ -248,3 +248,29 @@ test('stopAll: all stopped is said too, once', async () => {
   await a.stopAll([ROW]);
   assert.deepStrictEqual(calls.filter(c => c[0] === 'inform'), [['inform', 'Stopped 1 of 1 session.']]);
 });
+
+// #239 (PR #273 Dexter F1, Miguel Y2): Open on THIS project's host hints the window for the host's folder before the lane is selected
+// or reopened, so that tab attaches to THAT host (one outside 7700-7799 is otherwise missed and a duplicate spawns).
+test('#239: open on this project\'s host hints its folder and port BEFORE the lane is selected', () => {
+  const { a, calls } = actions({ thisProject: () => true, laneFor: () => 'lane-x', hintAttach: (cwd, port) => calls.push(['hint', cwd, port]) });
+  a.open({ kind: 'window', port: 51001, cwd: 'C:\p\wt-a' });
+  assert.deepStrictEqual(calls.filter(c => c[0] === 'hint' || c[0] === 'select'), [['hint', 'C:\p\wt-a', 51001], ['select', 'lane-x']]);
+});
+
+test('#239: open on this project\'s host whose lane was closed hints BEFORE the reopen', async () => {
+  const { a, calls } = actions({
+    thisProject: () => true, laneFor: () => null,
+    hintAttach: (cwd, port) => calls.push(['hint', cwd, port]),
+    reopenLane: async (o) => { calls.push(['reopen', o.cwd]); return 'lane-gone'; },
+  });
+  a.open({ kind: 'window', port: 51001, cwd: 'C:\p\gone' });
+  await flushAll();
+  assert.deepStrictEqual(calls.filter(c => c[0] === 'hint' || c[0] === 'reopen'), [['hint', 'C:\p\gone', 51001], ['reopen', 'C:\p\gone']]);
+});
+
+test('#239: a select-tab Open (its tab is here and has its port) hints nothing; another project\'s Open hints through openProject, not here', () => {
+  const { a, calls } = actions({ thisProject: () => false, hintAttach: (cwd, port) => calls.push(['hint', cwd, port]) });
+  a.open({ kind: 'select-tab', key: 'k' });
+  a.open({ kind: 'window', port: 51001, cwd: 'C:\q\dev' });
+  assert.ok(!calls.some(c => c[0] === 'hint'));
+});

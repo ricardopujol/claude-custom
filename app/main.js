@@ -1536,11 +1536,13 @@ const windowServices = {
 // The project window (app/project-window.js): everything that is one project's. Made by startProject, after every app-wide constant it is
 // handed (a const read before its line is a TDZ error). Construction has no side effects: the claim hooks `exit` inside run(), and the
 // window itself is made by start(). `launch` is this process's own launch window: an explicit port is its alone (§3.1).
-function makeWindow(cwd, { launch }) {
+// `attachPort` (#239): the ▾ menu's Open names its host; the window's tab attaches there (a hint, never an explicit port).
+function makeWindow(cwd, { launch, attachPort }) {
   return createProjectWindow({
     launchCwd: cwd,
     electron: { app, BrowserWindow, WebContentsView, Menu, dialog, session },
-    config: { EXPLICIT_PORT: launch ? EXPLICIT_PORT : null, STRIP_HEIGHT, POLL_MS, PROBE_PORT, TRAY_ON, ONE_WINDOW_ON },
+    config: { EXPLICIT_PORT: launch ? EXPLICIT_PORT : null, ATTACH_PORT: Number.isInteger(attachPort) ? attachPort : null,
+      STRIP_HEIGHT, POLL_MS, PROBE_PORT, TRAY_ON, ONE_WINDOW_ON },
     services: windowServices,
   });
 }

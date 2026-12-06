@@ -49,6 +49,7 @@ function stopAllDetail(rows) {
 /**
  * deps: select(key), focusWindow(), openProject({ cwd, port }) -> Promise (main's one open: another project's session gets a window here),
  *       thisProject(row) -> bool, laneFor(row) -> key|null, reopenLane(row) -> Promise<key|null> (one window per project),
+ *       hintAttach(cwd, port) (optional, #239: the window's per-folder Open hint, app/attach-hint.js),
  *       confirmStop(row) -> bool, confirmStopAll(rows) -> bool, inform(text),
  *       stopHost(row) -> result, log(msg)
  */
@@ -63,6 +64,8 @@ function createBackgroundActions(deps) {
       // closed by hand is reopened (and selected) here; either way the window comes forward. thisProject / laneFor / reopenLane are main's
       // (the project check, the tab lookup, tab-shell's reopenFolder).
       if (typeof deps.thisProject === 'function' && deps.thisProject(o)) {
+        // #239 (PR #273 Dexter F1, Miguel Y2): the lane's tab, selected or reopened below, attaches to THIS host (app/attach-hint.js)
+        if (typeof deps.hintAttach === 'function') deps.hintAttach(o.cwd, o.port);
         const key = typeof deps.laneFor === 'function' ? deps.laneFor(o) : null;
         if (key) {
           deps.select(key);

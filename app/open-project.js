@@ -13,7 +13,7 @@
  *   env (a handed-off launch only)   the names of CLAUDE_CUSTOM_BIN / CONPTY / SHELL that differ from this process's are logged, never the
  *                                    values (design 3.1: the open runs on this process's environment)
  *
- * deps: startProject(cwd, { show }), exists(path), pickLane(tabs, { port }), envNames, ownEnv, closeWindow(pw), log(line).
+ * deps: startProject(cwd, { show, port? }), exists(path), pickLane(tabs, { port }), envNames, ownEnv, closeWindow(pw), log(line).
  */
 
 function createOpenProject({ startProject, exists, pickLane, envNames = [], ownEnv = {}, closeWindow, log = () => {} }) {
@@ -30,7 +30,8 @@ function createOpenProject({ startProject, exists, pickLane, envNames = [], ownE
       const differ = envNames.filter((n) => valueOf(env, n) !== valueOf(ownEnv, n));
       if (differ.length) log(`[main] open ${JSON.stringify(cwd)}: the launch's ${differ.join(', ')} differ from this process's; the open runs on this process's`);
     }
-    const r = await startProject(cwd, { show });
+    // #239: a NEW window is told the port, so its tab attaches to that host (one outside the derived range is otherwise never found)
+    const r = await startProject(cwd, Number.isInteger(port) ? { show, port } : { show });
     if (r && r.elsewhere) {
       log(`[main] open ${JSON.stringify(cwd)}: that project's window is another process's; it has the launch`);
       return { ok: true, elsewhere: true };

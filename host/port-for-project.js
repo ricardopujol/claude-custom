@@ -54,8 +54,19 @@ function portForCwd(cwd) {
 // screen.
 const DEADLINE_MS = 6000;
 
-async function resolvePort({ cwd, occupantAt, deadlineMs = DEADLINE_MS, side = false, kind } = {}) {
+// `hint` (#239): the port the ▾ menu's Open named. Its host may sit outside the derived range (a named port), so the walk would never
+// meet it and a second session would start. It is asked first and taken ONLY on the handshake's 'attach' (this folder, this role);
+// free, a stranger or unidentified falls through to the walk, so a hint never spawns on a port that was not derived.
+const isPort = (p) => Number.isInteger(p) && p > 0 && p < 65536;
+async function resolvePort({ cwd, occupantAt, deadlineMs = DEADLINE_MS, side = false, kind, hint } = {}) {
   const first = portForCwd(cwd);
+  if (isPort(hint)) {
+    let occupant = null;
+    try { occupant = await occupantAt(hint); } catch { occupant = null; }
+    if (decideAttach({ requestedCwd: cwd, occupant, requestedSide: side === true, requestedKind: kind }).action === 'attach') {
+      return { port: hint, action: 'attach' };
+    }
+  }
   const giveUpAt = Date.now() + deadlineMs;
   // Dexter, PR #75 F1: a live host of ours ANYWHERE in the range wins over the
   // first free port. Two projects can hash to one port, and the loser's host
