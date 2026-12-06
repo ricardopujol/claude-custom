@@ -68,7 +68,7 @@ test('host.js: a shell host runs no "another claude session in this worktree" ch
 
 test('main.js: a shell tab\'s host is spawned with the shell flag, and found as a shell host through a port of its own', () => {
   assert.match(MAIN, /hostEnv\(process\.env, \{ cwd: tab\.cwd, port, token, project: HOST_PROJECT, side: tab\.side === true, shell: tab\.shell === true \}\)/);
-  assert.match(MAIN, /resolvePort\(\{ cwd: tab\.cwd, occupantAt, side, kind: tab\.shell === true \? 'shell' : undefined, hint: companion \? null : ATTACH_PORT \}\)/,
+  assert.match(MAIN, /resolvePort\(\{ cwd: tab\.cwd, occupantAt, side, kind: tab\.shell === true \? 'shell' : undefined, hint: companion \? null : attachHint\.take\(tab\.cwd\) \}\)/,
     'a shell tab never gets the Open hint (#239)');
   const choose = MAIN.slice(MAIN.indexOf('async function chooseHostPort'), MAIN.indexOf('function spawnHost'));
   assert.match(choose, /const side = tab\.side === true;/);
