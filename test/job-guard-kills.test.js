@@ -25,8 +25,6 @@
  *     unref throws into the catch, which is what skipping it does.
  *   - the stderr bound `s.stderr.length < STDERR_LIMIT` -> true / `<=`: the concatenation is sliced to the limit either way.
  *   - attach's `typeof child.unref === 'function'` -> true: in a try, as above.
- *   - setOutcome's `!WAITING.has(o)` -> true: once a waiter waits, the next outcome set is never a waiting one ('held' and 'sent'
- *     are each entered once, from a non-waiting outcome), so waking on every outcome wakes on the same ones.
  *   - settle's `if (s.settled) return` -> false, `s.settled = true` -> false, and its `if (timer) clearTimeout(timer)` mutants: after
  *     the first settle the session is no longer 'starting', so a second settle changes nothing and resolve() is idempotent; the
  *     timer is unref'd.
@@ -44,7 +42,10 @@
  * Measured (one Stryker run on this file, 2026-11-27, with job-guard.test.js, bounded-shutdown.test.js and this file): 78.60% (the
  * same command without this file) -> 94.72% (654 killed, 10 timeouts: each a mutant that leaves an attach or settled promise
  * unresolved; 37 survived). 36 survivors are the equivalents above; the 37th (the KILL-FAILED log line's text) is killed by the
- * 'KILL-FAILED is logged with its reason' test, added after that run and not counted in the number.
+ * 'KILL-FAILED is logged with its reason' test, added after that run and not counted in the number. Since PR #274 (BACKLOG #230) one
+ * of those 36 is no longer equivalent: setOutcome's `!WAITING.has(o)` -> true. An arm no longer wakes a waiter, so the next outcome a
+ * waiter of a held stop hears is 'sent', a waiting one; the mutant wakes on it and leave() says 'kill-unanswered'. The #230 test
+ * 'a held stop sent at the arm is waited for until its answer' kills it (PR #274 Dexter F4).
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -306,6 +307,26 @@ test('leave: a held stop sent at the arm and never answered is waited for until 
   assert.strictEqual(await lv, 'kill-unanswered');
   assert.ok(Date.now() - t0 >= 250, `waited for the bound, not woken by the arm (${Date.now() - t0} ms)`);
   assert.ok(lines.some((l) => /before the job answered the stop/.test(l)), lines.join('\n'));
+});
+
+// PR #274 Dexter F3: an onOutcome that calls kill() on 'armed' sends the KILL from inside setOutcome('armed') and clears pendingKill
+// there. The wake rule must not read pendingKill after that callback: leave() still waits for the KILL's own answer, and the KILL is
+// sent once.
+test('leave: a kill() from onOutcome("armed") with a stop held is still waited for until its answer (PR #274 F3)', async () => {
+  const h = fakeHelper();
+  let g;
+  ({ g } = guardWith(h, { timeoutMs: 5000, onOutcome: (o) => { if (o === 'armed') g.kill(); } }));
+  let release;
+  g.attach({ pid: 777, startOf: () => new Promise((r) => { release = r; }) });
+  assert.strictEqual(g.kill(), 'held');
+  const lv = g.leave(4000);
+  await tick();
+  release('1234');
+  await tick();
+  h.say('READY 5 1234');
+  assert.deepStrictEqual(h.stdin.written, ['START 1234\n', 'KILL\n'], 'one KILL, not two');
+  setTimeout(() => h.say('KILLED'), 100);
+  assert.strictEqual(await lv, 'killed');
 });
 
 // PR #274 Miguel G3: a held stop whose KILL fails at the arm is an answer, so leave() wakes at once, not at its bound.

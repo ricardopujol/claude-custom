@@ -238,8 +238,9 @@ function createJobGuard({ spawnFn = spawn, platform = process.platform, powershe
     try { onOutcome(o); } catch { /* the guard never breaks the host */ }
     // An arm is never the answer to a stop (BACKLOG #230). A waiter exists only while a stop is 'held' or 'sent'; a sent stop is
     // never followed by an arm, and a held one is sent in the same tick as its arm, so the wait goes on for the KILL's own answer
-    // (KILLED, KILL-FAILED, the helper leaving) or the waiter's bound. (Not `&& s.pendingKill`: always true here, an equivalent
-    // mutant; PR #274 Miguel G1.)
+    // (KILLED, KILL-FAILED, the helper leaving) or the waiter's bound. Not `&& s.pendingKill`: it adds nothing in the ordinary order
+    // (PR #274 Miguel G1), and it is wrong when onOutcome('armed') calls kill(): that sends the KILL and clears pendingKill inside the
+    // callback above, so the check would wake leave() with the KILL still unanswered (PR #274 Dexter F3).
     if (o === 'armed') return;
     if (!WAITING.has(o)) for (const w of [...waiters]) w(o);
   }
