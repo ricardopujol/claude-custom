@@ -596,3 +596,60 @@ test('#240: sessions are never asked when every live start was readable', async 
   await list(deps);
   assert.deepStrictEqual(calls.sessions, []);
 });
+
+// --- #236: a stat that fails for any reason but "not there" never drops a sibling build silently ------------------------
+// PR #265 Dexter R3-1: `git rebase` in feat-x rewrites host\host.js; a stat in that gap failed EBUSY and feat-x was left out
+// with no doubt, so a fresh read said `verified: true` without its running host and Home said "Stopped 1 session.".
+// Now an install it can't rule out is kept: its identity files are read and proven as any other's, and an install whose
+// hosts dir can't be listed is a doubt (identitiesIn throws).
+const busyAt = (...targets) => (p) => {
+  if (targets.some(t => path.resolve(t) === path.resolve(p))) throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+  return fs.statSync(p);
+};
+
+test('#236 installsBeside: a sibling whose host\host.js stat fails EBUSY is kept, not dropped', () => {
+  const { build } = tree();
+  const own = build('dev');
+  const featX = build('feat-x', { hostJs: false });   // mid-rewrite: host.js not there to stat
+  const got = installsBeside(own, { stat: busyAt(path.join(featX, 'host', 'host.js')) });
+  assert.deepStrictEqual(got.sort(), [own, featX].sort());
+});
+
+test('#236 installsBeside: a sibling whose hosts dir stat fails EBUSY is kept too', () => {
+  const { build } = tree();
+  const own = build('dev');
+  const featX = build('feat-x', { hosts: false });
+  const got = installsBeside(own, { stat: busyAt(path.join(featX, '.harness', 'hosts')) });
+  assert.deepStrictEqual(got.sort(), [own, featX].sort());
+});
+
+test('#236 installsBeside: "not there" (ENOENT, ENOTDIR) still rules a folder out', () => {
+  const { root, build } = tree();
+  const own = build('dev');
+  build('no-host-js', { hostJs: false });
+  build('no-hosts', { hosts: false });
+  fs.writeFileSync(path.join(root, 'a-file.txt'), '');
+  const notDir = (p) => {
+    if (p.includes('a-file.txt')) throw Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' });
+    return fs.statSync(p);
+  };
+  assert.deepStrictEqual(installsBeside(own, { stat: notDir }), [own]);
+  assert.deepStrictEqual(installsBeside(own), [own]);
+});
+
+test('#236 end to end: a kept sibling whose hosts dir cannot be listed makes the list unverified, naming it', async () => {
+  const { build } = tree();
+  const own = build('dev');
+  const featX = build('feat-x', { hosts: false });
+  fs.mkdirSync(path.join(featX, '.harness'), { recursive: true });
+  fs.writeFileSync(path.join(featX, '.harness', 'hosts'), '');      // can't be listed as a dir
+  const deps = {
+    installs: () => installsBeside(own, { stat: busyAt(path.join(featX, '.harness', 'hosts')) }),
+    identities: identitiesIn,
+    startTimes: async () => new Map(),
+    windowCounts: async () => new Map(),
+  };
+  const r = await listBackgroundHosts({ ownInstall: own }, deps);
+  assert.strictEqual(r.verified, false);
+  assert.deepStrictEqual(r.doubts, [{ install: featX, cwd: null }]);
+});

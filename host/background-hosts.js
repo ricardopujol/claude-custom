@@ -185,22 +185,30 @@ async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
 }
 
 const hostsDir = install => path.join(install, '.harness', 'hosts');
-const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+// true or false, or null when the stat failed for any reason but "not there" (#236: EBUSY while `git rebase` rewrites it).
+const NOT_THERE = new Set(['ENOENT', 'ENOTDIR']);
+const statIs = (stat, p, kind) => {
+  try { return stat(p)[kind](); } catch (err) { return err && NOT_THERE.has(err.code) ? false : null; }
+};
 
 /**
  * This build and every sibling build (the worktree layout puts each branch's
  * checkout beside `dev\`) that has ever run a host. A sibling counts only with
  * `host/host.js` too: a `.harness\hosts` dir alone is not a claude-custom build.
+ * A sibling it can't RULE OUT (a stat failed, not "not there": #236, PR #265 Dexter R3-1) is kept: its files are then
+ * read and proven like any other's, and a hosts dir that can't be listed is a doubt (identitiesIn throws). Dropping
+ * it made a verified list miss a running host. `opts.stat` is for tests.
  */
-function installsBeside(ownInstall) {
+function installsBeside(ownInstall, { stat = fs.statSync } = {}) {
   const parent = path.dirname(ownInstall);
   // A parent it can't read throws (Dexter, PR #83 F3): the list falls back to
   // this build AND says it couldn't check the rest, rather than look complete.
   const names = fs.readdirSync(parent);
   const found = names
     .map(n => path.join(parent, n))
-    .filter(dir => !samePath(dir, ownInstall) && isDir(hostsDir(dir)) && isFile(path.join(dir, 'host', 'host.js')));
+    .filter(dir => !samePath(dir, ownInstall)
+      && statIs(stat, hostsDir(dir), 'isDirectory') !== false
+      && statIs(stat, path.join(dir, 'host', 'host.js'), 'isFile') !== false);
   return [ownInstall, ...found];
 }
 
