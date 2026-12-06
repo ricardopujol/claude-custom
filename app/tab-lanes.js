@@ -27,7 +27,7 @@ const MIN_TAB = 112;
 const isString = s => typeof s === 'string';
 const isEntry = e => !!e && typeof e === 'object' && isString(e.key);
 const isCompanion = e => e.side === true || e.shell === true;
-const MERGED_PHASES = ['finishing', 'kept'];
+const MERGED_PHASES = Object.freeze(['finishing', 'kept']);   // tab-shell asks the brief reader about exactly these (PR #276 L2)
 
 /** A session is running, starting, or the tab is being made ready: it keeps its tab. Only real `true`s count. */
 function isRunning(e) {
@@ -97,7 +97,8 @@ function placeLanes(entries, closedRows) {
     if (onStrip.has(e.key)) { strip.push(e); continue; }
     if (MERGED_PHASES.includes(e.phase)) {
       // #210 A (Ricardo, 2026-12-06): a merged lane with no brief has nothing left; it waits for its removal, unlisted.
-      if (e.brief === false) continue;
+      // An agent still WRITING in it keeps it a Merged row, brief or not (PR #275 F7, PR #276 Dexter F4): someone works there.
+      if (e.brief === false && !isOccupied(e)) continue;
       // A brief means more work on the branch. 'kept' is the remover keeping the folder for its brief, so it says so too.
       merged.push(rowOf(e, e.brief === true || e.phase === 'kept' ? 'merged, more work' : 'merged'));
     } else notStarted.push(rowOf(e, e.started === true ? 'ended' : ''));   // #210: no "(not started)": no session is no dot
@@ -268,7 +269,7 @@ function lanesMenuRows(menu, hiddenEntries) {
   return out;
 }
 
-const api = { MIN_TAB, isRunning, needsYou, hasMessages, placeLanes, capacityFor, splitOverflow, applyOrder, moveKey, launchSet, dropBefore, leaving, lanesMenuRows };
+const api = { MIN_TAB, MERGED_PHASES, isRunning, needsYou, hasMessages, placeLanes, capacityFor, splitOverflow, applyOrder, moveKey, launchSet, dropBefore, leaving, lanesMenuRows };
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = api;

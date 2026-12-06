@@ -21,9 +21,13 @@ const phaseArb = fc.constantFrom('live', 'finishing', 'removing', 'remove-failed
 const laneArb = (i) => fc.record({
   started: fc.boolean(), starting: fc.boolean(), ended: fc.boolean(), briefing: fc.boolean(),
   phase: phaseArb, badge: fc.constantFrom(null, 'merged', 'warn'), brief: fc.constantFrom(undefined, null, true, false),
+  // PR #276 Dexter F4: nobody, an agent writing (count 1), or readers only (count 0).
+  occupancy: fc.constantFrom(null, { tags: ['builder'], more: 0, warn: false, lines: [], count: 1 }, { tags: ['EP'], more: 0, warn: false, lines: [], count: 0 }),
   setup: fc.constantFrom(null, { running: true }, { running: false, error: 'x' }),
   side: fc.boolean(), shell: fc.boolean(),
-}).map(r => ({ key: `lane${i}`, label: `lane${i}`, isDev: false, selected: false, ...r }));
+}).map(r => ({ key: `lane${i}`, label: `lane${i}`, isDev: false, selected: false, ...r,
+  // Occupancy only on MERGED lanes (F4): on a live lane it puts a claim-only tab on the strip (PR #275), which P4 and P7b predate.
+  occupancy: r.phase === "finishing" || r.phase === "kept" ? r.occupancy : null }));
 
 /**
  * A strip model: develop first, 0..12 lanes (each with 0..2 companions), exactly one selected entry (any of them),
@@ -58,7 +62,8 @@ const keysOf = (list) => list.map(e => e.key);
 
 // #210 A: a merged lane (finishing or kept) whose brief reader said "no brief" waits for its removal and is listed nowhere.
 const MERGED = ['finishing', 'kept'];
-const doneMerged = (e) => MERGED.includes(e.phase) && e.brief === false;
+const writing = (e) => !!e.occupancy && e.occupancy.count > 0;
+const doneMerged = (e) => MERGED.includes(e.phase) && e.brief === false && !writing(e);   // F4: a writer keeps it listed
 
 test('P1: every lane is reachable exactly once, on the strip or as a menu row (a merged lane with no brief: on the strip or nowhere)', () => {
   fc.assert(fc.property(modelArb, closedArb, (entries, closed) => {

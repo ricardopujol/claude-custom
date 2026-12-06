@@ -397,20 +397,25 @@ function createShell(deps) {
   }
 
   // #210 A: does a MERGED lane still have a brief? Only merged lanes are asked (the menu's only use of it); true / false, or null for
-  // "not known" (no reader, a throw, a junk answer), which keeps the lane listed.
-  const BRIEF_PHASES = ['finishing', 'kept'];
+  // "not known" (no reader, a throw, a junk answer), which keeps the lane listed. The phases are tab-lanes' own list (PR #276 L2).
+  // The reader touches the disk, and model() runs on every publish, so an answer is kept until git's next answer (reconcileWith clears
+  // it): a brief written or removed is seen on the next refresh, never by a snapshot or a menu (PR #276 Miguel L3).
+  const briefCache = new Map();          // lane key -> true | false | null
   function readBrief(e) {
-    if (!briefs || typeof briefs.has !== 'function' || isCompanionEntry(e) || e.isDev || !BRIEF_PHASES.includes(e.phase)) return null;
+    if (!briefs || typeof briefs.has !== 'function' || isCompanionEntry(e) || e.isDev || !tabLanes.MERGED_PHASES.includes(e.phase)) return null;
+    if (briefCache.has(e.key)) return briefCache.get(e.key);
     const branch = branchOf(e.key);
     const t = state.tabs.find(x => keyOf(x.path) === e.key);
     if (!branch || !t) return null;
+    let answer = null;
     try {
       const has = briefs.has(branch, t.path);
-      return typeof has === 'boolean' ? has : null;
+      answer = typeof has === 'boolean' ? has : null;
     } catch (err) {
       log('[shell] briefs.has threw:', err && err.message);
-      return null;
     }
+    briefCache.set(e.key, answer);
+    return answer;
   }
 
   // The CPU warning chip is decoration too: a reader that fails or answers oddly draws none.
@@ -1138,6 +1143,7 @@ function createShell(deps) {
   const usableAnswer = (o) => !!o && Array.isArray(o.worktrees) && o.worktrees.some(w => w && w.isDev === true);
 
   function reconcileWith(observation) {
+    briefCache.clear();           // git has answered: ask the brief reader again (PR #276 L3)
     const before = model();
     const usable = usableAnswer(observation);
     if (usable) listedKeys = new Set(observation.worktrees.map(w => keyOf(w.path)));

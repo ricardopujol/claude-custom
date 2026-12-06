@@ -12,6 +12,7 @@ const os = require('os');
 
 const { createShell } = require('../app/tab-shell');
 const { normPath } = require('../host/project-layout');
+const tabLanesApi = require('../app/tab-lanes');
 
 const ROOT = path.join(os.tmpdir(), 'cc-tabshell-lanes');
 const wt = (name) => path.join(ROOT, name);
@@ -165,6 +166,29 @@ test('#210 A: a brief reader that throws or answers junk says "not known": the m
   });
   assert.deepStrictEqual(menuKeys(h, 'merged'), [key('feat-a'), key('feat-b')]);
   assert.deepStrictEqual(h.shell.snapshot().lanes.merged.map(r => r.state), ['merged', 'merged']);
+});
+
+test('PR #276 Miguel L3: the brief reader is asked once per merged lane per git refresh, not on every model() / publish', async () => {
+  const asked = [];
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a' },
+    briefs: { has: (branch) => { asked.push(branch); return false; } },
+  });
+  const afterOpen = asked.length;
+  assert.ok(afterOpen >= 1, 'asked at least once');
+  for (let i = 0; i < 5; i++) { h.shell.snapshot(); h.shell.lanesMenu([]); }
+  assert.strictEqual(asked.length, afterOpen, 'snapshots and menus read the cached answer: no disk work');
+  await h.shell.poll();
+  await flush();
+  assert.ok(asked.length > afterOpen, 'a git refresh asks again (a brief written or removed since is seen)');
+});
+
+test('PR #276 Miguel L2: the shell asks about the merged phases tab-lanes names, from ONE list', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'tab-shell.js'), 'utf8');
+  assert.deepStrictEqual(tabLanesApi.MERGED_PHASES, ['finishing', 'kept']);
+  assert.ok(Object.isFrozen(tabLanesApi.MERGED_PHASES), 'nobody can add a phase to it by accident');
+  assert.doesNotMatch(src, /BRIEF_PHASES|\['finishing', 'kept'\]/, 'tab-shell keeps no copy of its own');
+  assert.match(src, /tabLanes\.MERGED_PHASES\.includes\(e\.phase\)/);
 });
 
 test('Ctrl+Tab steps through the tabs you can see, and never starts a lane that is only a menu row', async () => {

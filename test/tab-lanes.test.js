@@ -77,6 +77,18 @@ test('#210 A: a merged lane with NO brief is not listed (it waits for its remova
   assert.deepStrictEqual(r.menu.notStarted, []);
 });
 
+test('PR #276 Dexter F4: a merged lane with no brief but an agent WRITING in it stays a Merged row (PR #275 F7); readers only do not keep it', () => {
+  const writer = { tags: ['builder'], more: 0, warn: false, lines: [], count: 1 };
+  const readers = { tags: ['EP'], more: 0, warn: false, lines: [], count: 0 };
+  const r = L.placeLanes([
+    dev({ selected: true }),
+    lane('busy', { phase: 'finishing', brief: false, occupancy: writer }),
+    lane('idle', { phase: 'kept', brief: false, occupancy: readers }),
+  ], []);
+  assert.deepStrictEqual(keys(r.strip), ['dev'], 'still no tab for a merged lane (F7)');
+  assert.deepStrictEqual(r.menu.merged.map(x => [x.key, x.state]), [['busy', 'merged']]);
+});
+
 test('#210 A: a lane with no session has no "(not started)" suffix; "ended" and "closed" stay', () => {
   const r = L.placeLanes([dev({ selected: true }), lane('n'), lane('e', { started: true, ended: true })], [{ key: 'z', label: 'feat/z' }]);
   assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state]), [['n', ''], ['e', 'ended'], ['z', 'closed']]);
