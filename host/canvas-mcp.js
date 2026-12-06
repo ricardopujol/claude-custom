@@ -27,7 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { panelDir, projectPageDir, pageSignature, WRITER_FILE, MAX_HTML_BYTES } = require('./canvas-store');
+const { panelDir, validSessionId, projectPageDir, pageSignature, WRITER_FILE, MAX_HTML_BYTES } = require('./canvas-store');
 const { readShelf } = require('./canvas-shelf');
 const { writeFileAtomic } = require('./atomic-write');
 
@@ -68,7 +68,7 @@ function createCanvasMcp({ root, pointerFile } = {}) {
     } catch { return null; }
   }
   // The shelf is the session's; the page is the PROJECT's (#175), named by the pointer's `page` key. A pointer with no page key
-  // (an older host's) is "not ready", never a write into the session folder.
+  // (an older host's) is refused with "restart the tab", never a write into the session folder.
   function sessionDir() { const p = pointer(); return p ? panelDir(root, p.sessionId) : null; }
 
   function render(args) {
@@ -78,6 +78,11 @@ function createCanvasMcp({ root, pointerFile } = {}) {
     if (bytes > MAX_HTML_BYTES) return fail(`The page is too big (${bytes} bytes, the limit is ${MAX_HTML_BYTES}). Make it smaller: inline only what it needs.`);
     const p = pointer();                                   // read once: the page folder and the writer come from the same pointer
     const dir = p ? projectPageDir(root, p.page) : null;
+    // A session but no page key: the tab's host was started before #175 and this server is newer (a `git pull` and a restarted
+    // claude). Retrying never helps, so say what does (PR #276 Dexter F6).
+    if (!dir && p && validSessionId(p.sessionId) && p.page === undefined) {
+      return fail('Claude\'s panel cannot take a page in this tab until the tab is restarted (its host is older than this tool). Ask the user to restart the tab.');
+    }
     if (!dir) return fail('The panel is not ready yet (no session). Try again in a moment.');
     try {
       fs.mkdirSync(dir, { recursive: true });

@@ -132,7 +132,10 @@ test('with no session yet (no pointer, a corrupt one, or a page key that is not 
   const older = rig(false);                                    // a pointer an older host wrote: a session, no page
   fs.mkdirSync(path.dirname(older.pointerFile), { recursive: true });
   fs.writeFileSync(older.pointerFile, JSON.stringify({ sessionId: SID }));
-  assert.match(text(older.call('canvas_render', { html: 'x' })), /not ready/);
+  // PR #276 Dexter F6: there IS a session; the tab's host is older than this server, and retrying never helps until it restarts.
+  const said = text(older.call('canvas_render', { html: 'x' }));
+  assert.match(said, /restart/i);
+  assert.doesNotMatch(said, /no session/i);
   assert.ok(!fs.existsSync(older.dir()), 'and nothing is written into the session folder');
 });
 

@@ -22,9 +22,10 @@
  * The page itself never rides in the hello or in a change frame: a window that has the panel open asks for it (`canvas-get`),
  * so up to 1 MB is not pushed to windows that never look at it.
  *
- * Both folders are watched with host/wand-watch.js's watchDir (the directory, not the file: the MCP tool writes by rename). The
- * page's folder is watched from the start, so another tab of the project writing it reaches this one's windows; a page that
- * was already there is not a "change", only a write after that is.
+ * Only the page's folder is watched, with host/wand-watch.js's watchDir (the directory, not the file: the MCP tool writes by
+ * rename), from the start, so another tab of the project writing it reaches this one's windows; a page that was already there
+ * is not a "change", only a write after that is. The shelf is not watched: only this host writes it, and shelfEvent announces
+ * each publish itself (PR #276 Miguel L1).
  */
 const fs = require('fs');
 const path = require('path');
@@ -45,8 +46,7 @@ function createCanvasControl({ stateDir, projectRoot, getSessionId, emit, watch,
 
   const pageKey = projectPageKey(projectRoot);
   const pageDir = projectPageDir(stateDir, pageKey);
-  let armedId = null;       // the session whose shelf folder is watched
-  let shelfWatcher = null;
+  let armedId = null;       // the session the windows were last told about
   let pageWatcher = null;
   let closed = false;
   let lastSig = 'empty';    // the page signature the windows were last told about
@@ -106,24 +106,20 @@ function createCanvasControl({ stateDir, projectRoot, getSessionId, emit, watch,
   }
 
   // The project's page folder, watched for the host's whole life (another tab of the project may write it at any time). It is
-  // never removed: another host of the project may be watching it.
+  // never removed: another host of the project may be watching it. It is not CREATED here either (PR #276 Miguel L6: every project
+  // ever opened left an empty folder): canvas_render makes it, and the watch looks for it every re-arm interval until then, never
+  // slowing down (slowAfter), so the first page of a new project is seen within seconds.
   try {
-    pageWatcher = watch({ dir: pageDir, create: true, match: (f) => f === 'index.html', onChange });
+    pageWatcher = watch({ dir: pageDir, create: false, slowAfter: Infinity, match: (f) => f === 'index.html', onChange });
   } catch (err) { log(`[canvas] could not watch the panel folder: ${err && err.message}`); }
   lastSig = pageNow().signature;        // what is already there is not a change
 
   function sessionChanged(raw) {
     const id = validSessionId(raw) ? raw : null;
     if (id === armedId) return;
-    if (shelfWatcher) { try { shelfWatcher.close(); } catch { /* already closed */ } shelfWatcher = null; }
     pruneEmpty(armedId);
     armedId = id;
     writePointer(id);
-    if (id) {
-      try {
-        shelfWatcher = watch({ dir: dirOf(id), create: true, match: (f) => f === 'shelf.json', onChange });
-      } catch (err) { log(`[canvas] could not watch the panel folder: ${err && err.message}`); }
-    }
     const page = pageNow();
     lastSig = page.signature;           // the project's page as it stands is not a change for a new session either
     emit({ type: 'canvas', ok: true, ...meta(page, id), changed: false });
@@ -167,8 +163,7 @@ function createCanvasControl({ stateDir, projectRoot, getSessionId, emit, watch,
 
   function close() {
     closed = true;
-    for (const w of [shelfWatcher, pageWatcher]) { if (w) { try { w.close(); } catch { /* already closed */ } } }
-    shelfWatcher = null;
+    if (pageWatcher) { try { pageWatcher.close(); } catch { /* already closed */ } }
     pageWatcher = null;
     pruneEmpty(armedId);
     armedId = null;

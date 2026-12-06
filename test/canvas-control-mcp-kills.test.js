@@ -61,39 +61,34 @@ test('S21 canvas-control: payload with no session carries the empty hosts, an em
 
 // ---- canvas-control: session changes -----------------------------------------------------------------------------------
 
-test('S21 canvas-control: the same session again does nothing (no frame, no second watch); an invalid id is no session', () => {
+test('S21 canvas-control: the same session again does nothing (no frame); an invalid id is no session', () => {
   const r = rig({ sessionId: null });
   r.control.sessionChanged(SID);
   r.control.sessionChanged(SID);
   assert.strictEqual(r.frames.length, 1);
-  assert.strictEqual(r.sessionWatches().length, 1);
   r.control.sessionChanged('../escape');
-  assert.strictEqual(r.sessionWatches()[0].closed, 1, 'the old watch is closed');
   assert.strictEqual(r.frames.length, 2);
   assert.strictEqual(r.frames[1].sessionId, null);
-  assert.strictEqual(r.sessionWatches().length, 1, 'no watch for no session');
+  assert.strictEqual(r.sessionWatches().length, 0, 'a session is never watched (PR #276 L1)');
   assert.strictEqual(fs.existsSync(r.pointerFile), false, 'and the pointer goes');
   r.control.sessionChanged(null);
   assert.strictEqual(r.frames.length, 2, 'null after null is no change');
 });
 
-test('S21 canvas-control: the session watch is on the session folder and matches only the shelf; the page watch only the page (#175)', () => {
+test('S21 canvas-control: the one watch is the page\'s, on the project\'s page folder, and matches only the page (#175)', () => {
   const r = rig({ sessionId: null });
   r.control.sessionChanged(SID);
-  const { opts } = r.sessionWatches()[0];
-  assert.strictEqual(opts.dir, r.dir());
-  assert.strictEqual(opts.create, true);
-  assert.deepStrictEqual(['index.html', 'shelf.json', 'hosts.json', 'x', 'index.html.tmp'].map(opts.match), [false, true, false, false, false]);
-  const page = r.watchers.find(w => w.opts.dir === r.pageDir).opts;
-  assert.strictEqual(page.create, true);
-  assert.deepStrictEqual(['index.html', 'shelf.json', 'hosts.json', 'x', 'index.html.tmp'].map(page.match), [true, false, false, false, false]);
+  assert.strictEqual(r.watchers.length, 1);
+  const page = r.watchers[0].opts;
+  assert.strictEqual(page.dir, r.pageDir);
+  assert.deepStrictEqual(['index.html', 'shelf.json', 'hosts.json', 'writer.json', 'x', 'index.html.tmp'].map(page.match), [true, false, false, false, false, false]);
 });
 
 test('S21 canvas-control: a watch that cannot be made is logged and the session is still announced', () => {
   const r = rig({ sessionId: null, watch: () => { throw new Error('EMFILE'); } });
   assert.deepStrictEqual(r.logs, ['[canvas] could not watch the panel folder: EMFILE'], 'the page watch, made with the control');
   r.control.sessionChanged(SID);
-  assert.deepStrictEqual(r.logs, ['[canvas] could not watch the panel folder: EMFILE', '[canvas] could not watch the panel folder: EMFILE']);
+  assert.deepStrictEqual(r.logs, ['[canvas] could not watch the panel folder: EMFILE'], 'a session change makes no watch');
   assert.strictEqual(r.frames.length, 1);
   assert.strictEqual(r.frames[0].sessionId, SID);
   assert.strictEqual(r.frames[0].changed, false);
@@ -105,7 +100,7 @@ test('S21 canvas-control: a watcher whose close throws does not break a session 
   r.control.sessionChanged(SID);
   assert.doesNotThrow(() => r.control.sessionChanged(SID2));
   assert.doesNotThrow(() => r.control.close());
-  assert.strictEqual(closes.length, 3, 'the first session watch, then on close the second one and the page watch');
+  assert.strictEqual(closes.length, 1, 'the page watch, on close (no session is watched: PR #276 L1)');
   assert.strictEqual(r.frames.at(-1).sessionId, SID2);
 });
 

@@ -147,30 +147,28 @@ test('#175: the page is watched from the start, in the project\'s folder, for th
   assert.strictEqual(r.watchers.length, 1);
   const w = r.pageWatch();
   assert.ok(w, 'the page folder is watched before any session');
-  assert.strictEqual(w.opts.create, true, 'the page may be written long after the window opens');
   assert.deepStrictEqual(['index.html', 'shelf.json', 'hosts.json', 'notes.txt'].map(w.opts.match), [true, false, false, false]);
 });
 
-test('sessionChanged arms a watch on the session folder (its shelf), and replaces it when the session changes; the page watch stays', () => {
+test('PR #276 Miguel L6: the page watch does not create the project\'s page folder; it keeps looking for it every couple of seconds', () => {
   const r = rig({ sessionId: null });
-  r.control.sessionChanged(null);
-  assert.strictEqual(r.sessionWatches().length, 0);
+  const w = r.pageWatch();
+  assert.strictEqual(w.opts.create, false, 'the folder is made by the first write (canvas_render), not by every project ever opened');
+  assert.strictEqual(w.opts.slowAfter, Infinity, 'the first page of a new project is seen within the re-arm interval, never 30 s later');
+  assert.strictEqual(fs.existsSync(r.pageDir), false);
+});
+
+test('PR #276 Miguel L1: a session change arms no watch (the shelf is announced by shelfEvent itself) and creates no session folder', () => {
+  const r = rig({ sessionId: null });
   r.state.sessionId = SID;
   r.control.sessionChanged(SID);
-  const [first] = r.sessionWatches();
-  assert.strictEqual(r.sessionWatches().length, 1);
-  assert.strictEqual(first.opts.dir, r.dir());
-  assert.strictEqual(first.opts.create, true, 'the shelf may be written long after the session starts');
-  assert.deepStrictEqual(['index.html', 'shelf.json', 'notes.txt'].map(first.opts.match), [false, true, false]);
-  r.control.sessionChanged(SID);
-  assert.strictEqual(r.sessionWatches().length, 1, 'the same session is not re-armed');
   const other = '11111111-2222-3333-4444-555555555555';
   r.state.sessionId = other;
   r.control.sessionChanged(other);
-  assert.strictEqual(first.closed, true);
-  assert.strictEqual(r.sessionWatches().length, 2);
-  assert.strictEqual(r.sessionWatches()[1].opts.dir, r.dir(other));
+  assert.strictEqual(r.watchers.length, 1, 'the page watch only');
+  assert.strictEqual(r.sessionWatches().length, 0);
   assert.strictEqual(r.pageWatch().closed, false, 'a session change never closes the page watch');
+  assert.strictEqual(fs.existsSync(r.dir(SID)) || fs.existsSync(r.dir(other)), false);
 });
 
 test('#175: develop and a lane of one project (two hosts, two sessions) share ONE page; last writer wins', () => {
