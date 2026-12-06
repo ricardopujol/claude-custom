@@ -93,16 +93,48 @@ test('canvas-hosts: the answer is kept for this panel and broadcast', () => {
   assert.deepStrictEqual(r.control.payload().hosts, { approved: [], denied: ['https://bad.example.com'] });
 });
 
-test('canvas-hosts: a bad origin or action is refused and says so; with no session the project\'s panel still answers (#175)', () => {
+test('canvas-hosts: a bad origin or action, or no session yet, is refused and says so', () => {
   const r = rig();
   r.control.handle({ type: 'canvas-hosts', action: 'allow', origin: '*' });
   r.control.handle({ type: 'canvas-hosts', action: 'wipe', origin: 'https://a.example.com' });
   assert.ok(r.frames.every(f => f.ok === false && typeof f.reason === 'string'));
   const none = rig({ sessionId: null });
   none.control.handle({ type: 'canvas-hosts', action: 'allow', origin: 'https://a.example.com' });
-  assert.strictEqual(none.frames[0].ok, true);
-  assert.deepStrictEqual(none.frames[0].hosts, { approved: ['https://a.example.com'], denied: [] });
-  assert.ok(fs.existsSync(path.join(none.pageDir, 'hosts.json')), 'kept with the project\'s page');
+  assert.strictEqual(none.frames[0].ok, false);
+  assert.match(none.frames[0].reason, /no session/);
+  assert.deepStrictEqual(none.frames[0].hosts, { approved: [], denied: [] });
+  assert.strictEqual(fs.existsSync(path.join(none.pageDir, 'hosts.json')), false, 'nothing is written for the project');
+});
+
+test('PR #276 Miguel H1 / Dexter F1-F2: host answers stay the SESSION\'s; one tab\'s allow or deny never reaches another tab of the project', () => {
+  const stateDir = tmpDir('cc-canvas-control-');
+  const projectRoot = path.join(stateDir, 'proj');
+  const LANE = '11111111-2222-3333-4444-555555555555';
+  const a = rig({ stateDir, projectRoot, port: 1 });
+  const b = rig({ stateDir, projectRoot, port: 2, sessionId: LANE });
+  a.write('<p>shared page</p>');
+  a.control.handle({ type: 'canvas-hosts', action: 'allow', origin: 'https://api.example.com' });
+  a.control.handle({ type: 'canvas-hosts', action: 'deny', origin: 'https://bad.example.com' });
+  assert.deepStrictEqual(a.control.payload().hosts, { approved: ['https://api.example.com'], denied: ['https://bad.example.com'] });
+  assert.deepStrictEqual(b.control.payload().hosts, { approved: [], denied: [] }, 'B is asked again: A\'s answers are not B\'s');
+  b.control.handle({ type: 'canvas-get' });
+  assert.strictEqual(b.frames.at(-1).html, '<p>shared page</p>', 'the page itself is shared');
+  assert.deepStrictEqual(b.frames.at(-1).hosts, { approved: [], denied: [] }, 'B\'s open panel never gets a host only A approved');
+  b.control.handle({ type: 'canvas-hosts', action: 'allow', origin: 'https://bad.example.com' });
+  assert.deepStrictEqual(a.control.payload().hosts.denied, ['https://bad.example.com'], 'B\'s allow does not lift A\'s deny');
+  assert.strictEqual(fs.existsSync(path.join(a.pageDir, 'hosts.json')), false, 'nothing is kept in the project\'s page folder');
+  assert.ok(fs.existsSync(path.join(a.dir(SID), 'hosts.json')) && fs.existsSync(path.join(b.dir(LANE), 'hosts.json')), 'each in its session\'s folder');
+});
+
+test('PR #276 Miguel H1: a new session of the same tab starts with no host answers (the page stays)', () => {
+  const r = rig();
+  r.write('<p>page</p>');
+  r.control.handle({ type: 'canvas-hosts', action: 'allow', origin: 'https://api.example.com' });
+  const other = '11111111-2222-3333-4444-555555555555';
+  r.state.sessionId = other;
+  r.control.sessionChanged(other);
+  assert.strictEqual(r.frames.at(-1).status, 'ok');
+  assert.deepStrictEqual(r.frames.at(-1).hosts, { approved: [], denied: [] });
 });
 
 test('#175: the page is watched from the start, in the project\'s folder, for the page only', () => {

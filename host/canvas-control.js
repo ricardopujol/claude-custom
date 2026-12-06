@@ -5,15 +5,18 @@
  *
  *   hello         carries `canvas: payload()`   { sessionId, status, bytes, signature, hosts, limitBytes }
  *   canvas-get    (no fields)   the window opened the panel and wants the page
- *   canvas-hosts  { action: 'allow'|'deny'|'remove', origin }   the person's answer about a host, kept with the page
+ *   canvas-hosts  { action: 'allow'|'deny'|'remove', origin }   the person's answer about a host, kept for THIS session
  *   canvas        the answer, BROADCAST to every window: the payload, plus `html` when the page is readable and the window
  *                 asked for it, plus `changed: true` when the page on disk changed (the first such frame is what docks the
  *                 panel: it only ever happens because Claude was asked to render into it).
  *
  * WHERE THINGS LIVE (host/canvas-store.js):
- *   - the PAGE and its host answers are the PROJECT's (BACKLOG #175, Ricardo 2026-11-06 "Per project"): develop and every lane
+ *   - the PAGE is the PROJECT's (BACKLOG #175, Ricardo 2026-11-06 "Per project"): develop and every lane
  *     of one project share one page, last writer wins, and opening any tab of the project, or a new session, shows the last
  *     page at once. A single-folder window's project is that folder (the caller passes `projectRoot`).
+ *   - the HOST ANSWERS (allow / deny a site) stay the session's, as before #175 (PR #276 Miguel H1, Dexter F1/F2): an answer
+ *     given in one tab never reaches another tab's open panel, so a lane showing develop's page asks again. Shared answers would
+ *     need every host to enforce every other host's revocation live; per session there is nothing to keep in step.
  *   - the SHELF is the session's (the artifacts published in THIS session), keyed by the CLI's session id from the SessionStart
  *     hook, so a new session starts with an empty shelf and `--resume` brings its shelf back.
  * The page itself never rides in the hello or in a change frame: a window that has the panel open asks for it (`canvas-get`),
@@ -54,7 +57,7 @@ function createCanvasControl({ stateDir, projectRoot, getSessionId, emit, watch,
   function meta(page, id) {
     const dir = dirOf(id);
     return { sessionId: id, status: page.status, bytes: page.bytes, signature: page.signature,
-      hosts: readHosts(pageDir), shelf: dir ? readShelf(dir) : [], limitBytes: MAX_HTML_BYTES };
+      hosts: dir ? readHosts(dir) : { approved: [], denied: [] }, shelf: dir ? readShelf(dir) : [], limitBytes: MAX_HTML_BYTES };
   }
   const pageNow = () => readPage(pageDir);
 
@@ -134,8 +137,10 @@ function createCanvasControl({ stateDir, projectRoot, getSessionId, emit, watch,
       return;
     }
     if (msg.type === 'canvas-hosts') {
+      const dir = dirOf(id);
+      if (!dir) { emit({ type: 'canvas', ok: false, reason: 'no session yet, so there is no panel to answer for', ...meta(pageNow(), null), changed: false }); return; }
       let next = null;
-      try { next = setHostDecision(pageDir, msg.origin, msg.action); } catch (err) { log(`[canvas] could not save the host list: ${err && err.message}`); }
+      try { next = setHostDecision(dir, msg.origin, msg.action); } catch (err) { log(`[canvas] could not save the host list: ${err && err.message}`); }
       if (!next) { emit({ type: 'canvas', ok: false, reason: 'that host answer was not accepted', ...meta(pageNow(), id), changed: false }); return; }
       emit({ type: 'canvas', ok: true, ...meta(pageNow(), id), changed: false });
     }

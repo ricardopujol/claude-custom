@@ -151,12 +151,12 @@ test('S21 canvas-control: a pointer that cannot be written is logged with its re
 
 // ---- canvas-control: host answers --------------------------------------------------------------------------------------
 
-test('S21 canvas-control: canvas-hosts with no session is kept for the project\'s panel (#175), with the empty panel figures', () => {
+test('S21 canvas-control: canvas-hosts with no session says why, with the empty panel figures (PR #276 H1: answers are per session)', () => {
   const r = rig({ sessionId: null });
   r.control.handle({ type: 'canvas-hosts', action: 'allow', origin: 'https://a.example.com' });
   assert.deepStrictEqual(r.frames[0], {
-    type: 'canvas', ok: true, sessionId: null, status: 'empty', bytes: 0,
-    signature: 'empty', hosts: { approved: ['https://a.example.com'], denied: [] }, shelf: [], limitBytes: MAX_HTML_BYTES, changed: false,
+    type: 'canvas', ok: false, reason: 'no session yet, so there is no panel to answer for', sessionId: null, status: 'empty', bytes: 0,
+    signature: 'empty', hosts: { approved: [], denied: [] }, shelf: [], limitBytes: MAX_HTML_BYTES, changed: false,
   });
 });
 
@@ -172,8 +172,8 @@ test('S21 canvas-control: a refused host answer says so and keeps the list; a ho
   assert.strictEqual(refused.sessionId, SID);
   assert.deepStrictEqual(r.logs, []);
 
-  fs.rmSync(path.join(r.pageDir, 'hosts.json'), { force: true });
-  fs.mkdirSync(path.join(r.pageDir, 'hosts.json'));         // the file's place is taken by a folder: the write fails
+  fs.rmSync(path.join(r.dir(), 'hosts.json'), { force: true });
+  fs.mkdirSync(path.join(r.dir(), 'hosts.json'));         // the file's place is taken by a folder: the write fails
   r.control.handle({ type: 'canvas-hosts', action: 'allow', origin: 'https://new.example.com' });
   assert.match(r.logs[0], /^\[canvas\] could not save the host list: \S/);
   assert.strictEqual(r.frames.at(-1).ok, false);

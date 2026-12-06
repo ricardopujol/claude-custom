@@ -19,7 +19,7 @@
  *      denied"; removing it from the list and reloading asks again; Allow reaches the server (the fetch answers 200), the badge
  *      says "1 host allowed", the answer is on disk in hosts.json
  *   6  #175: the page is the PROJECT's, so a new CLI session shows it at once (the view stays, no empty state); resuming the
- *      first session keeps it, and its allowed host is still allowed (host answers are kept with the page)
+ *      first session keeps it, and its allowed host is still allowed; the new session had none (host answers are the session's, PR #276 H1)
  *
  * SAFE. The host's `claude` is cmd.exe (CLAUDE_CUSTOM_BIN), so nothing bills and no prompt is ever sent; ELECTRON_RUN_AS_NODE and
  * every CLAUDE_CUSTOM_* variable of an enclosing tab are stripped; the project is a temp git repo, registry, portraits, uploads
@@ -43,7 +43,7 @@ const TREE_FILE = path.join(STATE_DIR, 'layout-tree.json');
 const CANVAS_DIR = path.join(STATE_DIR, 'canvas');
 const SID1 = 'probe-canvas-one';
 const SID2 = 'probe-canvas-two';
-// #175: the page and its host answers are the project's (the temp container below), in one folder keyed by it.
+// #175: the page is the project's (the temp container below), in one folder keyed by it; host answers stay the session's (PR #276 H1).
 const { projectPageKey } = require(path.join(ROOT, 'host', 'canvas-store'));
 const MCP_FILE = path.join(STATE_DIR, 'canvas-settings.json');
 const BROKER_NAME = 'probe-broker.invalid';
@@ -307,7 +307,7 @@ async function main() {
 
   // 5 -----------------------------------------------------------------------------
   const reach = (n) => `<h1>reach ${n}</h1><script>fetch(${JSON.stringify(origin + '/ping')}).then(r => { document.title = "fetch " + r.status; }, () => { document.title = "fetch blocked"; });</script>`;
-  const hostsFile = path.join(PAGE_DIR, 'hosts.json');
+  const hostsFile = path.join(CANVAS_DIR, SID1, 'hosts.json');       // PR #276 H1: host answers are the session's
   const hostsOnDisk = () => { try { return JSON.parse(fs.readFileSync(hostsFile, 'utf8')); } catch { return null; } };
   hits.n = 0;
   writePage(SID1, reach(1));
@@ -364,7 +364,9 @@ async function main() {
 
   // 6 -----------------------------------------------------------------------------
   await hook('SessionStart', { source: 'clear', session_id: SID2 });
-  await sleep(1500);                                      // the session change has reached the window
+  // PR #276 H1: host answers are the SESSION's, so the new session's badge is empty; that is also the sign the change reached the window.
+  const fresh = await waitFor(async () => { const s = await st(); return s.badge === null ? s : null; }, 15000, 150);
+  check('6: PR #276 H1: the new session starts with no host answers (no badge): the first session\'s allow is not carried over', !!fresh, JSON.stringify((await st()).badge));
   const kept = await inspect();
   check('6: #175: a new CLI session shows the project\'s page at once: the view stays, no empty state', kept.exists && kept.visible && !(await st()).empty,
     JSON.stringify({ view: kept, empty: (await st()).empty }));

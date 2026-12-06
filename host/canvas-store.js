@@ -3,11 +3,11 @@
  * Where Claude's panel lives on disk (BACKLOG #71, documentation/DESIGN_LIVE_PANEL.md call 1).
  *
  *   <state>/canvas/_project-<hash>/index.html    the page Claude wrote (at most 1 MB), the PROJECT's (BACKLOG #175)
- *   <state>/canvas/_project-<hash>/hosts.json    the hosts the person approved / denied for that page
+ *   <state>/canvas/<cli-session-id>/hosts.json   the hosts the person approved / denied in one session (PR #276 H1)
  *   <state>/canvas/<cli-session-id>/shelf.json   the artifact shelf of one session (host/canvas-shelf.js)
  *
- * The page is keyed by the project (develop and every lane share it; last writer wins). The shelf is keyed by the CLI's session
- * id, so `--resume` brings it back and a new session starts empty. The id comes from a hook payload and goes into a path, so it
+ * The page is keyed by the project (develop and every lane share it; last writer wins). The host answers and the shelf are keyed
+ * by the CLI's session id, so `--resume` brings them back and a new session starts empty. The id comes from a hook payload and goes into a path, so it
  * is checked first: a plain token, never a separator or a dot-segment. Pages written per session before #175 are not moved.
  *
  * `index.html` is written by Claude's MCP tool (host/canvas-mcp.js, atomically) and read here with a size cap: a page over
@@ -32,7 +32,7 @@ function panelDir(root, id) {
   return path.join(root, 'canvas', id);
 }
 
-// BACKLOG #175 (Ricardo, 2026-11-06 "Per project"): the PAGE and its host answers are stored per project, so develop and every lane
+// BACKLOG #175 (Ricardo, 2026-11-06 "Per project"): the PAGE is stored per project (host answers stay per session: PR #276 H1), so develop and every lane
 // of it share one page (last writer wins). The key is a hash of the project folder as host/project-layout.js normPath spells it (case,
 // trailing separator and junctions folded), so one folder is one page however it is spelled. It starts with `_`, which a session id
 // never does (SESSION_ID), so a page folder and a session folder can never be the same folder.
