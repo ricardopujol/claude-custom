@@ -2,12 +2,13 @@
 /**
  * Where Claude's panel lives on disk (BACKLOG #71, documentation/DESIGN_LIVE_PANEL.md call 1).
  *
- *   <state>/canvas/<cli-session-id>/index.html   the page Claude wrote (at most 1 MB)
- *   <state>/canvas/<cli-session-id>/hosts.json   the hosts the person approved / denied for THIS panel
- *   <state>/canvas/<cli-session-id>/shelf.json   the artifact shelf (host/canvas-shelf.js)
+ *   <state>/canvas/_project-<hash>/index.html    the page Claude wrote (at most 1 MB), the PROJECT's (BACKLOG #175)
+ *   <state>/canvas/_project-<hash>/hosts.json    the hosts the person approved / denied for that page
+ *   <state>/canvas/<cli-session-id>/shelf.json   the artifact shelf of one session (host/canvas-shelf.js)
  *
- * Keyed by the CLI's session id, so `--resume` brings the panel back and a new session starts empty. The id comes from a
- * hook payload and goes into a path, so it is checked first: a plain token, never a separator or a dot-segment.
+ * The page is keyed by the project (develop and every lane share it; last writer wins). The shelf is keyed by the CLI's session
+ * id, so `--resume` brings it back and a new session starts empty. The id comes from a hook payload and goes into a path, so it
+ * is checked first: a plain token, never a separator or a dot-segment. Pages written per session before #175 are not moved.
  *
  * `index.html` is written by Claude's MCP tool (host/canvas-mcp.js, atomically) and read here with a size cap: a page over
  * 1 MB is REPORTED (its size, never its content) and the panel says so. A missing file is "empty", not an error.
@@ -17,6 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { renameWithRetry } = require('./atomic-write');
 const { hostOrigin } = require('./canvas-origin');
+const { normPath } = require('./project-layout');
 
 const MAX_HTML_BYTES = 1024 * 1024;
 const MAX_HOSTS = 100;
@@ -28,6 +30,26 @@ const validSessionId = (id) => typeof id === 'string' && SESSION_ID.test(id);
 function panelDir(root, id) {
   if (typeof root !== 'string' || !root || !validSessionId(id)) return null;
   return path.join(root, 'canvas', id);
+}
+
+// BACKLOG #175 (Ricardo, 2026-11-06 "Per project"): the PAGE and its host answers are stored per project, so develop and every lane
+// of it share one page (last writer wins). The key is a hash of the project folder as host/project-layout.js normPath spells it (case,
+// trailing separator and junctions folded), so one folder is one page however it is spelled. It starts with `_`, which a session id
+// never does (SESSION_ID), so a page folder and a session folder can never be the same folder.
+const PAGE_KEY = /^_project-[0-9a-f]{16}$/;
+const validPageKey = (k) => typeof k === 'string' && PAGE_KEY.test(k);
+
+/** The page key of a project folder, or null for no folder. */
+function projectPageKey(projectRoot) {
+  const key = typeof projectRoot === 'string' && projectRoot ? normPath(projectRoot) : null;
+  if (!key) return null;
+  return `_project-${crypto.createHash('sha1').update(key).digest('hex').slice(0, 16)}`;
+}
+
+/** `<root>/canvas/<page key>`, or null when the key is not exactly a page key. */
+function projectPageDir(root, key) {
+  if (typeof root !== 'string' || !root || !validPageKey(key)) return null;
+  return path.join(root, 'canvas', key);
 }
 
 /**
@@ -91,4 +113,6 @@ function setHostDecision(dir, origin, action) {
   return next;
 }
 
-module.exports = { validSessionId, panelDir, readPage, readHosts, setHostDecision, MAX_HTML_BYTES, MAX_HOSTS };
+module.exports = {
+  validSessionId, panelDir, validPageKey, projectPageKey, projectPageDir, readPage, readHosts, setHostDecision, MAX_HTML_BYTES, MAX_HOSTS,
+};

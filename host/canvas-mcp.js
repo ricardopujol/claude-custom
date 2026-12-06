@@ -6,7 +6,8 @@
  * it (measured: verify/probe71/probe-mcp-config.js, verify/probe-canvas-mcp.js).
  *
  * Two tools:
- *   canvas_render(html)         write the page the host watches (<state>/canvas/<session-id>/index.html), atomically
+ *   canvas_render(html)         write the page the host watches (<state>/canvas/_project-<hash>/index.html, the PROJECT's
+ *                               page since #175), atomically
  *   canvas_list_artifacts()     read the shelf the host keeps (host/canvas-shelf.js); read-only
  * A third, `canvas_add_button`, was considered and left out: a button is one line of HTML that calls `claudePanel.send(...)`,
  * which the render tool's description teaches; a tool would add always-on context for nothing.
@@ -17,15 +18,16 @@
  *
  * THE SESSION. The CLI's session id does not exist when this process is spawned, so the host keeps a POINTER FILE with it
  * (host/canvas-control.js: <state>/canvas/_tab-<port>.json) and this server re-reads it on every call, so `/clear` and
- * `--resume` follow. Env: CLAUDE_CUSTOM_CANVAS_ROOT (the state dir) and CLAUDE_CUSTOM_CANVAS_POINTER. With neither, every call is
- * an error answer, never a throw, and nothing is written. The id is checked before it becomes a path (host/canvas-store.js).
+ * `--resume` follow. The pointer is `{ sessionId, page }`: the session names the shelf, `page` the project's page key (#175).
+ * Env: CLAUDE_CUSTOM_CANVAS_ROOT (the state dir) and CLAUDE_CUSTOM_CANVAS_POINTER. With neither, every call is an error answer,
+ * never a throw, and nothing is written. The id and the key are checked before they become a path (host/canvas-store.js).
  *
  * Stdio, newline-delimited JSON-RPC 2.0, as the CLI speaks to MCP servers.
  */
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { panelDir, MAX_HTML_BYTES } = require('./canvas-store');
+const { panelDir, projectPageDir, MAX_HTML_BYTES } = require('./canvas-store');
 const { readShelf } = require('./canvas-shelf');
 const { writeFileAtomic } = require('./atomic-write');
 
@@ -58,20 +60,24 @@ const ok = (text) => ({ content: [{ type: 'text', text }] });
 const fail = (text) => ({ content: [{ type: 'text', text }], isError: true });
 
 function createCanvasMcp({ root, pointerFile } = {}) {
-  function sessionDir() {
+  function pointer() {
     if (!root || !pointerFile) return null;
     try {
-      const id = JSON.parse(fs.readFileSync(pointerFile, 'utf8')).sessionId;
-      return panelDir(root, id);
+      const p = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      return p && typeof p === 'object' ? p : null;
     } catch { return null; }
   }
+  // The shelf is the session's; the page is the PROJECT's (#175), named by the pointer's `page` key. A pointer with no page key
+  // (an older host's) is "not ready", never a write into the session folder.
+  function sessionDir() { const p = pointer(); return p ? panelDir(root, p.sessionId) : null; }
+  function pageDir() { const p = pointer(); return p ? projectPageDir(root, p.page) : null; }
 
   function render(args) {
     const html = args && typeof args === 'object' ? args.html : undefined;
     if (typeof html !== 'string') return fail('canvas_render needs `html`: the complete page, as a string.');
     const bytes = Buffer.byteLength(html);
     if (bytes > MAX_HTML_BYTES) return fail(`The page is too big (${bytes} bytes, the limit is ${MAX_HTML_BYTES}). Make it smaller: inline only what it needs.`);
-    const dir = sessionDir();
+    const dir = pageDir();
     if (!dir) return fail('The panel is not ready yet (no session). Try again in a moment.');
     try {
       fs.mkdirSync(dir, { recursive: true });
