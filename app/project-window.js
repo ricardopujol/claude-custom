@@ -16,7 +16,7 @@
  *              under plain `node --test`, and the moved code keeps its text (`win = new BrowserWindow(...)`)
  *   config     per-process constants (EXPLICIT_PORT, STRIP_HEIGHT, POLL_MS, PROBE_PORT, ...); a window that is not the process's own
  *              launch window is handed EXPLICIT_PORT null (a port-named launch is its own process)
- *              ATTACH_PORT (optional, #239): the ▾ menu's Open named this host; resolvePort asks it first, once (app/attach-hint.js; a hint, never a refusal)
+ *              ATTACH_PORT (optional, #239): the ▾ menu's Open named this host; its folder's tab asks it first, once (app/attach-hint.js, per folder; a hint, never a refusal)
  *   services   app-wide effects the window calls (uiStore, forProbe, openInBrowser, the host helpers, isQuitting / setQuitting, and
  *              getResources / getTray / seenChanged / onWindowCreated / onClosed, which it reads live). EVERY window holds its own
  *              one-window claim (single-instance PR 3): `windowRouter` is the process's one window pipe (host/window-router.js), where the
@@ -89,7 +89,7 @@ const { lookup: lookupPortBlock } = require('../host/port-blocks');
 const { worktreeRoot } = require('../host/worktree-env');
 const { createStripAccent } = require('./strip-accent');
 const { createUnsaved, closeDetail, guardWindowClose } = require('./reader-unsaved');
-const { projectOf, stateRoot, samePath } = require('../host/project-layout');
+const { projectOf, stateRoot, samePath, normPath } = require('../host/project-layout');
 const { createAttachHint } = require('./attach-hint');
 const { createPersistentExec } = require('../host/persistent-powershell');
 const { stopHost } = require('../host/stop-holder');
@@ -150,9 +150,9 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
 
   // --- what this window is ----------------------------------------------------------
   const LAUNCH_CWD = launchCwd;
-  // #239: the ▾ menu's Open names its host's port (config.ATTACH_PORT, optional: every other caller is unchanged). The first port choice
-  // for a tab on that folder takes it, then it is gone (PR #273 Miguel G1); reopenLane sets it again for this project's lanes (Y2).
-  const attachHint = createAttachHint({ samePath });
+  // #239: the ▾ menu's Open names its host's port, held PER FOLDER (PR #273 Dexter F1). ATTACH_PORT (optional: every other caller is
+  // unchanged) is the launch folder's; hintAttach adds one for a later Open. A folder's tab takes its own once, then it is gone (Miguel G1).
+  const attachHint = createAttachHint({ keyOf: normPath });
   attachHint.set(LAUNCH_CWD, config.ATTACH_PORT);
   const PROJECT = projectOf(LAUNCH_CWD);
   const MODE = (PROJECT && PROJECT.kind === 'container' && EXPLICIT_PORT === null) ? 'tabs' : 'single';
@@ -964,6 +964,8 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
 
   // The effects, with everything they touch handed in (app/background-actions.js).
   const backgroundActions = createBackgroundActions({
+    // #239 (PR #273 Dexter F1, Miguel Y2): this project's Open hints its folder before the lane is selected or reopened
+    hintAttach: (cwd, port) => attachHint.set(cwd, port),
     select: key => tabShell.select(key),
     focusWindow,
     // A host of THIS project is shown in this window (one window per project): its tab is selected, a lane closed by hand is reopened.
@@ -973,8 +975,6 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
     },
     laneFor: (o) => windowOwner.pickLane(tabShell.snapshot().tabs, { cwd: o.cwd, port: o.port }),
     reopenLane: async (o) => {
-      // #239 (PR #273 Miguel Y2): the reopened tab attaches to the host Open named, even one outside the derived range
-      attachHint.set(o.cwd, o.port);
       const r = await tabShell.reopenFolder(o.cwd);
       return r && r.ok ? r.key : null;
     },
@@ -1829,6 +1829,8 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
     showBackgroundMenu,
     focusWindow,
     showLane,
+    // #239 (PR #273 Dexter F1): an Open whose project already has this window hints the folder's tab here (app/project-lifecycle.js)
+    hintAttach: (cwd, port) => attachHint.set(cwd, port),
     saveReaders,
     allowClose,
     viewTop: currentViewTop,

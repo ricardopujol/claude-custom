@@ -286,6 +286,56 @@ async function main() {
   check('that window ATTACHED to H2 (1 window again)', Boolean(attached), attached ? attached.label : '');
   check('and started no second host', probeHostPids().length === hostsBefore && !exited(h2), `${hostsBefore} -> ${probeHostPids().length}`);
 
+  // --- PR #273 Dexter F1: two hosts of ONE project, both outside 7700-7799 (HA on dev, HB on lane wt-a). Open HA makes the project's
+  // window; Open HB then goes to THAT window (bringForward), whose wt-a tab must attach to HB, not spawn a third host. Long paths: the
+  // lanes come from `git worktree list`, which never prints the 8.3 temp name. ---
+  const proj2 = path.join(fs.realpathSync.native(tmp), 'proj2');
+  const dev2 = path.join(proj2, 'dev');
+  const wtA = path.join(proj2, 'wt-a');
+  fs.mkdirSync(dev2, { recursive: true });
+  fs.writeFileSync(path.join(dev2, 'readme.txt'), 'probe');
+  for (const args of [['init', '-q'], ['add', '-A'], ['-c', 'user.email=p@p', '-c', 'user.name=p', 'commit', '-q', '-m', 'init'], ['worktree', 'add', '-q', wtA, '-b', 'wt-a']]) {
+    execFileSync('git', ['-C', dev2, ...args], { stdio: 'ignore' });
+  }
+  const ha = startHost('HA', dev2, await freePort());
+  const hb = startHost('HB', wtA, await freePort());
+  const mA = await hostUp(ha);
+  const mB = await hostUp(hb);
+  check('HA (proj2 dev) and HB (proj2 lane wt-a) started, both on OS ports', Boolean(mA && mB) && ha.port > 7799 && hb.port > 7799, `${ha.port}/${hb.port}`);
+  if (!mA || !mB) return;
+  // Every host serving proj2, from this build's identity files; any the window spawned is also ended at cleanup.
+  const proj2Hosts = () => {
+    const dir = path.join(ROOT, '.harness', 'hosts');
+    let files = [];
+    try { files = fs.readdirSync(dir).filter(f => /^\d+\.json$/.test(f)); } catch { return []; }
+    const out = [];
+    for (const f of files) {
+      try {
+        const id = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+        if (id && typeof id.cwd === 'string' && path.resolve(id.cwd).toLowerCase().startsWith(proj2.toLowerCase())) {
+          seen.add(id.pid, id.processStartedAt);
+          if (!extraPids.includes(id.pid)) extraPids.push(id.pid);
+          out.push(id);
+        }
+      } catch { /* half-written */ }
+    }
+    return out;
+  };
+  await waitFor(() => proj2Hosts().length === 2, 15000, 200);
+  const listed2 = await waitFor(async () => { const r = await command(w, { cmd: 'background' }); return r && itemOn(r, ha.port) && itemOn(r, hb.port) ? r : null; }, 30000, 1000);
+  check('the ▾ list shows HA and HB with no window', Boolean(listed2) && /no window$/.test(itemOn(listed2, ha.port).label) && /no window$/.test(itemOn(listed2, hb.port).label));
+  if (!listed2) return;
+  const oA = await command(w, { cmd: 'background-open', port: ha.port });
+  check('Open HA opened proj2\'s window in this process', oA.ok && oA.opening === true, JSON.stringify(oA));
+  const attA = await waitFor(async () => { const r = await command(w, { cmd: 'background' }); const it = itemOn(r, ha.port); return it && /1 window$/.test(it.label) ? it : null; }, 120000, 1500);
+  check('...its dev tab ATTACHED to HA', Boolean(attA), attA ? attA.label : '');
+  const oB = await command(w, { cmd: 'background-open', port: hb.port });
+  check('Open HB went to the same project', oB.ok, JSON.stringify(oB));
+  const attB = await waitFor(async () => { const r = await command(w, { cmd: 'background' }); const it = itemOn(r, hb.port); return it && /1 window$/.test(it.label) ? it : null; }, 60000, 1500);
+  check('...its wt-a tab ATTACHED to HB (Dexter F1)', Boolean(attB), attB ? attB.label : '');
+  const after2 = proj2Hosts();
+  check('and proj2 still has exactly two hosts (no duplicate for dev or wt-a)', after2.length === 2 && !exited(ha) && !exited(hb), after2.map(x => `${x.port}:${path.basename(x.cwd)}`).join(', '));
+
   // --- PR 3: `claude-custom <folder> --stop`, with no window, from plain Node ---
   const h3 = startHost('H3', loose3, await freePort());
   const h4 = startHost('H4', path.join(loose3, 'sub'), await freePort());

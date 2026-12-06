@@ -300,21 +300,21 @@ test('#239: makeWindow hands attachPort to the window as ATTACH_PORT, and choose
   const make = bodyAt(MAIN, MAIN.indexOf('function makeWindow('));
   assert.match(make, /function makeWindow\(cwd, \{ launch, attachPort \}\)/, 'makeWindow reads attachPort');
   assert.match(make, /ATTACH_PORT: Number\.isInteger\(attachPort\) \? attachPort : null/, 'and passes it as ATTACH_PORT (null when none)');
-  // PR #273 Miguel G1: the hint is consume-once (app/attach-hint.js), set from ATTACH_PORT for the window's own folder
-  assert.match(WINDOW, /const attachHint = createAttachHint\(\{ samePath \}\);\s*\n\s*attachHint\.set\(LAUNCH_CWD, config\.ATTACH_PORT\);/,
-    'the window holds ATTACH_PORT as a consume-once hint on its launch folder');
+  // PR #273 Miguel G1, Dexter F1: the hints are per folder and consume-once (app/attach-hint.js); ATTACH_PORT is the launch folder's
+  assert.match(WINDOW, /const attachHint = createAttachHint\(\{ keyOf: normPath \}\);\s*\n\s*attachHint\.set\(LAUNCH_CWD, config\.ATTACH_PORT\);/,
+    'the window holds ATTACH_PORT as its launch folder\'s hint');
   const choose = bodyAt(WINDOW, WINDOW.indexOf('async function chooseHostPort('));
   assert.match(choose, /resolvePort\(\{[^}]*hint: companion \? null : attachHint\.take\(tab\.cwd\)[^}]*\}\)/,
-    'a main tab takes the hint; a side or shell tab never asks (so never consumes it)');
+    'a main tab takes its folder\'s hint; a side or shell tab never asks (so never consumes it)');
 });
 
-// PR #273 Miguel Y2: Open on THIS project's session whose lane was closed by hand reopens the lane; the reopened tab must attach to the
-// host Open named, so the hint is set before reopenFolder (a host outside 7700-7799 is otherwise missed and a second one starts).
-test('#239 (PR #273 Miguel Y2): reopenLane sets the hint to the Open\'s port before it reopens the folder', () => {
-  const at = WINDOW.indexOf('reopenLane: async (o) => {');
-  assert.ok(at !== -1, 'reopenLane is where it was');
-  const body = bodyAt(WINDOW, at);
-  const set = body.indexOf('attachHint.set(o.cwd, o.port);');
-  assert.ok(set !== -1, 'the hint is set from the Open');
-  assert.ok(set < body.indexOf('tabShell.reopenFolder(o.cwd)'), 'before the reopen starts the tab');
+// PR #273 Dexter F1, Miguel Y2: every Open reaches the window that serves it. The lifecycle hints an open or opening window through
+// hintAttach (test/project-lifecycle.test.js), and this project's ▾ Open hints through background-actions' deps (test/background-actions.test.js).
+test('#239 (PR #273 Dexter F1): the window offers hintAttach, and hands it to its ▾ actions; reopenLane sets no hint of its own', () => {
+  assert.match(WINDOW, /^ {4}hintAttach: \(cwd, port\) => attachHint\.set\(cwd, port\),$/m, 'the window offers hintAttach (the lifecycle calls it)');
+  const actionsAt = WINDOW.indexOf('createBackgroundActions({');
+  assert.ok(actionsAt !== -1);
+  assert.match(bodyAt(WINDOW, actionsAt), /hintAttach: \(cwd, port\) => attachHint\.set\(cwd, port\),/, 'the ▾ actions hint before select / reopen');
+  const reopen = bodyAt(WINDOW, WINDOW.indexOf('reopenLane: async (o) => {'));
+  assert.doesNotMatch(reopen, /attachHint/, 'one place hints this project\'s Open: background-actions');
 });

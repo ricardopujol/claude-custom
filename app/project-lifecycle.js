@@ -22,7 +22,8 @@
  *       the LAST window is left for `window-all-closed` and the quit handlers) and everything main holds for it goes. Always tells
  *       `onChanged` (the tray's count, the Resources sampler's "who is looking").
  *
- * deps: registry, rootOf(cwd) (the project root a cwd belongs to), makeWindow(cwd, { launch, attachPort? }), makeRecord(pw), stopRecord(pw),
+ * deps: registry, rootOf(cwd) (the project root a cwd belongs to), makeWindow(cwd, { launch, attachPort? }) (a window offers focusWindow, showLane
+ *   and hintAttach(cwd, port): an Open on an open or opening window hints its folder there, #239 Dexter F1), makeRecord(pw), stopRecord(pw),
  * makeUnits(pw), dropUnits(pw), dropWatch(pw), dropExit(pw) (main's exit hooks for it), getAppStart(), afterStart(pw), onChanged(), log(...),
  * othersStay() (Jiandu Home is open: the last project window is dropped too, since no window-all-closed comes for it).
  */
@@ -35,8 +36,10 @@ function createProjectLifecycle({
 }) {
   const inFlight = new Map();          // normPath(root) -> the open in progress for that project
 
-  function bringForward(open, cwd) {
+  function bringForward(open, cwd, port) {
     open.focusWindow();
+    // #239 (PR #273 Dexter F1): the Open's host, hinted for its folder BEFORE showLane starts that tab (app/attach-hint.js)
+    if (Number.isInteger(port) && typeof open.hintAttach === 'function') open.hintAttach(cwd, port);
     if (typeof open.showLane === 'function') open.showLane(cwd);
     return { pw: open, existing: true, first: null };
   }
@@ -86,12 +89,12 @@ function createProjectLifecycle({
     // Checked BEFORE a window is built: the project may already have one, and building a window to throw it away costs a whole object graph.
     const root = rootOf(cwd);
     const open = registry.get(root);
-    if (open !== null) return bringForward(open, cwd);
+    if (open !== null) return bringForward(open, cwd, port);
     const key = normPath(root) || root;
     const pending = inFlight.get(key);
     if (pending) {
       const r = await pending;
-      return r.pw ? bringForward(r.pw, cwd) : r;
+      return r.pw ? bringForward(r.pw, cwd, port) : r;
     }
     const p = openNew(cwd, launch, show, port);
     inFlight.set(key, p);

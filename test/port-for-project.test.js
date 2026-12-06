@@ -312,6 +312,7 @@ test('#239: a hint that is free, a stranger, unidentified or not a port falls ba
     const r = await resolvePort({ cwd: PROJ, occupantAt: (p) => { seen.push(p); return OURS; }, hint: bad });
     assert.deepStrictEqual(r, { port: first, action: 'attach' }, String(bad));
     assert.ok(!seen.includes(bad), `a bad hint ${String(bad)} was never asked about`);
+    assert.strictEqual(seen[0], first, `with a bad hint ${String(bad)} the first port asked is the derived one (PR #273 Dexter F2)`);
   }
 });
 
