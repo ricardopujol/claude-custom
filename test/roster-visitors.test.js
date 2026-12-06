@@ -20,7 +20,7 @@ const MIN = 60_000;
 const NOW = 10_000_000;
 const claim = (over = {}) => ({
   agentId: 'a1', agent: 'electron-pro', worktree: 'C:/p/feat-x', also: [], fromBranch: 'develop', fromRoot: 'C:/p/dev',
-  sessionId: 'HUB', firstAt: NOW - 4 * MIN, lastAt: NOW - 1000, ...over,
+  sessionId: 'HUB', firstAt: NOW - 4 * MIN, lastAt: NOW - 1000, wroteAt: NOW - 1000, ...over,
 });
 const NO_MEDIA = { observer: null, unloadVideo: () => {}, applyFaceVideo: () => {} };
 
@@ -64,13 +64,13 @@ test('Y1: a lead line (no match, asleep, the hidden-match note) is keyed too, so
 
 test('visitorsHtml: one `.agent-visitor` per card (never an `.agent`: its log, medals and hide belong to its own session), text escaped', () => {
   const host = document.createElement('div');
-  host.innerHTML = D.visitorsHtml(D.visitorCards([claim({ agent: '<b>x</b>' }), claim({ agentId: 'r', role: 'reader', fromRoot: null })], { session: 'LANE', now: NOW }), esc);
+  host.innerHTML = D.visitorsHtml(D.visitorCards([claim({ agent: '<b>x</b>' }), claim({ agentId: 'n', fromRoot: null })], { session: 'LANE', now: NOW }), esc);
   const cards = [...host.children];
-  assert.deepStrictEqual(cards.map(c => c.className), ['agent-visitor', 'agent-visitor reading']);
+  assert.deepStrictEqual(cards.map(c => c.className), ['agent-visitor', 'agent-visitor']);
   assert.strictEqual(host.querySelector('.agent'), null);
   assert.strictEqual(cards[0].querySelector('.name-big').textContent, '<b>x</b>');
   assert.strictEqual(cards[0].querySelector('.agent-visitor-jump').dataset.whereRoot, 'C:/p/dev');
-  assert.match(cards[1].querySelector('.state').textContent, /^reading here/);
+  assert.match(cards[1].querySelector('.state').textContent, /^working here/);
   assert.strictEqual(cards[1].querySelector('.agent-visitor-jump'), null, 'no launcher: no Jump, never a guessed one');
   assert.strictEqual(D.visitorsHtml([], esc), '');
 });

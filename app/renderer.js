@@ -343,7 +343,7 @@ document.getElementById('terminal-banner-dismiss').addEventListener('click', () 
 // makes anything read-only, and nothing animates.
 // `session` is this tab's session id, from the host (`hello`, then `session` on every SessionStart): a card's line is
 // only a claim of THIS session's run, never another session's agent of the same name in the same folder (backlog #57).
-const occupancy = { here: [], launched: [], confirm: null, jumpNote: '', session: null };
+const occupancy = { here: [], launched: [], writing: [], confirm: null, jumpNote: '', session: null };
 const sessionIdOf = id => (typeof id === 'string' && id !== '' ? id : null);
 const occupancyEls = { confirm: document.getElementById('occupancy-confirm'), confirmText: document.getElementById('occupancy-confirm-text') };
 const barEls = {
@@ -524,6 +524,8 @@ function applyOccupancy(payload) {
   const p = payload && typeof payload === 'object' ? payload : {};
   occupancy.here = Array.isArray(p.here) ? p.here : [];
   occupancy.launched = Array.isArray(p.launched) ? p.launched : [];
+  // #205: the writers counted for this lane (its roster's visitor cards); develop's page always gets none (#151)
+  occupancy.writing = Array.isArray(p.writing) ? p.writing : [];
   occupancy.jumpNote = '';
   if (occupancy.confirm) occupancy.confirm.setClaims(confirmClaims());
   paintBar();
@@ -6079,9 +6081,12 @@ document.addEventListener('click', (e) => {
 // app/occupancy-display.js (visitorCards, visitorsHtml, rosterLead); this only reads the page's state.
 function rosterVisitorCards({ all = false } = {}) {
   if (!window.occupancyDisplay) return [];
-  return window.occupancyDisplay.visitorCards(occupancy.here, all ? { session: occupancy.session, now: Date.now() }
+  return window.occupancyDisplay.visitorCards(occupancy.writing, all ? { session: occupancy.session, now: Date.now() }
     : { session: occupancy.session, now: Date.now(), query: rosterQuery, matches: rosterMatches });
 }
+// A visitor's "N min" moves on while this lane's own session is idle (PR #275 Dexter F6): a repaint a minute, only while one is
+// listed. Each card is patched in place (agent-state-display.js rosterKeyOf), so a focused Jump keeps its focus.
+setInterval(() => { if (occupancy.writing.length > 0) renderRoster(); }, 60_000);
 // The probe's read of the visitor cards as painted (verify/probe-worktree-occupancy.js).
 function occStateVisitors() {
   return [...document.querySelectorAll('.agent-visitor')].map(v => ({

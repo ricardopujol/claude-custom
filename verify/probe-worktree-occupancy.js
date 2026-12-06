@@ -397,7 +397,9 @@ async function main() {
   // 9 -----------------------------------------------------------------------------
   const own = process.pid;
   const ownProc = (await startTimes([own])).get(own);
-  const base = { agent: 'electron-pro', worktree: featA, also: [], fromBranch: 'develop', fromRoot: dev, hostPid: own, firstAt: Date.now(), lastAt: Date.now(), count: 1 };
+  const base = { agent: 'electron-pro', worktree: featA, also: [], fromBranch: 'develop', fromRoot: dev, hostPid: own, firstAt: Date.now(), lastAt: Date.now(), count: 1,
+    // a writer's claim: only a writer marks a tab (PR #275 Dexter F4/F7)
+    wroteAt: Date.now(), wroteIn: featA, wroteInAt: Date.now() };
   const put = (id, over) => fs.writeFileSync(path.join(OCC_DIR, `${id}.json`), serializeClaim({ agentId: id, ...base, hostStartedAt: ownProc, ...over }));
   put('noStart01', { hostStartedAt: null });
   put('wrongStart01', { hostStartedAt: '116444736000000000' });

@@ -14,7 +14,7 @@ const key = p => String(p).toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '')
 const NOW = 10_000_000;
 const claim = (over = {}) => ({
   agentId: 'a1', agent: 'electron-pro', worktree: 'C:/p/feat-x', also: [], fromBranch: 'develop', fromRoot: 'C:/p/dev',
-  sessionId: 'S1', firstAt: NOW - 4 * MIN, lastAt: NOW - 1000, ...over,
+  sessionId: 'S1', firstAt: NOW - 4 * MIN, lastAt: NOW - 1000, wroteAt: NOW - 1000, ...over,
 });
 const occ = (claims, k = 'c:/p/feat-x', opts = {}) => D.tabOccupancy(claims, k, { keyOf: key, now: NOW, ...opts });
 
@@ -201,7 +201,7 @@ test('visitorCards: an agent from another session working here is one card: name
   const cards = D.visitorCards([claim()], { session: 'LANE', now: NOW });
   assert.deepStrictEqual(cards, [{
     agentId: 'a1', agent: 'electron-pro', initials: 'EP', line: 'working here · from develop · 4 min',
-    jump: { label: 'Jump to develop', root: 'C:/p/dev' }, reader: false,
+    jump: { label: 'Jump to develop', root: 'C:/p/dev' },
   }]);
 });
 
@@ -218,23 +218,56 @@ test('visitorCards: one agent once however many claims name it, in arrival order
     claim({ agentId: 'c', agent: null, fromBranch: null, fromRoot: null, firstAt: null }),
   ], { session: 'LANE', now: NOW });
   assert.deepStrictEqual(cards.map(c => c.agentId), ['c', 'a', 'b']);
-  assert.deepStrictEqual(cards[0], { agentId: 'c', agent: 'an agent', initials: 'AA', line: 'working here', jump: null, reader: false });
+  assert.deepStrictEqual(cards[0], { agentId: 'c', agent: 'an agent', initials: 'AA', line: 'working here', jump: null });
   assert.strictEqual(cards[1].line, 'working here · from develop · 9 min');
 });
 
-// PR #275 Miguel Y4 + G1: the strip counts a reader (tabOccupancy gives it a tag), so the roster shows it too, with its own words.
-test('visitorCards: a reader (a read-only side session\'s agent) is a card that says "reading here"; a writer says "working here"', () => {
-  const cards = D.visitorCards([claim({ agentId: 'w' }), claim({ agentId: 'r', agent: 'Explore', role: 'reader', firstAt: NOW - MIN })], { session: 'LANE', now: NOW });
-  assert.deepStrictEqual(cards.map(c => [c.agentId, c.line, c.reader]), [
-    ['w', 'working here · from develop · 4 min', false],
-    ['r', 'reading here · from develop · 1 min', true],
-  ]);
+// PR #275 Dexter F4/F7: one rule for the strip and the roster: only an agent that WROTE in the lane counts (wroteIn, or an older
+// claim's wroteAt on its worktree). A reader (#81) or a read-only touch never puts a mark on a tab nor a card on a roster.
+test('visitorCards: a reader, or an agent that only read here, is no card (writers only)', () => {
+  assert.deepStrictEqual(D.visitorCards([claim({ role: 'reader' })], { session: 'LANE', now: NOW }), []);
+  assert.deepStrictEqual(D.visitorCards([claim({ wroteAt: undefined })], { session: 'LANE', now: NOW }), []);
+  assert.strictEqual(D.visitorCards([claim({ wroteAt: undefined, wroteIn: 'C:/p/feat-x', wroteInAt: NOW - MIN })], { session: 'LANE', now: NOW }).length, 1);
 });
 
-test('visitorCards: the strip and the roster agree: every agent tabOccupancy tags on this tab has a card (one rule for "an agent is here")', () => {
-  const claims = [claim({ agentId: 'w' }), claim({ agentId: 'r', role: 'reader' }), claim({ agentId: 'x', agent: 'x', worktree: 'C:/p/other' })];
-  const here = claims.filter(c => key(c.worktree) === 'c:/p/feat-x');
-  assert.strictEqual(D.visitorCards(here, { session: 'LANE', now: NOW }).length, occ(claims).tags.length);
+test('tabOccupancy (the strip): a mark only for writers, on the lane they last WROTE in; a Read elsewhere never moves it', () => {
+  // wrote in feat-x, then read feat-y: the claim's worktree is feat-y, its wroteIn feat-x
+  const moved = claim({ worktree: 'C:/p/feat-y', also: ['C:/p/feat-x'], wroteAt: undefined, wroteIn: 'C:/p/feat-x', wroteInAt: NOW - MIN });
+  assert.deepStrictEqual(occ([moved]).tags, ['EP'], 'feat-x keeps its mark');
+  assert.strictEqual(occ([moved], 'c:/p/feat-y'), null, 'feat-y, only read, gets none');
+  const reader = occ([claim({ role: 'reader' })]);
+  assert.deepStrictEqual([reader.count, reader.readersOnly], [0, true], 'a #81 reader still reads "reading only", and counts as no writer');
+  assert.strictEqual(occ([claim({ wroteAt: undefined })]), null, 'a read-only claim marks nothing');
+});
+
+test('tabOccupancy withAlso (the close check) still counts every claim that names the folder, reads included: safety stays broad', () => {
+  const reads = [claim({ wroteAt: undefined }), claim({ agentId: 'r', role: 'reader' })];
+  assert.strictEqual(occ(reads, 'c:/p/feat-x', { withAlso: true }).tags.length, 2);
+});
+
+test('viewPayload: `writing` is the writers whose last write is in this folder (the roster visitors); the develop page gets none (#151)', () => {
+  const claims = [
+    claim({ agentId: 'w' }),
+    claim({ agentId: 'm', worktree: 'C:/p/feat-y', wroteAt: undefined, wroteIn: 'C:/p/feat-x', wroteInAt: NOW - MIN }),
+    claim({ agentId: 'r', role: 'reader' }), claim({ agentId: 'o', wroteAt: undefined }),
+    claim({ agentId: 'x', worktree: 'C:/p/other' }),
+  ];
+  const p = D.viewPayload(claims, 'c:/p/feat-x', { keyOf: key });
+  assert.deepStrictEqual(p.writing.map(c => c.agentId), ['w', 'm']);
+  assert.deepStrictEqual(p.here.map(c => c.agentId), ['w', 'r', 'o'], '`here` (the bar chip, the confirm) is unchanged');
+  assert.deepStrictEqual(D.viewPayload(claims, 'c:/p/feat-x', { keyOf: key, develop: true }).writing, []);
+});
+
+test('the strip and the roster agree: every writer the strip counts on a lane has a visitor card there, and no other', () => {
+  const claims = [
+    claim({ agentId: 'w' }), claim({ agentId: 'r', role: 'reader' }), claim({ agentId: 'o', wroteAt: undefined }),
+    claim({ agentId: 'm', agent: 'mover', worktree: 'C:/p/feat-y', wroteAt: undefined, wroteIn: 'C:/p/feat-x', wroteInAt: NOW - MIN }),
+    claim({ agentId: 'x', agent: 'x', worktree: 'C:/p/other' }),
+  ];
+  for (const k of ['c:/p/feat-x', 'c:/p/feat-y', 'c:/p/other']) {
+    const writers = occ(claims, k) ? occ(claims, k).count : 0;
+    assert.strictEqual(D.visitorCards(D.viewPayload(claims, k, { keyOf: key }).writing, { session: 'LANE', now: NOW }).length, writers, k);
+  }
 });
 
 // PR #275 Miguel Y2: a search filters the visitors by the same rule as the roster's own cards, and only when there is a query.
@@ -278,7 +311,7 @@ test('visitorCards: a page that does not know its own session yet still shows th
 
 test('viewPayload carries wroteAt only for a claim that has one (the Map conflict edge), and nothing new for the rest', () => {
   const base = { agentId: 'a', agent: 'x', worktree: 'C:/w', fromRoot: 'C:/d', lastAt: 1 };
-  const out = D.viewPayload([claim({ ...base, wroteAt: 5 }), claim({ ...base, agentId: 'b' })], 'C:/w');
+  const out = D.viewPayload([claim({ ...base, wroteAt: 5 }), claim({ ...base, agentId: 'b', wroteAt: undefined })], 'C:/w');
   assert.strictEqual(out.here[0].wroteAt, 5);
   assert.ok(!('wroteAt' in out.here[1]));
 });
@@ -295,13 +328,16 @@ test('viewPayload: the claims that occupy this tab, and the ones this tab\'s ses
 });
 
 test('viewPayload: only the fields a page draws from cross the bridge', () => {
-  const v = D.viewPayload([claim({ hostPid: 4242, hostStartedAt: '1', count: 9 })], 'c:/p/feat-x', { keyOf: key });
+  const v = D.viewPayload([claim({ hostPid: 4242, hostStartedAt: '1', count: 9, wroteAt: undefined })], 'c:/p/feat-x', { keyOf: key });
   assert.deepStrictEqual(Object.keys(v.here[0]).sort(),
     ['agent', 'agentId', 'also', 'firstAt', 'fromBranch', 'fromRoot', 'lastAt', 'sessionId', 'worktree']);
+  const w = D.viewPayload([claim({ hostPid: 4242, wroteIn: 'C:/p/feat-x', wroteInAt: 5 })], 'c:/p/feat-x', { keyOf: key });
+  assert.deepStrictEqual(Object.keys(w.writing[0]).sort(),
+    ['agent', 'agentId', 'also', 'firstAt', 'fromBranch', 'fromRoot', 'lastAt', 'sessionId', 'worktree', 'wroteAt', 'wroteIn'], 'a writer adds only its write facts');
 });
 
-test('viewPayload: nothing to say is two empty lists, never undefined', () => {
-  assert.deepStrictEqual(D.viewPayload(null, 'x', { keyOf: key }), { here: [], launched: [] });
+test('viewPayload: nothing to say is empty lists, never undefined', () => {
+  assert.deepStrictEqual(D.viewPayload(null, 'x', { keyOf: key }), { here: [], launched: [], writing: [] });
 });
 
 test('PROPERTY: initials are 1-2 characters, never empty, whatever the name', () => {

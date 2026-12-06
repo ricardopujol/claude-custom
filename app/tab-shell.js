@@ -549,12 +549,17 @@ function createShell(deps) {
 
   // What one tab's page is told: the claims that sit in its folder (its banner and keystroke confirm) and the
   // ones its own session launched (its hub cards). Only what changed is sent.
-  const EMPTY_OCCUPANCY = JSON.stringify({ here: [], launched: [] });
+  const EMPTY_OCCUPANCY = JSON.stringify({ here: [], launched: [], writing: [] });
+  // #151 for the roster too (PR #275 Dexter F2): develop's page, and its side and shell tabs, list no visitor.
+  const payloadFor = (tab, claims) => {
+    const folder = tab.folderKey || tab.key;
+    return occupancyDisplay.viewPayload(claims, folder, { keyOf, develop: state.tabs.some(t => t.isDev && keyOf(t.path) === folder) });
+  };
   function pushOccupancy() {
     const claims = readClaims();
     for (const tab of tabs.values()) {
       if (!tab.view) continue;
-      const payload = occupancyDisplay.viewPayload(claims, tab.folderKey || tab.key, { keyOf });
+      const payload = payloadFor(tab, claims);
       const text = JSON.stringify(payload);
       if (text === tab.occupancySent) continue;
       tab.occupancySent = text;
@@ -566,7 +571,7 @@ function createShell(deps) {
   function occupancyFor(sender) {
     const tab = tabForSender(sender);
     if (!tab) return null;
-    const payload = occupancyDisplay.viewPayload(readClaims(), tab.folderKey || tab.key, { keyOf });
+    const payload = payloadFor(tab, readClaims());
     tab.occupancySent = JSON.stringify(payload);
     return payload;
   }
