@@ -173,3 +173,12 @@ test('Jiandu Home: projectClosed asks othersStay(): with Home open the last proj
   lc.projectClosed(second.pw);
   assert.strictEqual(registry.size(), 1, 'no Home: the last window is left for window-all-closed, as before');
 });
+
+// #239: the ▾ menu's Open names its host's port; a NEW window is made with it (attachPort), so its tab attaches there. No port, no key.
+test('#239: a port given to startProject reaches makeWindow as attachPort; none, and the window is made as before', async () => {
+  const t = rig();
+  await t.lc.startProject('Q/dev', { show: 'shown', port: 65059 });
+  assert.deepStrictEqual(t.made[0].madeWith, { launch: false, attachPort: 65059 });
+  await t.lc.startProject('R/dev', { show: 'shown' });
+  assert.deepStrictEqual(t.made[1].madeWith, { launch: false });
+});

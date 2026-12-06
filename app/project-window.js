@@ -16,6 +16,7 @@
  *              under plain `node --test`, and the moved code keeps its text (`win = new BrowserWindow(...)`)
  *   config     per-process constants (EXPLICIT_PORT, STRIP_HEIGHT, POLL_MS, PROBE_PORT, ...); a window that is not the process's own
  *              launch window is handed EXPLICIT_PORT null (a port-named launch is its own process)
+ *              ATTACH_PORT (optional, #239): the ▾ menu's Open named this host; resolvePort asks it first (a hint, never a refusal)
  *   services   app-wide effects the window calls (uiStore, forProbe, openInBrowser, the host helpers, isQuitting / setQuitting, and
  *              getResources / getTray / seenChanged / onWindowCreated / onClosed, which it reads live). EVERY window holds its own
  *              one-window claim (single-instance PR 3): `windowRouter` is the process's one window pipe (host/window-router.js), where the
@@ -137,6 +138,8 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
   requireAll('service', services, REQUIRED_SERVICES);
   const { app, BrowserWindow, WebContentsView, Menu, dialog, session } = electron;
   const { EXPLICIT_PORT, STRIP_HEIGHT, POLL_MS, PROBE_PORT, TRAY_ON, ONE_WINDOW_ON } = config;
+  // #239: optional, so every other caller is unchanged. The ▾ menu's Open names its host's port: a hint resolvePort asks first.
+  const ATTACH_PORT = Number.isInteger(config.ATTACH_PORT) ? config.ATTACH_PORT : null;
   const {
     uiStore, readDim, usageCounters, forProbe, openInBrowser, probeConfirms, logShellError, canvasProbeResolve, canvasAsks,
     nextCanvasAskId, previewProbeProxy, stopHostByPid, occupantAt, tokenFileFor, ownIdentities, ownStartTime, waitForHost,
@@ -215,7 +218,7 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
       }
       return { port: EXPLICIT_PORT, action: decision.action };
     }
-    return resolvePort({ cwd: tab.cwd, occupantAt, side, kind: tab.shell === true ? 'shell' : undefined });
+    return resolvePort({ cwd: tab.cwd, occupantAt, side, kind: tab.shell === true ? 'shell' : undefined, hint: companion ? null : ATTACH_PORT });
   }
 
   function spawnHost(tab, port, token) {

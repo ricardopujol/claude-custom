@@ -172,7 +172,7 @@ test('whenReady runs the launch in this order (single-instance PR 2: the window\
 
 test('startProject: the launch window is the process\'s own; any other project is a window with no port and no claim of its own, or the open one brought forward', () => {
   const make = bodyAt(MAIN, MAIN.search(/function makeWindow\(/));
-  assert.match(MAIN, /function makeWindow\(cwd, \{ launch \}\)/);
+  assert.match(MAIN, /function makeWindow\(cwd, \{ launch, attachPort \}\)/);
   assert.match(make, /EXPLICIT_PORT: launch \? EXPLICIT_PORT : null,/, 'a port-named launch is its own process: no second window inherits its port (CLAUDE_CUSTOM_PORT)');
   assert.doesNotMatch(make, /^\s*launch,$/m, 'PR 3: the window is not told whether it is the launch window (every window holds its claim)');
   // The order and the failure paths are app/project-lifecycle.js's, pinned by BEHAVIOUR in test/project-lifecycle.test.js (PR #256 Miguel Y2).
@@ -271,7 +271,7 @@ test('the crash guard: a non-launch project that fails to start costs its own wi
 test('the project window is made after every app-wide constant it is handed (a const read before its line is a TDZ error)', () => {
   const made = MAIN.indexOf('const windowServices = {');
   assert.ok(made !== -1);
-  assert.ok(MAIN.indexOf('function makeWindow(cwd, { launch })') > made, 'the window maker is declared after the services it is handed');
+  assert.ok(MAIN.indexOf('function makeWindow(cwd, { launch, attachPort })') > made, 'the window maker is declared after the services it is handed');
   assert.ok(MAIN.indexOf('const lifecycle = createProjectLifecycle({') > made, 'and the only caller of makeWindow is the lifecycle, made after them');
   for (const dep of ['const stopHostByPid = ', 'const toasts = ', 'const canvasAsks = ', 'const canvasProbeResolve = ', 'const probeConfirms = ', 'const logShellError = ',
     'const stripFileFor = ', 'const ownStartTime = ', 'const INSTALL_DIR = ', 'const uiStore = ', 'const usageCounters = ']) {
@@ -291,4 +291,15 @@ test('the two files together still hold what each pin above reads (the combined 
   assert.ok(both.length > MAIN.length && both.length > WINDOW.length);
   assert.match(both, /function createProjectWindow\(/);
   assert.match(both, /function registerIpc\(/);
+});
+
+// #239: the ▾ menu's Open names its host's port. The lifecycle hands it to makeWindow as attachPort (test/project-lifecycle.test.js); main
+// must pass it to the window as ATTACH_PORT, and the window's chooseHostPort must hand it to resolvePort as the hint, or the new window
+// derives a port of its own and starts a second session (host/port-for-project.js pins what the hint does).
+test('#239: makeWindow hands attachPort to the window as ATTACH_PORT, and chooseHostPort gives it to resolvePort as the hint', () => {
+  const make = bodyAt(MAIN, MAIN.indexOf('function makeWindow('));
+  assert.match(make, /function makeWindow\(cwd, \{ launch, attachPort \}\)/, 'makeWindow reads attachPort');
+  assert.match(make, /ATTACH_PORT: Number\.isInteger\(attachPort\) \? attachPort : null/, 'and passes it as ATTACH_PORT (null when none)');
+  const choose = bodyAt(WINDOW, WINDOW.indexOf('async function chooseHostPort('));
+  assert.match(choose, /resolvePort\(\{[^}]*hint: companion \? null : ATTACH_PORT[^}]*\}\)/, 'the hint is the window\'s, never a side or shell tab\'s');
 });
