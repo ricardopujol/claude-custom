@@ -695,3 +695,19 @@ test('hostImageNames: node, electron, this process\'s own exe, and the package n
   assert.deepStrictEqual([...bare].sort(), ['electron', 'node']);
   assert.deepStrictEqual([...hostImageNames({ execPath: 5, pkg: null })].sort(), ['electron', 'node']);
 });
+
+// PR #272 Miguel Y1: the session query is one more powershell.exe on every read while a dead host's file stays (for the
+// whole boot), so it runs IN PARALLEL with the window count, never before it.
+test('#240 Y1: the session query and the window count run at the same time', async () => {
+  const { deps, calls } = world240();
+  let release;
+  deps.sessions = (pids) => { calls.sessions.push(pids); return new Promise((r) => { release = r; }); };
+  const pending = list(deps);
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(calls.sessions.length, 1, 'the session query started');
+  assert.strictEqual(calls.windowCounts.length, 1, 'the window count started before the session query answered');
+  release({ own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, 'svchost']]) });
+  const r = await pending;
+  assert.strictEqual(r.verified, true);
+  assert.deepStrictEqual(r.rows.map(x => x.pid), [101]);
+});

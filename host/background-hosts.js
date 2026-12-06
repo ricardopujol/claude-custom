@@ -176,11 +176,15 @@ async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
     const keep = c.startedAt > seen.startedAt ? { ...c, processStartedAt: os, exact } : seen;
     byPid.set(c.pid, { ...keep, own: seen.own && own });
   }
-  doubts.push(...(await notReusedElsewhere(unreadableStart, deps)).map(c => ({ install: c.install, cwd: c.cwd })));
   const proven = [...byPid.values()];
+  // Both are a powershell.exe run: in parallel (PR #272 Miguel Y1), and the window count only for proven hosts.
+  const [stillDoubts, counts] = await Promise.all([
+    notReusedElsewhere(unreadableStart, deps),
+    proven.length === 0 ? null : deps.windowCounts(proven.map(c => ({ pid: c.pid, port: c.port }))),
+  ]);
+  doubts.push(...stillDoubts.map(c => ({ install: c.install, cwd: c.cwd })));
   if (proven.length === 0) return { rows: [], verified: doubts.length === 0, doubts };
 
-  const counts = await deps.windowCounts(proven.map(c => ({ pid: c.pid, port: c.port })));
   const windowsOf = (pid) => {
     const n = counts ? counts.get(pid) : null;
     return Number.isInteger(n) && n >= 0 ? n : null;
