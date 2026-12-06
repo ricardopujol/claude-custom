@@ -305,12 +305,21 @@ test('#239: a hint that is free, a stranger, unidentified or not a port falls ba
     const r = await resolvePort({ cwd: PROJ, occupantAt: at({ [HINT]: occ }, null), hint: HINT });
     assert.deepStrictEqual(r, { port: first, action: 'spawn' }, JSON.stringify(occ));
   }
-  for (const bad of [null, undefined, 0, -1, 70000, 7.5, '65059']) {
+  // PR #273 Miguel Y1: every port serves this folder, so a bad hint that WERE asked would win; the walk's first port must win instead,
+  // and the bad value itself must never reach occupantAt.
+  for (const bad of [null, undefined, 0, -1, 65536, 70000, 7.5, '65059']) {
     const seen = [];
-    const r = await resolvePort({ cwd: PROJ, occupantAt: (p) => { seen.push(p); return null; }, hint: bad });
-    assert.deepStrictEqual(r, { port: first, action: 'spawn' }, String(bad));
-    assert.ok(!seen.includes(65059), `a bad hint ${String(bad)} was never asked about`);
+    const r = await resolvePort({ cwd: PROJ, occupantAt: (p) => { seen.push(p); return OURS; }, hint: bad });
+    assert.deepStrictEqual(r, { port: first, action: 'attach' }, String(bad));
+    assert.ok(!seen.includes(bad), `a bad hint ${String(bad)} was never asked about`);
   }
+});
+
+test('#239 (PR #273 Miguel G4): a hint probe that throws falls back to the walk', async () => {
+  const first = portForCwd(PROJ);
+  const occupantAt = (p) => { if (p === HINT) throw new Error('socket blew up'); return null; };
+  const r = await resolvePort({ cwd: PROJ, occupantAt, hint: HINT });
+  assert.deepStrictEqual(r, { port: first, action: 'spawn' });
 });
 
 test('#239: a side or shell tab is never attached to a hint serving the folder\'s own session', async () => {
