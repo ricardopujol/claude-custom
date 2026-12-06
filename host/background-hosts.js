@@ -220,6 +220,9 @@ const statIs = (stat, p, kind) => {
  * A sibling it can't RULE OUT (a stat failed, not "not there": #236, PR #265 Dexter R3-1) is kept: its files are then
  * read and proven like any other's, and a hosts dir that can't be listed is a doubt (identitiesIn throws). Dropping
  * it made a verified list miss a running host. `opts.stat` is for tests.
+ * TRADE-OFF (PR #272 Dexter L2): a failure that never goes away (a sibling denied with EPERM, a delete-pending folder,
+ * a dangling junction) keeps that sibling, and its hosts dir then can't be listed, so every read stays unverified until
+ * someone clears the folder. Chosen on purpose: a permanent doubt is visible; a dropped live host is not.
  */
 function installsBeside(ownInstall, { stat = fs.statSync } = {}) {
   const parent = path.dirname(ownInstall);
