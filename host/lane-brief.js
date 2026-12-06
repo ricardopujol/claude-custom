@@ -6,12 +6,17 @@
  * The SAME places, in the same order, as the worktree remover's Get-LiveBrief (~/.claude/skills/worktree/scripts/Worktree.ps1),
  * which keeps a merged worktree exactly when it finds one, so the menu hides what the remover would take:
  *   1. <worktree>\documentation\handoffs\CURRENT-<slug>.md
- *   2. <dev>\<documentation, any case>\handoffs\CURRENT-<slug>.md     when dev has a documentation folder, else
- *      %TEMP%\CURRENT-<project>-<slug>.md                             (<project>: dev's parent folder's name)
+ *   2. <dev>\<documentation, any case>\handoffs\CURRENT-<slug>.md     when dev has a documentation folder (a junction counts:
+ *                                                                    Get-ChildItem -Directory lists one), and
+ *   3. %TEMP%\CURRENT-<project>-<slug>.md                             (<project>: dev's parent folder's name)
+ * The remover looks at 3 only when it sees no documentation folder, and its Get-ChildItem (no -Force) does not see a HIDDEN one.
+ * Node cannot read the hidden attribute, so 3 is always looked at too (PR #276 Dexter F3): "no brief" here then means none in any
+ * place the remover could look, so the menu never hides a lane the remover keeps. (The other way, a brief only in a hidden
+ * documentation folder, keeps the lane listed until the remover takes it: the safe side.)
  * `<slug>` is Get-WorktreeDirName's: every run of \ / : * ? " < > | or whitespace becomes one dash.
  *
  * Reads the disk only through `isFile` and `listDirs` (injected in tests). An answer it cannot be sure of is null ("not known"),
- * never false: false hides a lane.
+ * never false: false hides a lane. So is a file that cannot be checked for a reason other than "it is not there".
  */
 const fs = require('fs');
 const os = require('os');
@@ -19,8 +24,14 @@ const path = require('path');
 
 const briefSlug = (branch) => String(branch).replace(/[\\/:*?"<>|\s]+/g, '-');
 
-const realIsFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
-const realListDirs = (dir) => fs.readdirSync(dir, { withFileTypes: true }).filter(d => d.isDirectory()).map(d => d.name);
+// true / false, or null when the place cannot be checked (EACCES, EBUSY ...): only "not there" is a confident no.
+const realIsFile = (p) => {
+  try { return fs.statSync(p).isFile(); } catch (err) { return err && (err.code === 'ENOENT' || err.code === 'ENOTDIR') ? false : null; }
+};
+// A junction or a link to a folder is a folder, as Get-ChildItem -Directory lists it (Dirent.isDirectory() says "link"): stat it.
+const isDirAt = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+const realListDirs = (dir) => fs.readdirSync(dir, { withFileTypes: true })
+  .filter(d => d.isDirectory() || (d.isSymbolicLink() && isDirAt(path.join(dir, d.name)))).map(d => d.name);
 
 /** The paths to look at, in order. `listDirs(dev)` may throw; the caller decides what that means. */
 function briefCandidates({ dev, branch, worktree = null, tempDir = os.tmpdir(), listDirs = realListDirs }) {
@@ -29,7 +40,7 @@ function briefCandidates({ dev, branch, worktree = null, tempDir = os.tmpdir(), 
   if (typeof worktree === 'string' && worktree !== '') out.push(path.join(worktree, 'documentation', 'handoffs', `CURRENT-${slug}.md`));
   const docs = listDirs(dev).find(n => n.toLowerCase() === 'documentation');
   if (docs) out.push(path.join(dev, docs, 'handoffs', `CURRENT-${slug}.md`));
-  else if (typeof tempDir === 'string' && tempDir !== '') out.push(path.join(tempDir, `CURRENT-${path.basename(path.dirname(dev))}-${slug}.md`));
+  if (typeof tempDir === 'string' && tempDir !== '') out.push(path.join(tempDir, `CURRENT-${path.basename(path.dirname(dev))}-${slug}.md`));
   return out;
 }
 
@@ -38,7 +49,9 @@ function hasLiveBrief({ dev, branch, worktree = null, tempDir = os.tmpdir(), isF
   if (typeof dev !== 'string' || dev === '' || typeof branch !== 'string' || branch.trim() === '') return null;
   let candidates;
   try { candidates = briefCandidates({ dev, branch, worktree, tempDir, listDirs }); } catch { return null; }
-  return candidates.some(p => isFile(p) === true);
+  const found = candidates.map(p => isFile(p));
+  if (found.includes(true)) return true;
+  return found.every(x => x === false) ? false : null;
 }
 
 module.exports = { briefSlug, briefCandidates, hasLiveBrief };

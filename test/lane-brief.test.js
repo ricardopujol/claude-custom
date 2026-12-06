@@ -20,12 +20,34 @@ test('briefSlug: the remover\'s own rule, every run of \\ / : * ? " < > | or whi
   assert.strictEqual(briefSlug('a\\b:c*d?e"f<g>h|i'), 'a-b-c-d-e-f-g-h-i');
 });
 
-test('briefCandidates: the worktree\'s own handoffs, then dev\'s documentation\\handoffs when dev has documentation', () => {
+test('briefCandidates: the worktree\'s own handoffs, then dev\'s documentation\\handoffs when dev has documentation, then %TEMP% too', () => {
   const dirs = (p) => p === DEV ? ['documentation', 'app'] : [];
+  // PR #276 Dexter F3: the remover's Get-ChildItem skips a HIDDEN documentation folder and then looks in %TEMP%; Node cannot see
+  // the hidden attribute, so both places are looked at. "No brief" then means no brief in either, which the remover agrees with.
   assert.deepStrictEqual(briefCandidates({ dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, listDirs: dirs }), [
     path.join(WT, 'documentation', 'handoffs', 'CURRENT-feat-x.md'),
     path.join(DEV, 'documentation', 'handoffs', 'CURRENT-feat-x.md'),
+    path.join(TEMP, 'CURRENT-proj-feat-x.md'),
   ]);
+});
+
+test('PR #276 Dexter F3: a brief file that cannot be checked (not "missing", e.g. EACCES) makes the answer "not known", not false', () => {
+  const args = { dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, listDirs: () => ['documentation'] };
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: (p) => (p.startsWith(TEMP) ? null : false) }), null);
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: (p) => (p.startsWith(TEMP) ? null : p.startsWith(WT)) }), true, 'a brief found elsewhere still wins');
+});
+
+test('PR #276 Dexter F3 on the real disk: dev\\documentation as a JUNCTION is followed (the remover finds the brief there)', () => {
+  const fs = require('fs');
+  const root = tmpDir('cc-lane-brief-');
+  const dev = path.join(root, 'proj', 'dev');
+  const target = path.join(root, 'synced-docs');
+  fs.mkdirSync(path.join(target, 'handoffs'), { recursive: true });
+  fs.mkdirSync(dev, { recursive: true });
+  fs.symlinkSync(target, path.join(dev, 'documentation'), 'junction');
+  fs.writeFileSync(path.join(target, 'handoffs', 'CURRENT-feat-j.md'), '# brief');
+  assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/j', tempDir: path.join(root, 'temp') }), true);
+  assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/none', tempDir: path.join(root, 'temp') }), false);
 });
 
 test('briefCandidates: the documentation folder is matched case-insensitively and spelled as it is on disk', () => {
