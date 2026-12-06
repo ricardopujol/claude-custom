@@ -1018,6 +1018,25 @@
     }
     .agent .agent-where:hover { text-decoration: underline; }
     .agent .agent-where-plus { margin-left: 4px; color: var(--dim); }
+    /* #205: another session's agent working in this lane: a card after this session's own, with the occupancy edge's colour */
+    .agent-visitor {
+      display: flex; align-items: center; gap: 9px; padding: 6px; border-radius: 6px; margin-bottom: 4px;
+      border-left: 3px solid var(--agent);
+      background: color-mix(in srgb, var(--agent) 8%, transparent);
+    }
+    .agent-visitor .agent-visitor-face {
+      width: var(--face, 34px); height: var(--face, 34px); flex: 0 0 var(--face, 34px); border-radius: 7px;
+      display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; letter-spacing: .04em;
+      color: var(--agent); border: 1px dashed color-mix(in srgb, var(--agent) 60%, var(--border));
+    }
+    .agent-visitor .meta { min-width: 0; flex: 1 1 0; }
+    .agent-visitor .name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .agent-visitor .state { font-size: 10px; color: var(--dim); }
+    .agent-visitor .agent-visitor-jump {
+      display: block; margin-top: 2px; padding: 0; border: 0; background: none; cursor: pointer;
+      font: inherit; font-size: 10px; text-align: left; color: var(--agent);
+    }
+    .agent-visitor .agent-visitor-jump:hover { text-decoration: underline; }
 
     #diag {
       width: 340px; flex: 0 0 340px;

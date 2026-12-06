@@ -9,6 +9,8 @@
  *   chipModel(here, { turn, now })                   the same facts as the terminal bar's chip (the banner
  *                                                    retired into it, backlog #49 + #52), or null
  *   cardLine(claims, agentName, sessionId)           the hub card's `-> worktree` line, or null
+ *   visitorCards(here, { session, now })             #205: another session's agents working in this folder, as
+ *                                                    this lane's roster cards ([] when none)
  *   viewPayload(claims, key, { keyOf })              what main pushes to one tab's page
  *   initials(name) / minutesLabel(firstAt, now)
  *
@@ -144,6 +146,32 @@ function chipModel(here, { turn, now } = {}) {
   };
 }
 
+/**
+ * #205: the agents ANOTHER session launched that work in this folder (the hub's builders, sent from develop into a lane), as
+ * cards on this lane's roster. `here` is the page's payload (claims in this folder); `session` this page's own session id.
+ * A writer only (a reader is not working here); one card per agent; never one of this session's own agents. The card says
+ * what is known and nothing more: no branch, no clock or no launcher leaves that part out, never a guess.
+ */
+const VISITOR_LEAD = 'working here';
+function visitorCards(here, { session, now } = {}) {
+  const mine = c => isStr(session) && c.sessionId === session;
+  return distinctAgents(here).filter(c => !isReader(c) && !mine(c)).map((c) => {
+    const parts = [VISITOR_LEAD];
+    if (isStr(c.fromBranch)) parts.push(`from ${c.fromBranch}`);
+    const since = minutesLabel(c.firstAt, now);
+    if (since !== null) parts.push(since);
+    return {
+      agentId: c.agentId,
+      agent: nameOf(c),
+      initials: initials(nameOf(c)),
+      line: parts.join(SEP),
+      jump: isStr(c.fromRoot)
+        ? { label: isStr(c.fromBranch) ? `Jump to ${c.fromBranch}` : 'Jump to its session', root: c.fromRoot }
+        : null,
+    };
+  });
+}
+
 // A windows-folder comparison good enough for "the same worktree twice" on a card, where the page has no
 // project-layout: slashes, trailing separators and case folded away.
 const fold = p => String(p).replace(/[\\/]+/g, '/').replace(/\/$/, '').toLowerCase();
@@ -196,7 +224,7 @@ function viewPayload(claims, key, { keyOf = identity } = {}) {
   };
 }
 
-const api = { initials, minutesLabel, tabOccupancy, bannerModel, chipModel, cardLine, viewPayload, TAGS_MAX, OWN_WRITING };
+const api = { initials, minutesLabel, tabOccupancy, bannerModel, chipModel, cardLine, visitorCards, viewPayload, TAGS_MAX, OWN_WRITING };
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = api;

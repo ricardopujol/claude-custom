@@ -196,6 +196,37 @@ test('card line: a claim that names no session, or a card whose session isn\'t k
 
 // --- what main pushes to a page -----------------------------------------------------------------
 
+// #205: an agent launched from another session (the hub's builders, from develop) that works in THIS folder is on this lane's roster.
+test('visitorCards: an agent from another session working here is one card: name, initials, where it came from, how long, and Jump back', () => {
+  const cards = D.visitorCards([claim()], { session: 'LANE', now: NOW });
+  assert.deepStrictEqual(cards, [{
+    agentId: 'a1', agent: 'electron-pro', initials: 'EP', line: 'working here · from develop · 4 min',
+    jump: { label: 'Jump to develop', root: 'C:/p/dev' },
+  }]);
+});
+
+test('visitorCards: this page\'s own session\'s agents, readers, junk and nothing in are no cards (never an empty card)', () => {
+  assert.deepStrictEqual(D.visitorCards([claim({ sessionId: 'LANE' })], { session: 'LANE', now: NOW }), []);
+  assert.deepStrictEqual(D.visitorCards([claim({ role: 'reader' })], { session: 'LANE', now: NOW }), []);
+  assert.deepStrictEqual(D.visitorCards([null, 7, { agentId: 'x' }], { session: 'LANE', now: NOW }), []);
+  assert.deepStrictEqual(D.visitorCards(undefined, {}), []);
+});
+
+test('visitorCards: one agent once however many claims name it, in arrival order; no launcher, no branch or no clock say less, never a guess', () => {
+  const cards = D.visitorCards([
+    claim({ agentId: 'b', agent: 'logic-reviewer', firstAt: NOW - 2 * MIN }),
+    claim({ agentId: 'a', firstAt: NOW - 9 * MIN }), claim({ agentId: 'a', firstAt: NOW - 9 * MIN, lastAt: NOW }),
+    claim({ agentId: 'c', agent: null, fromBranch: null, fromRoot: null, firstAt: null }),
+  ], { session: 'LANE', now: NOW });
+  assert.deepStrictEqual(cards.map(c => c.agentId), ['c', 'a', 'b']);
+  assert.deepStrictEqual(cards[0], { agentId: 'c', agent: 'an agent', initials: 'AA', line: 'working here', jump: null });
+  assert.strictEqual(cards[1].line, 'working here · from develop · 9 min');
+});
+
+test('visitorCards: a page that does not know its own session yet still shows the visitor (a claim in this folder is never its own launch)', () => {
+  assert.strictEqual(D.visitorCards([claim()], { session: null, now: NOW }).length, 1);
+});
+
 test('viewPayload carries wroteAt only for a claim that has one (the Map conflict edge), and nothing new for the rest', () => {
   const base = { agentId: 'a', agent: 'x', worktree: 'C:/w', fromRoot: 'C:/d', lastAt: 1 };
   const out = D.viewPayload([claim({ ...base, wroteAt: 5 }), claim({ ...base, agentId: 'b' })], 'C:/w');
