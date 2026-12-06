@@ -183,12 +183,9 @@ test('PR #276 Miguel L3: the brief reader is asked once per merged lane per git 
   assert.ok(asked.length > afterOpen, 'a git refresh asks again (a brief written or removed since is seen)');
 });
 
-test('PR #276 Miguel L2: the shell asks about the merged phases tab-lanes names, from ONE list', () => {
-  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'tab-shell.js'), 'utf8');
+test('PR #276 Miguel L2: tab-lanes exports its merged phases, frozen (tab-shell reads them; test/source-contracts.test.js pins that)', () => {
   assert.deepStrictEqual(tabLanesApi.MERGED_PHASES, ['finishing', 'kept']);
   assert.ok(Object.isFrozen(tabLanesApi.MERGED_PHASES), 'nobody can add a phase to it by accident');
-  assert.doesNotMatch(src, /BRIEF_PHASES|\['finishing', 'kept'\]/, 'tab-shell keeps no copy of its own');
-  assert.match(src, /tabLanes\.MERGED_PHASES\.includes\(e\.phase\)/);
 });
 
 test('Ctrl+Tab steps through the tabs you can see, and never starts a lane that is only a menu row', async () => {
