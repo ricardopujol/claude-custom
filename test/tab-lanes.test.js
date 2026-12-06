@@ -69,6 +69,17 @@ test('a lane whose folder is being removed, or that failed to go, stays visible 
   assert.deepStrictEqual(keys(r.strip), ['dev', 'r', 'f']);
 });
 
+test('#223: a lane an agent works in keeps its tab with no session; a mark with no tag, or junk, is nobody', () => {
+  const r = L.placeLanes([
+    dev({ selected: true }),
+    lane('a', { occupancy: { tags: ['EP'], more: 0, warn: false, lines: [] } }),
+    lane('b', { occupancy: { tags: [] } }), lane('c', { occupancy: {} }), lane('d', { occupancy: null }),
+    lane('e', { occupancy: 'EP' }), lane('f', { occupancy: { tags: 'EP' } }),
+  ], []);
+  assert.deepStrictEqual(keys(r.strip), ['dev', 'a']);
+  assert.deepStrictEqual(r.menu.notStarted.map(x => x.key), ['b', 'c', 'd', 'e', 'f']);
+});
+
 test('a lane keeps its tab while it has a side or shell tab, and the companions follow it', () => {
   const r = L.placeLanes([
     dev({ selected: true }),

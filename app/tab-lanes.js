@@ -5,7 +5,9 @@
  * property-tested without a window.
  *
  *   1B  A branch tab is on the strip only while its lane has a running session, or it is the selected tab. Every other
- *       lane (not started, merged, closed by hand) is a row in the Lanes menu: placeLanes.
+ *       lane (not started, merged, closed by hand) is a row in the Lanes menu: placeLanes. A lane an agent works in (#47's
+ *       occupancy mark, as tab-shell's model fills it in) keeps its tab too, session or not (#223: 1B had made a builder's
+ *       lane a menu row, so its mark was never drawn).
  *   2A  Tabs shrink to MIN_TAB; the ones that still do not fit go to the same menu as "Hidden tabs", shown as +N. The
  *       selected tab, develop and every pinned lane (#167) always stay: splitOverflow, capacityFor.
  *   Pins (#167): a pinned lane is on the strip even when idle (placeLanes) and is never +N (splitOverflow).
@@ -53,6 +55,10 @@ const isPinned = e => !!e && typeof e === 'object' && e.pinned === true && !isCo
 // A lane whose folder is going, or failed to go, has something to say on the strip; it can't slip into a menu quietly.
 const needsEye = e => e.phase === 'removing' || e.badge === 'warn';
 
+// #223: a lane an agent works in (#47) shows it on its tab, whether or not the lane runs a session of its own. Strict: only a
+// mark with at least one tag (app/occupancy-display.js tabOccupancy) counts; null, {} or an empty tag list is nobody.
+const isOccupied = e => !!e.occupancy && typeof e.occupancy === 'object' && Array.isArray(e.occupancy.tags) && e.occupancy.tags.length > 0;
+
 const rowOf = (e, state) => ({ key: e.key, label: isString(e.label) && e.label !== '' ? e.label : e.key, state, closed: false });
 
 /**
@@ -68,7 +74,7 @@ function placeLanes(entries, closedRows) {
   const onStrip = new Set();
   for (const e of list) {
     if (isCompanion(e)) continue;
-    if (e.isDev === true || e.selected === true || isPinned(e) || isRunning(e) || needsEye(e) || hasCompanion.has(e.key)) onStrip.add(e.key);
+    if (e.isDev === true || e.selected === true || isPinned(e) || isRunning(e) || needsEye(e) || isOccupied(e) || hasCompanion.has(e.key)) onStrip.add(e.key);
   }
   const strip = [];
   const notStarted = [];

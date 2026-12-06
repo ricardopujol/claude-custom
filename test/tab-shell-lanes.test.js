@@ -315,6 +315,26 @@ test('#151: an agent writing into develop\'s folder draws no stripes on develop,
   assert.notStrictEqual(m.find(e => e.key === key('feat-a')).occupancy, null, 'a branch lane keeps its mark');
 });
 
+// --- #223: a lane an agent works in has its tab, session or not --------------------------------------
+
+test('#223: a lane with no session that an agent works in is on the strip with its mark; it goes back to the menu when the agent leaves', async () => {
+  const claim = (name) => ({
+    agentId: `a-${name}`, agent: 'electron-pro', worktree: wt(name), also: [], fromBranch: 'develop', fromRoot: wt('dev'),
+    hostPid: 4242, hostStartedAt: '1', firstAt: 1_000_000_000 - 4 * 60000, lastAt: 1_000_000_000 - 1000, count: 3,
+  });
+  let claims = [claim('feat-b')];
+  const h = await opened({ occupancy: { claims: () => claims, known: () => true } });
+  assert.deepStrictEqual(stripKeys(h), [key('dev'), key('feat-b')], 'the builder\'s lane has its tab (#47), not only a menu row');
+  const tab = h.shell.snapshot().strip.find(e => e.key === key('feat-b'));
+  assert.deepStrictEqual(tab.occupancy.tags, ['EP']);
+  assert.strictEqual(tab.started, false, 'it is still a lane with no session of its own (drawn dim)');
+  assert.deepStrictEqual(menuKeys(h, 'notStarted'), [key('feat-a'), key('feat-c')]);
+  assert.deepStrictEqual(h.spawns, [key('dev')], 'an agent\'s claim never starts a session');
+  claims = [];
+  assert.deepStrictEqual(stripKeys(h), [key('dev')]);
+  assert.deepStrictEqual(menuKeys(h, 'notStarted'), [key('feat-a'), key('feat-b'), key('feat-c')]);
+});
+
 // --- the probe driver's two new commands (verify/probe-tab-strip-lanes.js) -------------------------
 
 test('handleProbeCommand: drag-tab needs two labels and a half; window-size needs a sane whole width', async () => {
