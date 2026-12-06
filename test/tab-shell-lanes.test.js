@@ -36,7 +36,7 @@ function memoryLayout(seed = { order: [], closed: [] }) {
   return l;
 }
 
-function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, markers = {}, laneHosts } = {}) {
+function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, markers = {}, laneHosts, briefs } = {}) {
   const h = {
     running: { ...running }, spawns: [], controls: [], looks: [], logs: [], listText: list, markers: { ...markers }, clock: 1_000_000_000, layout, confirm: true,
   };
@@ -77,6 +77,7 @@ function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, mark
   if (laneHosts) deps.hosts.laneHosts = laneHosts;
   if (layout) deps.layout = layout;
   if (occupancy) deps.occupancy = occupancy;
+  if (briefs) deps.briefs = briefs;
   h.shell = createShell(deps);
   h.endSession = (name) => { for (const [p, cwd] of Object.entries(h.running)) if (normPath(cwd) === key(name)) delete h.running[p]; };
   return h;
@@ -140,6 +141,30 @@ test('a merged lane with no session is a Merged row; once its session is running
   await flush();
   assert.deepStrictEqual(menuKeys(h, 'merged'), []);
   assert.strictEqual(h.shell.snapshot().strip.find(e => e.key === key('feat-a')).badge, 'merged');
+});
+
+test('#210 A: the shell asks the brief reader about a merged lane: no brief is unlisted, a brief is "merged, more work"', async () => {
+  const asked = [];
+  const has = { 'feat/a': false, 'feat/b': true };
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a', [key('feat-b')]: 'feat/b' },
+    briefs: { has: (branch, folder) => { asked.push([branch, normPath(folder)]); return has[branch]; } },
+  });
+  assert.deepStrictEqual(menuKeys(h, 'merged'), [key('feat-b')]);
+  assert.strictEqual(h.shell.snapshot().lanes.merged[0].state, 'merged, more work');
+  assert.ok(!menuKeys(h, 'notStarted').includes(key('feat-a')), 'feat-a is listed nowhere');
+  assert.deepStrictEqual(h.shell.lanesMenu([]).map(r => r.label), ['Not started', 'feat/c', 'Merged', 'feat/b']);
+  assert.ok(asked.some(([b, f]) => b === 'feat/a' && f === key('feat-a')), 'asked with the branch and its folder');
+  assert.ok(!asked.some(([b]) => b === 'feat/c'), 'a lane that is not merged is never asked about');
+});
+
+test('#210 A: a brief reader that throws or answers junk says "not known": the merged lane stays listed', async () => {
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a', [key('feat-b')]: 'feat/b' },
+    briefs: { has: (branch) => { if (branch === 'feat/a') throw new Error('disk'); return 'yes'; } },
+  });
+  assert.deepStrictEqual(menuKeys(h, 'merged'), [key('feat-a'), key('feat-b')]);
+  assert.deepStrictEqual(h.shell.snapshot().lanes.merged.map(r => r.state), ['merged', 'merged']);
 });
 
 test('Ctrl+Tab steps through the tabs you can see, and never starts a lane that is only a menu row', async () => {

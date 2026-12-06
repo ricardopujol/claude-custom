@@ -90,6 +90,9 @@ function makeContainer() {
   // feat-11 has merged (contract B): the marker sits in the worktree's own git dir.
   const gitDir = git(path.join(container, 'feat-11'), 'rev-parse', '--absolute-git-dir').trim();
   fs.writeFileSync(path.join(gitDir, 'claude-merged.json'), JSON.stringify({ branch: 'feat/11', pr: 11, mergedAt: '2026-10-29T00:00:00Z' }));
+  // #210 A: a merged lane is listed only while its branch has a brief (more work on it); feat/11 has one.
+  fs.mkdirSync(path.join(dev, 'documentation', 'handoffs'), { recursive: true });
+  fs.writeFileSync(path.join(dev, 'documentation', 'handoffs', 'CURRENT-feat-11.md'), '# brief');
 }
 
 // The frameless pass writes this worktree's own chrome setting (never the install's): set aside first, put back at the end.
@@ -220,9 +223,9 @@ async function main() {
   remember(s);
   check('1B: on open only develop has a tab (main says so, and the page painted exactly that)',
     s.stripKeys.length === 1 && JSON.stringify(paintedLabels(s)) === JSON.stringify(['develop']), `keys ${s.stripKeys.length}, painted ${paintedLabels(s).join(', ')}`);
-  check('1B: ten lanes are Not started rows and the merged one is a Merged row',
+  check('1B: ten lanes are Not started rows with no suffix (#210), and the merged one with a brief is "merged, more work"',
     s.lanes.notStarted.length === 10 && s.lanes.merged.length === 1 && s.lanes.merged[0].label === 'feat/11'
-      && s.lanes.notStarted.every(r => r.state === 'not started'), JSON.stringify({ n: s.lanes.notStarted.length, m: s.lanes.merged.map(r => r.label) }));
+      && s.lanes.merged[0].state === 'merged, more work' && s.lanes.notStarted.every(r => r.state === ''), JSON.stringify({ n: s.lanes.notStarted.length, m: s.lanes.merged.map(r => r.label) }));
   check('1B: the Lanes ▾ button is drawn, in the project window', s.stripLayout && s.stripLayout.lanes.hidden === false && s.stripLayout.lanes.text === 'Lanes ▾',
     JSON.stringify(s.stripLayout && s.stripLayout.lanes));
   const devTab = painted(s)[0];

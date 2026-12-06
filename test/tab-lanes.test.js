@@ -60,8 +60,28 @@ test('a merged lane with no session goes to the Merged group; a merged lane stil
     lane('n'),
   ], []);
   assert.deepStrictEqual(keys(r.strip), ['dev', 'm3']);
-  assert.deepStrictEqual(r.menu.merged.map(x => [x.key, x.state]), [['m1', 'merged'], ['m2', 'merged']]);
-  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state]), [['n', 'not started']]);
+  // No brief reader said anything (`brief` absent): a kept lane kept its folder for its brief, a finishing one is not known.
+  assert.deepStrictEqual(r.menu.merged.map(x => [x.key, x.state]), [['m1', 'merged'], ['m2', 'merged, more work']]);
+  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state]), [['n', '']]);
+});
+
+test('#210 A: a merged lane with NO brief is not listed (it waits for its removal); one with a brief is "merged, more work"', () => {
+  const r = L.placeLanes([
+    dev({ selected: true }),
+    lane('gone1', { phase: 'finishing', brief: false }), lane('gone2', { phase: 'kept', brief: false }),
+    lane('more1', { phase: 'finishing', brief: true }), lane('more2', { phase: 'kept', brief: true }),
+    lane('run', { phase: 'finishing', brief: false, started: true }),
+  ], []);
+  assert.deepStrictEqual(keys(r.strip), ['dev', 'run'], 'a merged lane still running keeps its tab, brief or not');
+  assert.deepStrictEqual(r.menu.merged.map(x => [x.key, x.state]), [['more1', 'merged, more work'], ['more2', 'merged, more work']]);
+  assert.deepStrictEqual(r.menu.notStarted, []);
+});
+
+test('#210 A: a lane with no session has no "(not started)" suffix; "ended" and "closed" stay', () => {
+  const r = L.placeLanes([dev({ selected: true }), lane('n'), lane('e', { started: true, ended: true })], [{ key: 'z', label: 'feat/z' }]);
+  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state]), [['n', ''], ['e', 'ended'], ['z', 'closed']]);
+  const rows = L.lanesMenuRows(r.menu, []);
+  assert.strictEqual(rows.find(x => x.key === 'n').state, '');
 });
 
 test('a lane whose folder is being removed, or that failed to go, stays visible so its message is seen', () => {
@@ -86,7 +106,7 @@ test('a selected side tab keeps its (unselected) branch tab on the strip', () =>
 
 test('closed-by-hand lanes are menu rows after the others, marked closed, and never duplicated', () => {
   const r = L.placeLanes([dev({ selected: true }), lane('a')], [{ key: 'z', label: 'feat/z' }, { key: 'a', label: 'a again' }]);
-  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state, x.closed]), [['a', 'not started', false], ['z', 'closed', true]]);
+  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state, x.closed]), [['a', '', false], ['z', 'closed', true]]);
 });
 
 test('junk in, no throw: non-array entries, null entries, closed rows without keys', () => {
