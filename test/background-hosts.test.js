@@ -536,12 +536,12 @@ test('withoutHost on no list, a list with no rows, or a row that is no host give
 // MEASURED 2026-12-06 (Raider): dev\.harness\hosts\7787.json names pid 2552, a host started 2026-11-24. Pid 2552 is now a
 // svchost in session 0 (Services); its start time can't be read from this user, so every read was "unverified" for the
 // whole boot. A host runs in the session of the person who started it: a pid in ANOTHER session is a reused pid.
-const DEV = 'C:\Users\ricar\VibeCode\claude-custom\dev';
+const DEV = String.raw`C:\Users\ricar\VibeCode\claude-custom\dev`;
 function world240(sessions) {
   const started = Date.parse('2026-11-24T22:28:00Z');
   const { w, deps, calls } = world({
     files: {
-      [OWN]: { 7701: { port: 7701, cwd: 'C:\proj', pid: 101, startedAt: 5000 } },
+      [OWN]: { 7701: { port: 7701, cwd: String.raw`C:\proj`, pid: 101, startedAt: 5000 } },
       [DEV]: { 7787: { port: 7787, cwd: DEV, pid: 2552, startedAt: started, processStartedAt: ft(started - 400) } },
     },
     procs: new Map([[101, ft(4800)], [2552, null]]),
@@ -607,7 +607,7 @@ const busyAt = (...targets) => (p) => {
   return fs.statSync(p);
 };
 
-test('#236 installsBeside: a sibling whose host\host.js stat fails EBUSY is kept, not dropped', () => {
+test('#236 installsBeside: a sibling whose host/host.js stat fails EBUSY is kept, not dropped', () => {
   const { build } = tree();
   const own = build('dev');
   const featX = build('feat-x', { hostJs: false });   // mid-rewrite: host.js not there to stat
