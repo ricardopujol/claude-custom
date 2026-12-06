@@ -361,3 +361,24 @@ test('sessionIds also returns each pid\'s image name (PR #272 Dexter M1); a line
   assert.deepStrictEqual([...s.names], [[2552, 'svchost'], [101, 'electron'], [77, 'Some App']]);
   assert.match(calls[0].args[calls[0].args.length - 1], /\$_\.ProcessName/);
 });
+
+// PR #272 Miguel Y2: the #240 rule rests on three OS facts; this asks the REAL powershell.exe for them, on pid 4 (System:
+// session 0, a start this user can't read) and on this process. MEASURED 2026-12-06 (Raider): 4 -> session 0, name
+// 'System'; this node -> our session, name 'node'; startTimes([4]) -> Map{4 => null}. Asked again on a null (full-suite load).
+test('REAL powershell: pid 4 is session 0, named System, start unreadable; this process is in our session', { skip: process.platform !== 'win32', timeout: 120000 }, async () => {
+  const { createExec } = require('../host/proc-start');
+  const exec = createExec(30000);
+  let s = null;
+  for (let i = 0; i < 3 && s === null; i++) s = await sessionIds([4, process.pid], { exec });
+  assert.ok(s, 'the session query ran');
+  assert.ok(Number.isInteger(s.own), 'the query knows its own session');
+  assert.strictEqual(s.of.get(4), 0, 'System runs in session 0');
+  assert.strictEqual(s.of.get(process.pid), s.own, 'this process is in our session');
+  assert.strictEqual(s.names.get(4), 'System', 'the image name of a process whose start is unreadable is still read');
+  assert.match(s.names.get(process.pid), /^(node|electron)$/i);
+  let m = null;
+  for (let i = 0; i < 3 && m === null; i++) m = await startTimes([4], { exec });
+  assert.ok(m instanceof Map, 'the start query ran');
+  assert.strictEqual(m.has(4), true);
+  assert.strictEqual(m.get(4), null, 'running, start unreadable: the case the session rule settles');
+});

@@ -97,7 +97,10 @@ function hostImageNames({ execPath = process.execPath, pkg = {} } = {}) {
  * host of ours can never be. Another session alone is not enough: a host started elevated or as SYSTEM (a scheduled task)
  * runs in session 0 with an unreadable start, and dropping it made `--stop` say nobody serves while it ran.
  * Anything it can't tell (no `deps.sessions` or `deps.hostImages`, a failed or thrown query, a session that isn't an
- * integer, an image that isn't a non-empty string) keeps the doubt.
+ * integer, an image that isn't a non-empty string) keeps the doubt. A pid ABSENT from `of` stays a doubt on purpose
+ * (PR #272 Miguel G2): it exited between the two queries, or the query missed it; "not running" is startTimes' word only.
+ * GAP LEFT (Miguel Y3): an elevated host of ours in another session whose image name can't be read stays a doubt, which
+ * is safe; one named outside the set (a renamed exe not in package.json) would be dropped.
  *   deps.sessions(pids) -> { own: int, of: Map pid -> int, names: Map pid -> string } | null   (proc-start sessionIds)
  *   deps.hostImages     -> Set of lower-case image names (hostImageNames)
  */
