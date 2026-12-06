@@ -26,6 +26,9 @@
 
 (function (root) {
 
+// BACKLOG #214: a card names the model ("Opus 5.5"), the raw id is its hover text. app/model-name.js loads before this file.
+const modelName = typeof module !== 'undefined' && module.exports ? require('./model-name').modelName : root.modelName;
+
 const UNKNOWN = '—';   // em dash -- absence, not a guess
 
 /**
@@ -74,7 +77,7 @@ function modelLine(entry, errors) {
   }
   const unresolved = !!(entry && entry.unresolved);
   return {
-    text: model,
+    text: modelName(model) || model,
     title: (unresolved
       ? `${model} — identity unresolved, this is a label not an agent type`
       : model) + failed,

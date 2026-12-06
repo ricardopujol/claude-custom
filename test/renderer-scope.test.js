@@ -98,6 +98,8 @@ const ALLOWED_GLOBALS = new Set([
   'projectsDisplay',
   // app/style-display.js
   'styleDisplay', 'STYLE_SECTIONS', 'formatSetAt', 'describeSource', 'backgroundSectionView', 'coloursSectionView', 'toPercent', 'reduceStyle', 'emptyStyleState',
+  // app/model-name.js (BACKLOG #214): ONE name leaves its IIFE.
+  'modelName',
   // app/agent-card-display.js
   'instanceCounts', 'modelLine', 'modelEntry',
   // app/agent-state-display.js (BACKLOG #55): ONE name leaves its IIFE.
@@ -313,7 +315,7 @@ test('the display modules the renderer needs are actually defined after loading'
   // module that has already been caught once.
   for (const fn of ['usageDisplay', 'careerDisplay', 'quotaDisplay', 'projectsDisplay',
                     'rosterWidth', 'faceSize', 'bugVaultDisplay',
-                    'vaultLockDisplay', 'styleDisplay', 'instanceCounts', 'modelLine', 'modelEntry',
+                    'vaultLockDisplay', 'styleDisplay', 'modelName', 'instanceCounts', 'modelLine', 'modelEntry',
                     'pasteAction', 'isPasteKey', 'pasteFrame', 'pasteFailureNote', 'fileEntries', 'pasteEventDecision', 'noUsablePathNote',
                     'emptyFavourites', 'normalizeFavourites', 'isFavourite', 'setFavourite',
                     'partitionFavourites', 'pinFavouritesFirst', 'filterCatalogue', 'refreshButtonState',

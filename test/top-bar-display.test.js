@@ -243,7 +243,8 @@ test('topBarState renders "—" for a model and effort that are not known yet', 
 
 test('topBarState carries the known model and effort through unchanged', () => {
   const s = topBarState({ model: 'claude-opus-5', effort: 'high', theme: THEME });
-  assert.strictEqual(s.model.label, 'claude-opus-5');
+  assert.strictEqual(s.model.label, 'Opus 5', '#214: the chip names the model, not its id');
+  assert.strictEqual(s.model.value, 'claude-opus-5', 'the raw id is kept');
   assert.strictEqual(s.model.family, 'opus');
   assert.strictEqual(s.effort.label, 'high');
 });
@@ -255,7 +256,7 @@ test('topBarState marks a chip pending and carries the REQUESTED value as the la
   assert.strictEqual(s.model.pendingLabel, 'sonnet');
   // The truth is not overwritten by the request -- "never flips
   // optimistically" means the last KNOWN value stays available too.
-  assert.strictEqual(s.model.label, 'claude-opus-5');
+  assert.strictEqual(s.model.label, 'Opus 5');
 });
 
 test('topBarState computes the accent from the CURRENT model, not a pending one', () => {
@@ -289,7 +290,7 @@ test('topBarDisplay writes the label and adds a pending class only while pending
   const effortEl = fakeChip();
   const known = topBarState({ model: 'claude-sonnet-4-5', effort: 'high', theme: THEME });
   topBarDisplay({ modelEl, effortEl }, known);
-  assert.strictEqual(modelEl.textContent, 'claude-sonnet-4-5');
+  assert.strictEqual(modelEl.textContent, 'Sonnet 4.5');
   assert.strictEqual(modelEl.classList.has('pending'), false);
   assert.strictEqual(effortEl.textContent, 'high');
 
@@ -298,6 +299,20 @@ test('topBarDisplay writes the label and adds a pending class only while pending
   topBarDisplay({ modelEl, effortEl }, pending);
   assert.strictEqual(modelEl.classList.has('pending'), true);
   assert.match(modelEl.textContent, /opus/);
+});
+
+test('#214: the model chip reads "Opus 5.5 · 1M" and keeps the raw id on hover; the effort chip is unchanged', () => {
+  const modelEl = fakeChip();
+  const effortEl = fakeChip();
+  topBarDisplay({ modelEl, effortEl }, topBarState({ model: 'claude-opus-5-5[1m]', effort: 'xhigh', theme: THEME }));
+  assert.strictEqual(modelEl.textContent, 'Opus 5.5 · 1M');
+  assert.strictEqual(modelEl.title, 'model: claude-opus-5-5[1m]');
+  assert.strictEqual(effortEl.textContent, 'xhigh');
+  assert.strictEqual(effortEl.title, 'effort: xhigh');
+  // An id that is no claude-<family> id is shown as it is.
+  topBarDisplay({ modelEl, effortEl }, topBarState({ model: 'moonshotai/kimi-k2', effort: null, theme: THEME }));
+  assert.strictEqual(modelEl.textContent, 'moonshotai/kimi-k2');
+  assert.strictEqual(modelEl.title, 'model: moonshotai/kimi-k2');
 });
 
 test('topBarDisplay tolerates missing elements, e.g. before the DOM is ready', () => {
@@ -576,7 +591,7 @@ test('topBarState carries a notice onto its chip, and topBarDisplay marks and ti
   topBarDisplay({ modelEl: el }, s);
   assert.ok(classes.has('notice'));
   assert.strictEqual(el.title, 'nope');
-  assert.strictEqual(el.textContent, 'claude-opus-5-5', 'the label still reports the truth');
+  assert.strictEqual(el.textContent, 'Opus 5.5', 'the label still reports the truth');
   topBarDisplay({ modelEl: el }, topBarState({ model: 'claude-opus-5-5', theme: THEME }));
   assert.ok(!classes.has('notice'), 'the mark clears with the notice');
 });
