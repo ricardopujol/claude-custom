@@ -173,7 +173,7 @@ function chipState(value, pending, notice, name = (v) => v) {
     hover: known || UNKNOWN,
     family,
     pending: !!pending,
-    pendingLabel: pending ? pending.value : null,
+    pendingLabel: pending ? name(pending.value) || pending.value : null,      // PR #276 L4: a requested full id reads by its name too
     notice: typeof notice === 'string' && notice ? notice : null,
   };
 }

@@ -259,6 +259,15 @@ test('topBarState marks a chip pending and carries the REQUESTED value as the la
   assert.strictEqual(s.model.label, 'Opus 5');
 });
 
+test('PR #276 Miguel L4 / Dexter F8: a pending model reads by its name too (a full id typed in the custom field), aliases as they are', () => {
+  const full = topBarState({ model: 'claude-opus-5', effort: null, pendingModel: { kind: 'model', value: 'claude-sonnet-5-5[1m]', startedAt: 0 }, theme: THEME });
+  assert.strictEqual(full.model.pendingLabel, 'Sonnet 5.5 · 1M');
+  const alias = topBarState({ model: 'claude-opus-5', effort: null, pendingModel: { kind: 'model', value: 'opus[1m]', startedAt: 0 }, theme: THEME });
+  assert.strictEqual(alias.model.pendingLabel, 'opus[1m]', 'an alias is not an id: shown as typed, never blank');
+  const effort = topBarState({ model: 'claude-opus-5', effort: 'low', pendingEffort: { kind: 'effort', value: 'high', startedAt: 0 }, theme: THEME });
+  assert.strictEqual(effort.effort.pendingLabel, 'high', 'the effort chip has no names to apply');
+});
+
 test('topBarState computes the accent from the CURRENT model, not a pending one', () => {
   const pendingModel = { kind: 'model', value: 'opus', startedAt: 0 };
   const s = topBarState({ model: 'claude-sonnet-4-5', effort: null, pendingModel, theme: THEME });
