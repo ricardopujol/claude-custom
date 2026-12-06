@@ -17,7 +17,9 @@
  *   2  a subagent's Edit inside feat-a writes <agent_id>.json naming the agent, the launching folder and
  *      branch, the DEV HOST's pid and its real OS start time
  *   3  the strip: feat/a's tab has the hatched edge (stripes, 4px, NOT animated) and the agent's initials;
- *      the other tabs have neither; the hover names the agent, its launcher and the minutes
+ *      the other tabs have neither; the hover names the agent, its launcher and the minutes. feat/a runs NO session
+ *      here: its tab is on the strip because the agent works there (#223; the 1B strip had made it a menu row)
+ *   5 (#205) feat/a's own roster lists the agent develop sent there, as a visitor card; its Jump selects develop
  *   4  the hub: the launching session's roster card for that agent says `-> feat-a`; a click on it selects
  *      feat/a's tab
  *   5  the worktree's window: the terminal bar's occupancy chip (#47's banner folded into it, PR for #49 + #52)
@@ -54,6 +56,7 @@ const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
 const { startTimes } = require(path.join(ROOT, 'host', 'proc-start'));
 const { tmpDir } = require(path.join(ROOT, 'test', 'tmp-dir'));
 const { serializeClaim } = require(path.join(ROOT, 'host', 'agent-occupancy'));
+const { samePath } = require(path.join(ROOT, 'host', 'project-layout'));
 
 const hygiene = createHygieneRegistry();
 hygiene.setResumeFn(() => true);       // nothing here is ever suspended
@@ -233,8 +236,10 @@ async function main() {
   if (!claim) { console.log(app.out.slice(-800)); return; }
   const ownStart = (await startTimes([devPid])).get(devPid);
   check('2: ...naming the agent, the worktree, the launching folder and branch',
-    claim.agent === 'electron-pro' && path.resolve(claim.worktree).toLowerCase() === path.resolve(featA).toLowerCase()
-      && path.resolve(claim.fromRoot).toLowerCase() === path.resolve(dev).toLowerCase() && claim.fromBranch === 'develop', JSON.stringify(claim));
+    // samePath, not the spelling: on Raider the temp folder is `C:\Users\RICARD~1\...` (an 8.3 short name), and the host
+    // writes the worktree as its real long path while fromRoot keeps the spelling it was started with.
+    claim.agent === 'electron-pro' && samePath(claim.worktree, featA)
+      && samePath(claim.fromRoot, dev) && claim.fromBranch === 'develop', JSON.stringify(claim));
   check('2: ...and the launching host\'s pid with its real OS start time', claim.hostPid === devPid && claim.hostStartedAt === ownStart,
     `${claim.hostPid}/${claim.hostStartedAt} vs ${devPid}/${ownStart}`);
   check('2: ...no temp file left behind', fs.readdirSync(OCC_DIR).every(f => /^[A-Za-z0-9_-]+\.json$/.test(f)), JSON.stringify(fs.readdirSync(OCC_DIR)));
@@ -287,8 +292,30 @@ async function main() {
       && banner.bar.bar.animation === 'none' && banner.bar.bar.prompt.hidden === true,
       JSON.stringify(banner.bar.bar));
   }
+  // #205: the lane's own roster lists the agent develop sent there, as a visitor card that jumps back to develop
+  const visiting = await waitFor(async () => {
+    const o = await occState(app);
+    return o && o.ok && Array.isArray(o.visitors) && o.visitors.length > 0 ? o.visitors : null;
+  }, 15000);
+  check('5 (#205): feat/a\'s roster lists the agent from develop working there, with Jump to develop',
+    !!visiting && visiting.length === 1 && visiting[0].name === 'electron-pro' && /^working here . from develop/.test(visiting[0].line)
+      && visiting[0].jump === 'Jump to develop', JSON.stringify(visiting));
   await sleep(400);
   await shoot(app, '2-chip');
+  if (visiting) {
+    // its Jump selects develop (PR #275 Miguel G3); then back to feat/a through the hub card, as step 4 did
+    const selectedLabel = async () => {
+      const st = await stateOf(app);
+      const t = Array.isArray(st && st.stripDom) ? st.stripDom.find(x => x.selected) : null;
+      return t ? t.label : null;
+    };
+    const pressed = await view(app, 'occClick', { target: 'visitorJump' });
+    const onDev = await waitFor(async () => ((await selectedLabel()) === 'develop' ? true : null), 20000);
+    check('5 (#205): ...and a press on that Jump selects develop', !!pressed.ok && !!onDev, JSON.stringify(pressed));
+    await view(app, 'occClick', { target: 'where' });
+    const back = await waitFor(async () => ((await selectedLabel()) === 'feat/a' ? true : null), 20000);
+    check('5 (#205): ...and the hub card brings feat/a back for the next steps', !!back);
+  }
 
   // 6 -----------------------------------------------------------------------------
   await view(app, 'occKey', { data: 'zq1' });
@@ -370,7 +397,9 @@ async function main() {
   // 9 -----------------------------------------------------------------------------
   const own = process.pid;
   const ownProc = (await startTimes([own])).get(own);
-  const base = { agent: 'electron-pro', worktree: featA, also: [], fromBranch: 'develop', fromRoot: dev, hostPid: own, firstAt: Date.now(), lastAt: Date.now(), count: 1 };
+  const base = { agent: 'electron-pro', worktree: featA, also: [], fromBranch: 'develop', fromRoot: dev, hostPid: own, firstAt: Date.now(), lastAt: Date.now(), count: 1,
+    // a writer's claim: only a writer marks a tab (PR #275 Dexter F4/F7)
+    wroteAt: Date.now(), wroteIn: featA, wroteInAt: Date.now() };
   const put = (id, over) => fs.writeFileSync(path.join(OCC_DIR, `${id}.json`), serializeClaim({ agentId: id, ...base, hostStartedAt: ownProc, ...over }));
   put('noStart01', { hostStartedAt: null });
   put('wrongStart01', { hostStartedAt: '116444736000000000' });
