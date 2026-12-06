@@ -151,8 +151,8 @@ async function queryOnce(wanted, exec) {
 }
 
 /**
- * Windows session ids (#240): `{ own, of: Map pid -> session }`, or null when the query could not be run (or off Windows,
- * or no valid pid). `own` is the session of the query's own powershell.exe, which this user started: the session a host
+ * Windows session ids (#240): `{ own, of: Map pid -> session, names: Map pid -> image name (no .exe) }`, or null when the
+ * query could not be run (or off Windows, or no valid pid). A pid with no name read is absent from `names`. `own` is the session of the query's own powershell.exe, which this user started: the session a host
  * of ours runs in. MEASURED 2026-12-06 (Raider): SessionId reads for a session-0 svchost whose StartTime can't be read.
  * A pid not running is absent, as in startTimes.
  */
@@ -161,7 +161,7 @@ async function sessionIds(pids, { exec = defaultExec, platform = process.platfor
   const wanted = [...new Set((Array.isArray(pids) ? pids : []).filter(validPid))];
   if (wanted.length === 0) return null;
   const script = "$ErrorActionPreference='SilentlyContinue'; " +
-    `Get-Process -Id ${wanted.join(',')} | Where-Object { -not $_.HasExited } | ForEach-Object { "$($_.Id) $($_.SessionId)" }; ` +
+    `Get-Process -Id ${wanted.join(',')} | Where-Object { -not $_.HasExited } | ForEach-Object { "$($_.Id) $($_.SessionId) $($_.ProcessName)" }; ` +
     '"SELF $((Get-Process -Id $PID).SessionId)"; ' +
     "'END'";
   let out;
@@ -171,11 +171,14 @@ async function sessionIds(pids, { exec = defaultExec, platform = process.platfor
   const self = lines.map(l => /^SELF (\d+)$/.exec(l)).find(Boolean);
   if (!self) return null;
   const of = new Map();
+  const names = new Map();
   for (const line of lines) {
-    const m = /^(\d+) (\d+)$/.exec(line);
-    if (m && wanted.includes(Number(m[1]))) of.set(Number(m[1]), Number(m[2]));
+    const m = /^(\d+) (\d+)(?: (.+))?$/.exec(line);
+    if (!m || !wanted.includes(Number(m[1]))) continue;
+    of.set(Number(m[1]), Number(m[2]));
+    if (m[3] !== undefined) names.set(Number(m[1]), m[3]);
   }
-  return { own: Number(self[1]), of };
+  return { own: Number(self[1]), of, names };
 }
 
 /**

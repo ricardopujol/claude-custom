@@ -353,3 +353,11 @@ test('sessionIds: only positive integer pids reach the command line, by powershe
   assert.strictEqual(await sessionIds([0, 'x'], opts({ exec: none.exec })), null);
   assert.strictEqual(none.calls.length, 0);
 });
+
+test('sessionIds also returns each pid\'s image name (PR #272 Dexter M1); a line with no name gives none', async () => {
+  const { exec, calls } = fakeExec({ stdout: '2552 0 svchost\r\n101 2 electron\r\n77 0 Some App\r\n12 1\r\nSELF 2\r\nEND\r\n' });
+  const s = await sessionIds([2552, 101, 77, 12], opts({ exec }));
+  assert.deepStrictEqual([...s.of], [[2552, 0], [101, 2], [77, 0], [12, 1]]);
+  assert.deepStrictEqual([...s.names], [[2552, 'svchost'], [101, 'electron'], [77, 'Some App']]);
+  assert.match(calls[0].args[calls[0].args.length - 1], /\$_\.ProcessName/);
+});

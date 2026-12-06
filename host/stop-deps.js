@@ -10,7 +10,7 @@
  */
 
 const path = require('path');
-const { installsBeside, identitiesIn } = require('./background-hosts');
+const { installsBeside, identitiesIn, hostImageNames } = require('./background-hosts');
 const { isAlive, startTimes, sessionIds } = require('./proc-start');
 const { windowCount, windowCounts } = require('./window-count');
 const { readIdentity, readTokenFile } = require('./host-identity');
@@ -25,6 +25,7 @@ function listDeps(installDir) {
     identities: identitiesIn,
     startTimes,
     sessions: sessionIds,
+    hostImages: hostImageNames({ execPath: process.execPath, pkg: require('../package.json') }),
     windowCounts,
   };
 }

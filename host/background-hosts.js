@@ -78,20 +78,42 @@ function claimOf(install, port, parsed) {
 }
 
 /**
- * The claims whose live pid had an unreadable start that are STILL doubts (#240). A host runs in the Windows session of
- * the person who started it, so a pid in ANOTHER session is a reused pid (measured 2026-12-06: a dead dev host's pid 2552
- * held by a svchost in session 0, start unreadable, kept every read unverified for the whole boot). Only a proven other
- * session drops one; no `deps.sessions`, a failed or thrown query, or any session that isn't an integer keeps it a doubt.
- *   deps.sessions(pids) -> { own: int, of: Map pid -> int|null } | null   (host/proc-start.js sessionIds)
+ * The image names (lower case, no `.exe`) a host of ours can run as: it is spawned with the window process's own
+ * `process.execPath` (app/project-window.js spawnHost), so node, electron, that exe's own name, and the names a packaged
+ * build would take from package.json (`productName`, `name`).
+ */
+function hostImageNames({ execPath = process.execPath, pkg = {} } = {}) {
+  const names = new Set(['node', 'electron']);
+  const add = (s) => { if (typeof s === 'string' && s.trim()) names.add(s.trim().toLowerCase()); };
+  if (typeof execPath === 'string') add(path.win32.basename(execPath).replace(/\.exe$/i, ''));
+  if (pkg && typeof pkg === 'object') { add(pkg.productName); add(pkg.name); }
+  return names;
+}
+
+/**
+ * The claims whose live pid had an unreadable start that are STILL doubts (#240). Measured 2026-12-06: a dead dev host's
+ * pid 2552, now a svchost in session 0 with an unreadable start, kept every read unverified for the whole boot.
+ * A drop needs TWO facts (PR #272 Dexter M1): the pid runs in another Windows session than ours, AND its image is one a
+ * host of ours can never be. Another session alone is not enough: a host started elevated or as SYSTEM (a scheduled task)
+ * runs in session 0 with an unreadable start, and dropping it made `--stop` say nobody serves while it ran.
+ * Anything it can't tell (no `deps.sessions` or `deps.hostImages`, a failed or thrown query, a session that isn't an
+ * integer, an image that isn't a non-empty string) keeps the doubt.
+ *   deps.sessions(pids) -> { own: int, of: Map pid -> int, names: Map pid -> string } | null   (proc-start sessionIds)
+ *   deps.hostImages     -> Set of lower-case image names (hostImageNames)
  */
 async function notReusedElsewhere(unreadable, deps) {
   if (unreadable.length === 0 || typeof deps.sessions !== 'function') return unreadable;
+  const ours = deps.hostImages;
+  if (!(ours instanceof Set) || ours.size === 0) return unreadable;
   let s;
   try { s = await deps.sessions([...new Set(unreadable.map(c => c.pid))]); } catch { return unreadable; }
-  if (!s || !Number.isInteger(s.own) || !(s.of instanceof Map)) return unreadable;
+  if (!s || !Number.isInteger(s.own) || !(s.of instanceof Map) || !(s.names instanceof Map)) return unreadable;
   return unreadable.filter((c) => {
     const sid = s.of.get(c.pid);
-    return !(Number.isInteger(sid) && sid !== s.own);
+    const name = s.names.get(c.pid);
+    const otherSession = Number.isInteger(sid) && sid !== s.own;
+    const neverOurs = typeof name === 'string' && name.trim() !== '' && !ours.has(name.trim().toLowerCase());
+    return !(otherSession && neverOurs);
   });
 }
 
@@ -250,4 +272,4 @@ function withoutHost(list, row) {
   return { ...list, rows: list.rows.filter(r => !same(r)) };
 }
 
-module.exports = { listBackgroundHosts, filetimeToMs, installsBeside, identitiesIn, withoutHost };
+module.exports = { listBackgroundHosts, filetimeToMs, installsBeside, identitiesIn, withoutHost, hostImageNames };

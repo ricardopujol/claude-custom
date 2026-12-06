@@ -547,6 +547,7 @@ function world240(sessions) {
     procs: new Map([[101, ft(4800)], [2552, null]]),
   });
   calls.sessions = [];
+  deps.hostImages = new Set(['node', 'electron', 'claude-custom']);
   if (sessions !== undefined) {
     deps.sessions = async (pids) => { calls.sessions.push(pids); return typeof sessions === 'function' ? sessions(pids) : sessions; };
   }
@@ -554,7 +555,7 @@ function world240(sessions) {
 }
 
 test('#240: a live pid with an unreadable start, in ANOTHER Windows session, is a reused pid: no row, no doubt', async () => {
-  const { deps, calls } = world240({ own: 2, of: new Map([[2552, 0]]) });
+  const { deps, calls } = world240({ own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, 'svchost']]) });
   const r = await list(deps);
   assert.deepStrictEqual(r.rows.map(x => x.pid), [101]);
   assert.strictEqual(r.verified, true);
@@ -652,4 +653,45 @@ test('#236 end to end: a kept sibling whose hosts dir cannot be listed makes the
   const r = await listBackgroundHosts({ ownInstall: own }, deps);
   assert.strictEqual(r.verified, false);
   assert.deepStrictEqual(r.doubts, [{ install: featX, cwd: null }]);
+});
+
+// --- PR #272 Dexter M1: another session alone is not enough. A host started elevated or as SYSTEM (a scheduled task)
+// runs in session 0 with an unreadable start: dropping it said "nobody serves" while it ran. A drop needs a SECOND fact:
+// the pid's image is one a host of ours can never be.
+test('#240 M1: a session-0 pid whose image is node, electron or this app (any case) is still a doubt', async () => {
+  for (const name of ['node', 'electron', 'Electron', 'NODE', 'claude-custom']) {
+    const { deps } = world240({ own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, name]]) });
+    const r = await list(deps);
+    assert.strictEqual(r.verified, false, name);
+    assert.deepStrictEqual(r.doubts, [{ install: DEV, cwd: DEV }], name);
+  }
+});
+
+test('#240 M1: an image it cannot read, or no list of our images, keeps the doubt', async () => {
+  const cases = {
+    'no names map': { own: 2, of: new Map([[2552, 0]]) },
+    'pid not in names': { own: 2, of: new Map([[2552, 0]]), names: new Map() },
+    'name null': { own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, null]]) },
+    'name empty': { own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, '']]) },
+    'name not a string': { own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, 7]]) },
+  };
+  for (const [label, answer] of Object.entries(cases)) {
+    const { deps } = world240(answer);
+    assert.strictEqual((await list(deps)).verified, false, label);
+  }
+  for (const images of [undefined, null, ['svchost'], new Set()]) {
+    const { deps } = world240({ own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, 'svchost']]) });
+    deps.hostImages = images;
+    const r = await list(deps);
+    assert.strictEqual(r.verified, false, String(images && [...images]));
+  }
+});
+
+test('hostImageNames: node, electron, this process\'s own exe, and the package name and productName, lower case', () => {
+  const { hostImageNames } = require('../host/background-hosts');
+  const got = hostImageNames({ execPath: String.raw`C:\Apps\Jiandu\Jiandu.exe`, pkg: { name: 'claude-custom', productName: 'Jiandu App' } });
+  assert.deepStrictEqual([...got].sort(), ['claude-custom', 'electron', 'jiandu', 'jiandu app', 'node']);
+  const bare = hostImageNames({ execPath: '/usr/bin/node', pkg: {} });
+  assert.deepStrictEqual([...bare].sort(), ['electron', 'node']);
+  assert.deepStrictEqual([...hostImageNames({ execPath: 5, pkg: null })].sort(), ['electron', 'node']);
 });
