@@ -236,9 +236,11 @@ function createJobGuard({ spawnFn = spawn, platform = process.platform, powershe
     s.outcome = o;
     if (s !== cur) return;
     try { onOutcome(o); } catch { /* the guard never breaks the host */ }
-    // An arm with a stop held is not an answer: the held KILL goes out in the same tick, and the wait goes on for ITS answer
-    // (KILLED, KILL-FAILED, the helper leaving) or the waiter's own bound (BACKLOG #230).
-    if (o === 'armed' && s.pendingKill) return;
+    // An arm is never the answer to a stop (BACKLOG #230). A waiter exists only while a stop is 'held' or 'sent'; a sent stop is
+    // never followed by an arm, and a held one is sent in the same tick as its arm, so the wait goes on for the KILL's own answer
+    // (KILLED, KILL-FAILED, the helper leaving) or the waiter's bound. (Not `&& s.pendingKill`: always true here, an equivalent
+    // mutant; PR #274 Miguel G1.)
+    if (o === 'armed') return;
     if (!WAITING.has(o)) for (const w of [...waiters]) w(o);
   }
   const running = (s) => !!s && !!s.child && s.child.exitCode === null && s.child.signalCode === null;

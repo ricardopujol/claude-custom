@@ -308,6 +308,27 @@ test('leave: a held stop sent at the arm and never answered is waited for until 
   assert.ok(lines.some((l) => /before the job answered the stop/.test(l)), lines.join('\n'));
 });
 
+// PR #274 Miguel G3: a held stop whose KILL fails at the arm is an answer, so leave() wakes at once, not at its bound.
+test('leave: a held stop whose KILL fails at the arm (stdin gone, or KILL-FAILED) wakes at once (#230, PR #274 G3)', async () => {
+  for (const how of ['stdin-gone', 'kill-failed']) {
+    const h = fakeHelper();
+    const { g } = guardWith(h, { timeoutMs: 5000 });
+    let release;
+    g.attach({ pid: 777, startOf: () => new Promise((r) => { release = r; }) });
+    assert.strictEqual(g.kill(), 'held');
+    const t0 = Date.now();
+    const lv = g.leave(4000);
+    await tick();
+    release('1234');
+    await tick();
+    if (how === 'stdin-gone') h.stdin.throwOnWrite = true;
+    h.say('READY 5 1234');
+    if (how === 'kill-failed') setTimeout(() => h.say('KILL-FAILED nope'), 50);
+    assert.strictEqual(await lv, how === 'stdin-gone' ? 'kill-failed: the helper is gone' : 'kill-failed: nope', how);
+    assert.ok(Date.now() - t0 < 2000, `${how}: woken by the failure, not by the 4 s bound (${Date.now() - t0} ms)`);
+  }
+});
+
 test('settled: KILL-FAILED and a helper leaving also wake the wait at once', async () => {
   for (const answer of ['KILL-FAILED nope', null]) {
     const { h, g } = await armed();
