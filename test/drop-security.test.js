@@ -125,6 +125,46 @@ test('a doubled prefix, and a device that is not a drive, are refused (PR #274 Y
   }
 });
 
+// PR #274 Dexter F1: a loopback share names a LOCAL folder by a UNC name, so no string rule saw it. `\\localhost\C$\Users\ricar`
+// granted home whole, `\\localhost\C$\Windows` the system folder, `\\127.0.0.1\C$\Users` every profile. Reached by a drag from
+// `\\<this PC>\C$`, a drive mapped to such a share (realpath gives the UNC path), or a symlink in a cloned repo.
+const HOSTNAME = require('node:os').hostname();
+const unc = (host, share, ...rest) => win('', '', host, share, ...rest);
+test('a loopback admin share is judged as the local path: home and system folders refused (PR #274 F1)', () => {
+  const cases = [
+    [unc('localhost', 'C$', 'Users', 'ricar', 'notes.txt'), /home directory/],
+    [unc('localhost', 'C$', 'Windows', 'notepad.exe'), /system directory/],
+    [B + B + '?' + B + win('UNC', 'localhost', 'C$', 'Users', 'ricar', 'notes.txt'), /home directory/],
+    [unc('127.0.0.1', 'c$', 'Users', 'ricar', 'notes.txt'), /home directory/],
+    [unc('127.0.0.1', 'C$', 'Users', 'shared.txt'), /contains the home directory/],
+    [unc(HOSTNAME, 'C$', 'Users', 'ricar', 'notes.txt'), /home directory/],
+    [unc(HOSTNAME.toLowerCase(), 'C$', 'Windows', 'System32', 'x.dll'), /system directory/],
+  ];
+  for (const [path, why] of cases) {
+    const p = planOf({ entries: [{ path }] });
+    assert.deepStrictEqual(p.dirsToAdd, [], path);
+    assert.strictEqual(p.refused.length, 1, path);
+    assert.match(p.refused[0].why, why, path);
+  }
+  const d = planOf({ entries: [{ path: unc('localhost', 'C$', 'Windows'), isDirectory: true }] });
+  assert.deepStrictEqual(d.dirsToAdd, [], 'the system folder dropped as a folder');
+  assert.match(d.refused[0].why, /system directory/);
+});
+
+test('an admin or hidden share on ANY host is never granted, and any share on this machine is refused (PR #274 F1)', () => {
+  for (const path of [unc('nas', 'D$', 'data', 'x.txt'), unc('localhost', 'C$', 'data', 'x.txt'), unc('nas', 'ADMIN$', 'x.txt'),
+                      unc('srv', 'secret$', 'docs', 'x.txt'), unc('localhost', 'shared', 'docs', 'x.txt'),
+                      unc('127.5.6.7', 'shared', 'docs', 'x.txt'), unc('[::1]', 'shared', 'docs', 'x.txt'),
+                      unc(HOSTNAME.toUpperCase(), 'shared', 'docs', 'x.txt')]) {
+    const p = planOf({ entries: [{ path }] });
+    assert.deepStrictEqual(p.dirsToAdd, [], path);
+    assert.strictEqual(p.refused.length, 1, path);
+  }
+  // A normal share on another machine is still grantable, below its root.
+  assert.deepStrictEqual(grantsOf({ entries: [{ path: unc('nas', 'public', 'reports', 'q4.xlsx') }] }), [unc('nas', 'public', 'reports')]);
+  assert.deepStrictEqual(grantsOf({ entries: [{ path: unc('128.0.0.1', 'public', 'reports', 'q4.xlsx') }] }), [unc('128.0.0.1', 'public', 'reports')]);
+});
+
 // --- 24-2: UNC share roots ------------------------------------------------------
 
 test('a UNC share root is REFUSED, as the module already claimed', () => {
