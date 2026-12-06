@@ -151,6 +151,37 @@ async function queryOnce(wanted, exec) {
 }
 
 /**
+ * Windows session ids (#240): `{ own, of: Map pid -> session, names: Map pid -> image name (no .exe) }`, or null when the
+ * query could not be run (or off Windows, or no valid pid). A pid with no name read is absent from `names`. `own` is the session of the query's own powershell.exe, which this user started: the session a host
+ * of ours runs in. MEASURED 2026-12-06 (Raider): SessionId reads for a session-0 svchost whose StartTime can't be read.
+ * A pid not running is absent, as in startTimes.
+ */
+async function sessionIds(pids, { exec = defaultExec, platform = process.platform } = {}) {
+  if (platform !== 'win32') return null;
+  const wanted = [...new Set((Array.isArray(pids) ? pids : []).filter(validPid))];
+  if (wanted.length === 0) return null;
+  const script = "$ErrorActionPreference='SilentlyContinue'; " +
+    `Get-Process -Id ${wanted.join(',')} | Where-Object { -not $_.HasExited } | ForEach-Object { "$($_.Id) $($_.SessionId) $($_.ProcessName)" }; ` +
+    '"SELF $((Get-Process -Id $PID).SessionId)"; ' +
+    "'END'";
+  let out;
+  try { out = await exec(POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script]); } catch { return null; }
+  const lines = String(out).replace(BOM_AT_START, '').split(/\r?\n/).map(l => l.trim());
+  if (!lines.includes('END')) return null;
+  const self = lines.map(l => /^SELF (\d+)$/.exec(l)).find(Boolean);
+  if (!self) return null;
+  const of = new Map();
+  const names = new Map();
+  for (const line of lines) {
+    const m = /^(\d+) (\d+)(?: (.+))?$/.exec(line);
+    if (!m || !wanted.includes(Number(m[1]))) continue;
+    of.set(Number(m[1]), Number(m[2]));
+    if (m[3] !== undefined) names.set(Number(m[1]), m[3]);
+  }
+  return { own: Number(self[1]), of, names };
+}
+
+/**
  * This process's own start time, asked once and cached. `opts.retryExec`
  * (fix/owner-proof) gives an ask its one retry on a longer budget (app/main.js
  * passes it).
@@ -190,6 +221,6 @@ function createSelfStartTime(opts = {}) {
   };
 }
 
-module.exports = { isAlive, startTimes, patientStartTimes, patientOptions, createSelfStartTime, QUERY_TIMEOUT_MS, RETRY_QUERY_TIMEOUT_MS,
+module.exports = { isAlive, startTimes, sessionIds, patientStartTimes, patientOptions, createSelfStartTime, QUERY_TIMEOUT_MS, RETRY_QUERY_TIMEOUT_MS,
   FAILED_START_HOLD_MS, defaultExec,
   retryExec: retryExecDefault, createExec, POWERSHELL, BOM_AT_START };

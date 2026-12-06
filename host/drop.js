@@ -57,6 +57,7 @@
  * when a caller forgot to resolve, or when home itself is the junction spelling.
  */
 
+const os = require('os');
 const path = require('path');
 const { realPathLoose } = require('./real-path');
 
@@ -84,16 +85,27 @@ const SENSITIVE_ROOTS = Object.freeze([
 ]);
 
 const BACKSLASH = String.fromCharCode(92);
-const LONG_PREFIX_UNC = new RegExp('^' + BACKSLASH.repeat(4) + '\\?' + BACKSLASH.repeat(2) + 'UNC' + BACKSLASH.repeat(2), 'i');
-const LONG_PREFIX = new RegExp('^' + BACKSLASH.repeat(4) + '\\?' + BACKSLASH.repeat(2));
+// `\\?\` (extended-length) and `\\.\` (Win32 device), with either slash in any of the three places Windows accepts one.
+const SEP = '[' + BACKSLASH.repeat(2) + '/]';
+const LONG_PREFIX_UNC = new RegExp('^' + SEP + SEP + '[?.]' + SEP + 'UNC' + SEP, 'i');
+const LONG_PREFIX = new RegExp('^' + SEP + SEP + '[?.]' + SEP);
 const ALL_BACKSLASHES = new RegExp(BACKSLASH.repeat(2), 'g');
 
-// The Windows extended-length prefix is stripped so the path underneath is the
-// thing judged: `\\?\C:\x` is `C:\x`, `\\?\UNC\srv\share` is `\\srv\share`.
+// The Windows extended-length and device prefixes are stripped so the path
+// underneath is the thing judged: `\\?\C:\x` and `\\.\C:\x` are `C:\x`,
+// `\\?\UNC\srv\share` and `\\.\UNC\srv\share` are `\\srv\share`. Left on, a
+// prefixed path reads as a four-segment UNC path that no rule knows, and
+// `\\.\C:\Users\me\x.txt` granted home (PR #274 Miguel Y1). Stripped until
+// none is left, so a doubled prefix can't hide one; a device that is not a
+// drive (`\\.\pipe\x`, `\\?\GLOBALROOT\...`) is left relative, and canon()
+// refuses it as not absolute.
 function stripLongPrefix(p) {
-  return String(p == null ? '' : p).trim()
-    .replace(LONG_PREFIX_UNC, BACKSLASH + BACKSLASH)
-    .replace(LONG_PREFIX, '');
+  let s = String(p == null ? '' : p).trim();
+  for (;;) {
+    const next = s.replace(LONG_PREFIX_UNC, BACKSLASH + BACKSLASH).replace(LONG_PREFIX, '');
+    if (next === s) return s;
+    s = next;
+  }
 }
 
 // Judge a path in ITS OWN dialect, not the host's. A POSIX path run through
@@ -138,6 +150,9 @@ function canon(p) {
 const isInside = (child, parent) => {
   const c = normSlashes(child);
   const p = normSlashes(parent);
+  // The POSIX root keeps its slash ('/' + '/' would ask for '//'), so it is named: it holds every POSIX path, and no UNC one
+  // (PR #274 Miguel G4).
+  if (p === '/') return c.startsWith('/') && !c.startsWith('//');
   return !!p && !!c && (c === p || c.startsWith(p + '/'));
 };
 
@@ -150,7 +165,9 @@ const isInside = (child, parent) => {
  */
 function isRootish(dir) {
   const s = normSlashes(dir);
-  if (!s) return true;                                   // '' or '/'
+  // '' and '/': normSlashes keeps a lone '/' (its trailing-slash strip needs a character before the slash), so '/' is named here
+  // or a POSIX drop of '/x.txt' grants the whole filesystem (BACKLOG #232).
+  if (!s || s === '/') return true;
   if (/^[a-z]:$/.test(s)) return true;                   // c:
   if (s.startsWith('//')) {                              // UNC
     const segs = s.slice(2).split('/').filter(Boolean);
@@ -167,12 +184,44 @@ function isRootish(dir) {
 // junction to the home `C:\Users\Ricardo Pujol`: as strings they never match,
 // so the home rule let the whole profile through (Dexter 7, PR #257). The one
 // disk read here; planDrop is otherwise pure.
+//
+// A loopback admin share adds one more key: `//localhost/c$/users/x` is the
+// local `c:/users/x`, so the home and system rules see the folder it names
+// (PR #274 Dexter F1). Any other share on this machine, and any `$` share
+// anywhere, is refused by the last rule.
 function keysOf(p) {
   const own = normSlashes(p);
   const c = canon(p);
-  if (!c || flavourFor(c) !== path) return own ? [own] : [];
-  const real = normSlashes(realPathLoose(c));
-  return [own, real].filter((k, i, a) => k && a.indexOf(k) === i);
+  const keys = [own];
+  if (c && flavourFor(c) === path) keys.push(normSlashes(realPathLoose(c)));
+  for (const k of [...keys]) keys.push(localKeyOf(k));
+  return keys.filter((k, i, a) => k && a.indexOf(k) === i);
+}
+
+// The hosts that are this machine: a share on one names a local folder.
+// `.` and `?` are here for a device-prefix spelling that survived as a host.
+const LOOPBACK_HOSTS = new Set(['localhost', '.', '?', '::1', '[::1]', '0--1.ipv6-literal.net']);
+function isLoopbackHost(host) {
+  if (LOOPBACK_HOSTS.has(host) || /^127(\.\d{1,3}){3}$/.test(host)) return true;
+  let me = '';
+  try { me = String(os.hostname() || '').toLowerCase(); } catch { /* no name: only the fixed list */ }
+  return !!me && host === me;
+}
+
+// A UNC key's parts, or null for any other key. Keys are lowercased already.
+function uncParts(key) {
+  if (!key.startsWith('//')) return null;
+  const [host = '', share = '', ...rest] = key.slice(2).split('/');
+  return { host, share, rest };
+}
+
+// `//<loopback>/<letter>$/rest` -> `<letter>:/rest` (or `<letter>:` for the
+// share root); '' for anything else.
+function localKeyOf(key) {
+  const u = uncParts(key);
+  if (!u || !isLoopbackHost(u.host) || !/^[a-z]\$$/.test(u.share)) return '';
+  const rest = u.rest.filter(Boolean);
+  return u.share[0] + ':' + (rest.length ? '/' + rest.join('/') : '');
 }
 
 // Why this directory may not be granted, or null if it may. Every comparison is
@@ -227,6 +276,17 @@ const RULES = [
     for (const root of SENSITIVE_ROOTS) {
       if (key === root || key.startsWith(root + '/')) return 'a system directory is never granted';
     }
+    return null;
+  },
+
+  // Last, so a loopback admin share judged as its local folder gives that folder's reason first (PR #274 Dexter F1). FAIL CLOSED:
+  // a `$` share (C$, ADMIN$, a hidden one) is a whole drive or a folder chosen to be hidden, on any host; a share on this machine
+  // names a local folder by a name the rules above can't map unless it is an admin share.
+  (key) => {
+    const u = uncParts(key);
+    if (!u) return null;
+    if (u.share.endsWith('$')) return 'an administrative or hidden share is never granted';
+    if (isLoopbackHost(u.host)) return 'a share on this machine names a local folder by another name, so it is never granted';
     return null;
   },
 ];

@@ -97,3 +97,11 @@ test('a handed-off launch whose CLAUDE_CUSTOM_BIN / CONPTY / SHELL differ logs t
   await t.op.openProject({ cwd: 'C:/r/dev' });            // no env (the tray, the menu): nothing compared
   assert.ok(!t.lines.some((l) => /differ/.test(l)));
 });
+
+// #239: Open on a windowless session names its host's port. A NEW window must be told it, so its tab attaches to that host instead of
+// deriving a port of its own and starting a second session (the port used to reach only the lane picker, after the window had started).
+test('#239: a port reaches startProject, so a new window attaches to that host', async () => {
+  const t = rig();
+  await t.op.openProject({ cwd: 'C:/q/dev', port: 65059 });
+  assert.deepStrictEqual(t.calls, [['startProject', 'C:/q/dev', { show: 'shown', port: 65059 }]]);
+});

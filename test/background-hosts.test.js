@@ -531,3 +531,183 @@ test('withoutHost on no list, a list with no rows, or a row that is no host give
   const noRows = { verified: false };
   assert.strictEqual(withoutHost(noRows, { pid: 1, port: 2, processStartedAt: '3' }), noRows);
 });
+
+// --- #240: a dead host's pid that Windows gave to a process in another session -----------------------------------------
+// MEASURED 2026-12-06 (Raider): dev\.harness\hosts\7787.json names pid 2552, a host started 2026-11-24. Pid 2552 is now a
+// svchost in session 0 (Services); its start time can't be read from this user, so every read was "unverified" for the
+// whole boot. A host runs in the session of the person who started it: a pid in ANOTHER session is a reused pid.
+const DEV = String.raw`C:\Users\ricar\VibeCode\claude-custom\dev`;
+function world240(sessions) {
+  const started = Date.parse('2026-11-24T22:28:00Z');
+  const { w, deps, calls } = world({
+    files: {
+      [OWN]: { 7701: { port: 7701, cwd: String.raw`C:\proj`, pid: 101, startedAt: 5000 } },
+      [DEV]: { 7787: { port: 7787, cwd: DEV, pid: 2552, startedAt: started, processStartedAt: ft(started - 400) } },
+    },
+    procs: new Map([[101, ft(4800)], [2552, null]]),
+  });
+  calls.sessions = [];
+  deps.hostImages = new Set(['node', 'electron', 'claude-custom']);
+  if (sessions !== undefined) {
+    deps.sessions = async (pids) => { calls.sessions.push(pids); return typeof sessions === 'function' ? sessions(pids) : sessions; };
+  }
+  return { w, deps, calls };
+}
+
+test('#240: a live pid with an unreadable start, in ANOTHER Windows session, is a reused pid: no row, no doubt', async () => {
+  const { deps, calls } = world240({ own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, 'svchost']]) });
+  const r = await list(deps);
+  assert.deepStrictEqual(r.rows.map(x => x.pid), [101]);
+  assert.strictEqual(r.verified, true);
+  assert.deepStrictEqual(r.doubts, []);
+  assert.deepStrictEqual(calls.sessions, [[2552]], 'asked once, only about the pid whose start was unreadable');
+});
+
+test('#240: in OUR session, an unreadable start is still a doubt (it may be an elevated host of ours)', async () => {
+  const { deps } = world240({ own: 2, of: new Map([[2552, 2]]) });
+  const r = await list(deps);
+  assert.strictEqual(r.verified, false);
+  assert.deepStrictEqual(r.doubts, [{ install: DEV, cwd: DEV }]);
+});
+
+test('#240: sessions that could not be told stay a doubt: no query, a failed one, a thrown one, a missing pid or own session', async () => {
+  const cases = {
+    'no sessions dep': undefined,
+    'query failed': null,
+    'it throws': () => { throw new Error('boom'); },
+    'pid missing': { own: 2, of: new Map() },
+    'pid session null': { own: 2, of: new Map([[2552, null]]) },
+    'own session null': { own: null, of: new Map([[2552, 0]]) },
+    'own session a string': { own: '2', of: new Map([[2552, 0]]) },
+    'pid session a string': { own: 2, of: new Map([[2552, '0']]) },
+    'no map': { own: 2 },
+  };
+  for (const [name, answer] of Object.entries(cases)) {
+    const { deps } = world240(answer);
+    const r = await list(deps);
+    assert.strictEqual(r.verified, false, name);
+    assert.deepStrictEqual(r.doubts, [{ install: DEV, cwd: DEV }], name);
+    assert.deepStrictEqual(r.rows.map(x => x.pid), [101], name);
+  }
+});
+
+test('#240: sessions are never asked when every live start was readable', async () => {
+  const { deps, calls } = world240({ own: 2, of: new Map() });
+  deps.startTimes = async pids => new Map(pids.filter(p => p === 101).map(p => [p, ft(4800)]));
+  await list(deps);
+  assert.deepStrictEqual(calls.sessions, []);
+});
+
+// --- #236: a stat that fails for any reason but "not there" never drops a sibling build silently ------------------------
+// PR #265 Dexter R3-1: `git rebase` in feat-x rewrites host\host.js; a stat in that gap failed EBUSY and feat-x was left out
+// with no doubt, so a fresh read said `verified: true` without its running host and Home said "Stopped 1 session.".
+// Now an install it can't rule out is kept: its identity files are read and proven as any other's, and an install whose
+// hosts dir can't be listed is a doubt (identitiesIn throws).
+const busyAt = (...targets) => (p) => {
+  if (targets.some(t => path.resolve(t) === path.resolve(p))) throw Object.assign(new Error('EBUSY: resource busy'), { code: 'EBUSY' });
+  return fs.statSync(p);
+};
+
+test('#236 installsBeside: a sibling whose host/host.js stat fails EBUSY is kept, not dropped', () => {
+  const { build } = tree();
+  const own = build('dev');
+  const featX = build('feat-x', { hostJs: false });   // mid-rewrite: host.js not there to stat
+  const got = installsBeside(own, { stat: busyAt(path.join(featX, 'host', 'host.js')) });
+  assert.deepStrictEqual(got.sort(), [own, featX].sort());
+});
+
+test('#236 installsBeside: a sibling whose hosts dir stat fails EBUSY is kept too', () => {
+  const { build } = tree();
+  const own = build('dev');
+  const featX = build('feat-x', { hosts: false });
+  const got = installsBeside(own, { stat: busyAt(path.join(featX, '.harness', 'hosts')) });
+  assert.deepStrictEqual(got.sort(), [own, featX].sort());
+});
+
+test('#236 installsBeside: "not there" (ENOENT, ENOTDIR) still rules a folder out', () => {
+  const { root, build } = tree();
+  const own = build('dev');
+  build('no-host-js', { hostJs: false });
+  build('no-hosts', { hosts: false });
+  fs.writeFileSync(path.join(root, 'a-file.txt'), '');
+  const notDir = (p) => {
+    if (p.includes('a-file.txt')) throw Object.assign(new Error('ENOTDIR'), { code: 'ENOTDIR' });
+    return fs.statSync(p);
+  };
+  assert.deepStrictEqual(installsBeside(own, { stat: notDir }), [own]);
+  assert.deepStrictEqual(installsBeside(own), [own]);
+});
+
+test('#236 end to end: a kept sibling whose hosts dir cannot be listed makes the list unverified, naming it', async () => {
+  const { build } = tree();
+  const own = build('dev');
+  const featX = build('feat-x', { hosts: false });
+  fs.mkdirSync(path.join(featX, '.harness'), { recursive: true });
+  fs.writeFileSync(path.join(featX, '.harness', 'hosts'), '');      // can't be listed as a dir
+  const deps = {
+    installs: () => installsBeside(own, { stat: busyAt(path.join(featX, '.harness', 'hosts')) }),
+    identities: identitiesIn,
+    startTimes: async () => new Map(),
+    windowCounts: async () => new Map(),
+  };
+  const r = await listBackgroundHosts({ ownInstall: own }, deps);
+  assert.strictEqual(r.verified, false);
+  assert.deepStrictEqual(r.doubts, [{ install: featX, cwd: null }]);
+});
+
+// --- PR #272 Dexter M1: another session alone is not enough. A host started elevated or as SYSTEM (a scheduled task)
+// runs in session 0 with an unreadable start: dropping it said "nobody serves" while it ran. A drop needs a SECOND fact:
+// the pid's image is one a host of ours can never be.
+test('#240 M1: a session-0 pid whose image is node, electron or this app (any case) is still a doubt', async () => {
+  for (const name of ['node', 'electron', 'Electron', 'NODE', 'claude-custom']) {
+    const { deps } = world240({ own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, name]]) });
+    const r = await list(deps);
+    assert.strictEqual(r.verified, false, name);
+    assert.deepStrictEqual(r.doubts, [{ install: DEV, cwd: DEV }], name);
+  }
+});
+
+test('#240 M1: an image it cannot read, or no list of our images, keeps the doubt', async () => {
+  const cases = {
+    'no names map': { own: 2, of: new Map([[2552, 0]]) },
+    'pid not in names': { own: 2, of: new Map([[2552, 0]]), names: new Map() },
+    'name null': { own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, null]]) },
+    'name empty': { own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, '']]) },
+    'name not a string': { own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, 7]]) },
+  };
+  for (const [label, answer] of Object.entries(cases)) {
+    const { deps } = world240(answer);
+    assert.strictEqual((await list(deps)).verified, false, label);
+  }
+  for (const images of [undefined, null, ['svchost'], new Set()]) {
+    const { deps } = world240({ own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, 'svchost']]) });
+    deps.hostImages = images;
+    const r = await list(deps);
+    assert.strictEqual(r.verified, false, String(images && [...images]));
+  }
+});
+
+test('hostImageNames: node, electron, this process\'s own exe, and the package name and productName, lower case', () => {
+  const { hostImageNames } = require('../host/background-hosts');
+  const got = hostImageNames({ execPath: String.raw`C:\Apps\Jiandu\Jiandu.exe`, pkg: { name: 'claude-custom', productName: 'Jiandu App' } });
+  assert.deepStrictEqual([...got].sort(), ['claude-custom', 'electron', 'jiandu', 'jiandu app', 'node']);
+  const bare = hostImageNames({ execPath: '/usr/bin/node', pkg: {} });
+  assert.deepStrictEqual([...bare].sort(), ['electron', 'node']);
+  assert.deepStrictEqual([...hostImageNames({ execPath: 5, pkg: null })].sort(), ['electron', 'node']);
+});
+
+// PR #272 Miguel Y1: the session query is one more powershell.exe on every read while a dead host's file stays (for the
+// whole boot), so it runs IN PARALLEL with the window count, never before it.
+test('#240 Y1: the session query and the window count run at the same time', async () => {
+  const { deps, calls } = world240();
+  let release;
+  deps.sessions = (pids) => { calls.sessions.push(pids); return new Promise((r) => { release = r; }); };
+  const pending = list(deps);
+  await new Promise(r => setImmediate(r));
+  assert.strictEqual(calls.sessions.length, 1, 'the session query started');
+  assert.strictEqual(calls.windowCounts.length, 1, 'the window count started before the session query answered');
+  release({ own: 2, of: new Map([[2552, 0]]), names: new Map([[2552, 'svchost']]) });
+  const r = await pending;
+  assert.strictEqual(r.verified, true);
+  assert.deepStrictEqual(r.rows.map(x => x.pid), [101]);
+});
