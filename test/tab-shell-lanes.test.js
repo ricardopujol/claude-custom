@@ -335,6 +335,50 @@ test('#223: a lane with no session that an agent works in is on the strip with i
   assert.deepStrictEqual(menuKeys(h, 'notStarted'), [key('feat-a'), key('feat-b'), key('feat-c')]);
 });
 
+// PR #275 Dexter F1 (High): a lane on the strip only because an agent works there is not a tab the shell may pick by itself. A close
+// or Ctrl+Tab next to it never selects it, so it never spawns a session in the builder's worktree (the two-writers case #47 warns of).
+const builderClaim = (name, over = {}) => ({
+  agentId: `a-${name}`, agent: 'electron-pro', worktree: wt(name), also: [], fromBranch: 'develop', fromRoot: wt('dev'),
+  hostPid: 4242, hostStartedAt: '1', firstAt: 1_000_000_000 - 4 * 60000, lastAt: 1_000_000_000 - 1000, count: 3,
+  wroteAt: 1_000_000_000 - 1000, ...over,
+});
+
+test('Dexter F1: closing the selected lane next to a claim-only lane lands on develop, and starts no session in the claimed lane', async () => {
+  const claims = [builderClaim('feat-b')];
+  const h = await opened({ running: { 7701: wt('feat-a') }, occupancy: { claims: () => claims, known: () => true } });
+  await h.shell.select(key('feat-a'));
+  await flush();
+  assert.deepStrictEqual(stripKeys(h), [key('dev'), key('feat-a'), key('feat-b')], 'the setup: feat-b is on the strip by its claim alone');
+  const r = await h.shell.closeTab(key('feat-a'));
+  await flush();
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('dev'));
+  assert.ok(!h.spawns.includes(key('feat-b')), 'no session was started in the builder\'s worktree');
+});
+
+test('Dexter F1: Ctrl+Tab steps over a claim-only lane both ways, and starts no session there', async () => {
+  const claims = [builderClaim('feat-b')];
+  const h = await opened({ running: { 7701: wt('feat-a') }, occupancy: { claims: () => claims, known: () => true } });
+  await h.shell.select(key('feat-a'));
+  await flush();
+  await h.shell.next();
+  await flush();
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('dev'), 'from feat-a, past feat-b, wraps to develop');
+  await h.shell.previous();
+  await flush();
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-a'), 'and back, past feat-b again');
+  assert.ok(!h.spawns.includes(key('feat-b')));
+});
+
+test('Dexter F1: a click on the dim claim-only tab does what a click on its Lanes row did before: it selects and starts the lane', async () => {
+  const claims = [builderClaim('feat-b')];
+  const h = await opened({ occupancy: { claims: () => claims, known: () => true } });
+  await h.shell.select(key('feat-b'));
+  await flush();
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-b'));
+  assert.ok(h.spawns.includes(key('feat-b')), 'the person asked for it: same as a menu row click');
+});
+
 // --- the probe driver's two new commands (verify/probe-tab-strip-lanes.js) -------------------------
 
 test('handleProbeCommand: drag-tab needs two labels and a half; window-size needs a sane whole width', async () => {

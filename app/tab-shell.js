@@ -586,7 +586,10 @@ function createShell(deps) {
   }
 
   /** The tabs you can see (1B), in strip order, from a model. Ctrl+Tab and a close's neighbour only ever land here. */
-  const visibleOf = (m) => tabLanes.placeLanes(m, []).strip;
+  // Not a lane that is on the strip only by an agent's claim (#223): the shell never picks one by itself (a close, Ctrl+Tab, the
+  // first running tab), or it would start a session in the worktree a builder writes in (PR #275 Dexter F1). A click on its tab
+  // still selects it, as a click on its Lanes row did.
+  const visibleOf = (m) => tabLanes.placeLanes(m.map(e => (e.occupancy ? { ...e, occupancy: null } : e)), []).strip;
 
   // Lanes reopened since git last listed the worktrees: state.tabs lags them, so a prune must not take their slot (PR #227 Dexter r2 A).
   const reopenedUnlisted = new Set();
