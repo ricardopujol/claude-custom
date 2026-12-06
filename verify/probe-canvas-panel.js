@@ -256,7 +256,7 @@ async function main() {
   // 2 -----------------------------------------------------------------------------
   writePage(SID1, CLOCK);
   const docked = await waitFor(async () => { const s = await st(); return s.shown && s.slot && s.slot.width > 50 ? s : null; }, 20000, 200);
-  check('2: a page written to the session folder docks Claude\'s panel and shows it', !!docked, JSON.stringify(await st()).slice(0, 400));
+  check('2: a page written to the project\'s page folder (#175) docks Claude\'s panel and shows it', !!docked, JSON.stringify(await st()).slice(0, 400));
   const v1 = await waitFor(async () => { const i = await inspect(); return i.exists && i.visible && tickOf(i.title) !== null ? i : null; }, 15000, 200);
   check('2: a native view exists, is visible, and its page is RUNNING (the title ticks)', !!v1, JSON.stringify(await inspect()));
   if (!v1) { console.log(app.out.slice(-800)); return; }
