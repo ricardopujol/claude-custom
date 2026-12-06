@@ -84,16 +84,27 @@ const SENSITIVE_ROOTS = Object.freeze([
 ]);
 
 const BACKSLASH = String.fromCharCode(92);
-const LONG_PREFIX_UNC = new RegExp('^' + BACKSLASH.repeat(4) + '\\?' + BACKSLASH.repeat(2) + 'UNC' + BACKSLASH.repeat(2), 'i');
-const LONG_PREFIX = new RegExp('^' + BACKSLASH.repeat(4) + '\\?' + BACKSLASH.repeat(2));
+// `\\?\` (extended-length) and `\\.\` (Win32 device), with either slash in any of the three places Windows accepts one.
+const SEP = '[' + BACKSLASH.repeat(2) + '/]';
+const LONG_PREFIX_UNC = new RegExp('^' + SEP + SEP + '[?.]' + SEP + 'UNC' + SEP, 'i');
+const LONG_PREFIX = new RegExp('^' + SEP + SEP + '[?.]' + SEP);
 const ALL_BACKSLASHES = new RegExp(BACKSLASH.repeat(2), 'g');
 
-// The Windows extended-length prefix is stripped so the path underneath is the
-// thing judged: `\\?\C:\x` is `C:\x`, `\\?\UNC\srv\share` is `\\srv\share`.
+// The Windows extended-length and device prefixes are stripped so the path
+// underneath is the thing judged: `\\?\C:\x` and `\\.\C:\x` are `C:\x`,
+// `\\?\UNC\srv\share` and `\\.\UNC\srv\share` are `\\srv\share`. Left on, a
+// prefixed path reads as a four-segment UNC path that no rule knows, and
+// `\\.\C:\Users\me\x.txt` granted home (PR #274 Miguel Y1). Stripped until
+// none is left, so a doubled prefix can't hide one; a device that is not a
+// drive (`\\.\pipe\x`, `\\?\GLOBALROOT\...`) is left relative, and canon()
+// refuses it as not absolute.
 function stripLongPrefix(p) {
-  return String(p == null ? '' : p).trim()
-    .replace(LONG_PREFIX_UNC, BACKSLASH + BACKSLASH)
-    .replace(LONG_PREFIX, '');
+  let s = String(p == null ? '' : p).trim();
+  for (;;) {
+    const next = s.replace(LONG_PREFIX_UNC, BACKSLASH + BACKSLASH).replace(LONG_PREFIX, '');
+    if (next === s) return s;
+    s = next;
+  }
 }
 
 // Judge a path in ITS OWN dialect, not the host's. A POSIX path run through
@@ -138,6 +149,9 @@ function canon(p) {
 const isInside = (child, parent) => {
   const c = normSlashes(child);
   const p = normSlashes(parent);
+  // The POSIX root keeps its slash ('/' + '/' would ask for '//'), so it is named: it holds every POSIX path, and no UNC one
+  // (PR #274 Miguel G4).
+  if (p === '/') return c.startsWith('/') && !c.startsWith('//');
   return !!p && !!c && (c === p || c.startsWith(p + '/'));
 };
 

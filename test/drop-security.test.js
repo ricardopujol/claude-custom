@@ -18,7 +18,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { planDrop, isRootish } = require('../host/drop');
+const { planDrop, isRootish, isInside } = require('../host/drop');
 
 const B = String.fromCharCode(92);          // backslash
 const win = (...parts) => parts.join(B);
@@ -76,6 +76,55 @@ test('an extended-length UNC prefix is stripped before the share-root rule judge
   assert.strictEqual(isRootish(B + B + '?' + B + win('UNC', 'nas', 'public')), true);
 });
 
+// PR #274 Miguel Y1: the Win32 DEVICE prefix `\\.\` was not stripped, so `\\.\C:\Users\ricar\nope.txt` read as a four-segment UNC
+// path no rule knows and GRANTED home (handleDrop judges the raw path when realpath fails, and a missing file makes it fail). The
+// same for the forward-slash spellings `//?/` and `//./`. Every prefix form is stripped and the path underneath is judged.
+const DEVICE_PREFIXES = [B + B + '.' + B, B + B + '?' + B, '//./', '//?/'];
+test('a device or extended-length prefix in any spelling never grants home (PR #274 Y1)', () => {
+  for (const pre of DEVICE_PREFIXES) {
+    const p = planOf({ entries: [{ path: pre + win('C:', 'Users', 'ricar', 'nope.txt') }] });
+    assert.deepStrictEqual(p.dirsToAdd, [], pre + ': home must not be granted');
+    assert.strictEqual(p.refused.length, 1, pre);
+    assert.match(p.refused[0].why, /home/, pre);
+  }
+});
+
+test('a device or extended-length prefix in any spelling never grants System32 (PR #274 Y1)', () => {
+  for (const pre of DEVICE_PREFIXES) {
+    const p = planOf({ entries: [{ path: pre + win('C:', 'Windows', 'System32', 'x.dll') }] });
+    assert.deepStrictEqual(p.dirsToAdd, [], pre + ': System32 must not be granted');
+    assert.strictEqual(p.refused.length, 1, pre);
+    assert.match(p.refused[0].why, /system directory/, pre);
+  }
+});
+
+test('a device-prefixed UNC path is judged as the share it names (PR #274 Y1)', () => {
+  for (const pre of [B + B + '.' + B + 'UNC' + B, B + B + '?' + B + 'unc' + B, '//./UNC/', '//?/UNC/']) {
+    const root = planOf({ entries: [{ path: pre + win('nas', 'public', 'q4.xlsx') }] });
+    assert.deepStrictEqual(root.dirsToAdd, [], pre + ': a share root must not be granted');
+    assert.match(root.refused[0].why, /root/, pre);
+    const inside = grantsOf({ entries: [{ path: pre + win('nas', 'public', 'reports', 'q4.xlsx') }] });
+    assert.deepStrictEqual(inside, [win('', '', 'nas', 'public', 'reports')], pre + ': a folder in a share is granted by its plain name');
+  }
+});
+
+test('a device-prefixed ordinary folder is still granted, by its plain path (PR #274 Y1)', () => {
+  for (const pre of DEVICE_PREFIXES) {
+    const g = grantsOf({ entries: [{ path: pre + win('C:', 'data', 'corpus', 'a.txt') }] });
+    assert.deepStrictEqual(g, [win('C:', 'data', 'corpus')], pre);
+  }
+});
+
+test('a doubled prefix, and a device that is not a drive, are refused (PR #274 Y1, fail closed)', () => {
+  for (const path of [B + B + '?' + B + B + B + '.' + B + win('C:', 'Users', 'ricar', 'x.txt'),
+                      B + B + '?' + B + win('GLOBALROOT', 'Device', 'HarddiskVolume3', 'Users', 'x.txt'),
+                      B + B + '.' + B + win('pipe', 'x')]) {
+    const p = planOf({ entries: [{ path }] });
+    assert.deepStrictEqual(p.dirsToAdd, [], path);
+    assert.strictEqual(p.refused.length, 1, path);
+  }
+});
+
 // --- 24-2: UNC share roots ------------------------------------------------------
 
 test('a UNC share root is REFUSED, as the module already claimed', () => {
@@ -110,6 +159,18 @@ test('the POSIX filesystem root is refused (#232)', () => {
   assert.match(p.refused[0].why, /root/);
   const d = planDrop({ entries: [{ path: '/', isDirectory: true }], cwd: '/proj', home: '/home/r' });
   assert.deepStrictEqual(d.dirsToAdd, [], 'a dropped "/" folder is refused too');
+});
+
+// PR #274 Miguel G4: normSlashes('/') is '/', so isInside(x, '/') asked x.startsWith('//') and was false for every POSIX x. With
+// the project at '/', every drop got a needless grant of a folder that was already readable.
+test('the POSIX root contains every POSIX path, so a project at "/" needs no grant (PR #274 G4)', () => {
+  assert.strictEqual(isInside('/data', '/'), true);
+  assert.strictEqual(isInside('/', '/'), true);
+  assert.strictEqual(isInside('//nas/public', '/'), false, 'a UNC path is not under the POSIX root');
+  assert.strictEqual(isInside(win('C:', 'data'), '/'), false, 'nor is a drive path');
+  const p = planDrop({ entries: [{ path: '/data/a.txt' }], cwd: '/', home: '/home/r' });
+  assert.deepStrictEqual(p.dirsToAdd, []);
+  assert.deepStrictEqual(p.refused, []);
 });
 
 test('the POSIX twin is refused too', () => {
