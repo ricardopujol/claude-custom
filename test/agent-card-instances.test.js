@@ -181,7 +181,7 @@ test('A5: setRosterHtml patches through rosterPatch, keyed by data-agent and dat
   const js = read('app/renderer.js');
   assert.match(js, /window\.agentStateDisplay\.rosterPatch\(/);
   // the key now lives in agent-state-display.js rosterKeyOf (PR #275 Miguel Y1: visitor cards and the lead line are keyed too);
-  // its behaviour is tested in test/roster-visitors.test.js
+  // its behaviour (name + instance, visitor, lead line) is tested in test/roster-visitors.test.js. Not read as text here: this
+  // file is in Stryker's command and agent-state-display.js is mutated (test/stryker-config.test.js).
   assert.match(js, /const keyOf = window\.agentStateDisplay\.rosterKeyOf;/);
-  assert.match(read('app/agent-state-display.js'), /n\.dataset\.agent \+ '\|' \+ \(n\.dataset\.instance \|\| ''\)/);
 });
