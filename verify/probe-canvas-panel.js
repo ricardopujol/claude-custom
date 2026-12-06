@@ -44,7 +44,7 @@ const CANVAS_DIR = path.join(STATE_DIR, 'canvas');
 const SID1 = 'probe-canvas-one';
 const SID2 = 'probe-canvas-two';
 // #175: the page is the project's (the temp container below), in one folder keyed by it; host answers stay the session's (PR #276 H1).
-const { projectPageKey } = require(path.join(ROOT, 'host', 'canvas-store'));
+const { projectPageKey, pageSignature, WRITER_FILE } = require(path.join(ROOT, 'host', 'canvas-store'));
 const MCP_FILE = path.join(STATE_DIR, 'canvas-settings.json');
 const BROKER_NAME = 'probe-broker.invalid';
 const { createHygieneRegistry } = require('./lib/process-hygiene');
@@ -206,6 +206,8 @@ async function liveForeignHost() {
 const writePage = (sid, html) => {
   const dir = PAGE_DIR;                                   // #175: whichever session wrote it, the page is the project's
   fs.mkdirSync(dir, { recursive: true });
+  // The writer note first, as canvas_render writes it (PR #276 M1): only the writing session's tab docks the panel.
+  fs.writeFileSync(path.join(dir, WRITER_FILE), JSON.stringify({ sessionId: sid, signature: pageSignature(html) }));
   const temp = path.join(dir, `index.html.${process.pid}.tmp`);
   fs.writeFileSync(temp, html);
   fs.renameSync(temp, path.join(dir, 'index.html'));      // by rename, as the MCP tool writes it

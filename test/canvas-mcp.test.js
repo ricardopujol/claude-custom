@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./tmp-dir');
 const { createCanvasMcp, TOOLS } = require('../host/canvas-mcp');
-const { MAX_HTML_BYTES } = require('../host/canvas-store');
+const { MAX_HTML_BYTES, WRITER_FILE, writtenBy, readPage } = require('../host/canvas-store');
 
 const SID = '0f6c8a1e-3b8e-4a5b-9f0e-1d2c3b4a5f6e';
 
@@ -83,10 +83,20 @@ test('canvas_render writes the page atomically into the PROJECT\'s page folder (
   assert.ok(!out.result.isError, text(out));
   assert.match(text(out), /15 bytes/);
   assert.strictEqual(fs.readFileSync(path.join(r.pageDir(), 'index.html'), 'utf8'), '<h1>héllo</h1>');
-  assert.deepStrictEqual(fs.readdirSync(r.pageDir()), ['index.html'], 'no temp file is left behind');
+  assert.deepStrictEqual(fs.readdirSync(r.pageDir()).sort(), ['index.html', WRITER_FILE], 'no temp file is left behind');
   assert.ok(!fs.existsSync(r.dir()), 'nothing goes into the session folder');
   r.call('canvas_render', { html: '<p>two</p>' });
   assert.strictEqual(fs.readFileSync(path.join(r.pageDir(), 'index.html'), 'utf8'), '<p>two</p>', 'a second call replaces the whole page');
+});
+
+test('PR #276 Miguel M1: canvas_render notes WHICH session wrote WHICH page, so only that session\'s tab docks the panel', () => {
+  const r = rig();
+  r.call('canvas_render', { html: '<h1>héllo</h1>' });
+  assert.strictEqual(writtenBy(r.pageDir(), readPage(r.pageDir())), SID);
+  const other = '11111111-2222-3333-4444-555555555555';
+  r.point(other);
+  r.call('canvas_render', { html: '<p>the lane</p>' });
+  assert.strictEqual(writtenBy(r.pageDir(), readPage(r.pageDir())), other, 'the last writer is named');
 });
 
 test('canvas_render: exactly 1 MB is written; one byte more is refused and nothing is touched', () => {
@@ -163,6 +173,8 @@ test('PR #125 Miguel M1: a render whose write fails leaves no temp file in the p
   fs.mkdirSync(path.join(r.pageDir(), 'index.html'), { recursive: true });     // the rename onto it is refused
   const res = r.call('canvas_render', { html: '<p>x</p>' });
   assert.strictEqual(res.result.isError, true);
-  assert.deepStrictEqual(fs.readdirSync(r.pageDir()), ['index.html']);
+  // The writer note (PR #276 M1) went first and stays; it names a page that is not on disk, so it names nobody (writtenBy).
+  assert.deepStrictEqual(fs.readdirSync(r.pageDir()).sort(), ['index.html', WRITER_FILE]);
+  assert.strictEqual(writtenBy(r.pageDir(), readPage(r.pageDir())), null);
 });
 

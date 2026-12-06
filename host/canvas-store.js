@@ -72,8 +72,29 @@ function readPage(dir, { fsImpl = fs } = {}) {
   const html = buf.toString('utf8');
   const decoded = Buffer.byteLength(html);
   if (decoded > MAX_HTML_BYTES) return { status: 'toobig', bytes: decoded, signature: `${decoded}:big:${Math.floor(st.mtimeMs)}` };
-  const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12);
-  return { status: 'ok', html, bytes: buf.length, signature: `${buf.length}:${hash}` };
+  return { status: 'ok', html, bytes: buf.length, signature: pageSignature(buf) };
+}
+
+/** The signature readPage gives a readable page with these contents (a string is taken as its UTF-8 bytes). */
+function pageSignature(content) {
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+  return `${buf.length}:${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}`;
+}
+
+// PR #276 Miguel M1 / Dexter F5: every host of the project watches the one page, so "the page changed" no longer means "THIS
+// tab's Claude rendered". canvas_render writes `{ sessionId, signature }` here just before the page; a host docks the panel (and
+// counts a render) only when the page on disk is the one its own session wrote. The signature ties the note to one page, so a
+// note left by an earlier write, or by a writer that lost the race, names nobody.
+const WRITER_FILE = 'writer.json';
+
+/** The session that wrote `page` (readPage's answer for `dir`), or null when that is not known. */
+function writtenBy(dir, page, { fsImpl = fs } = {}) {
+  if (!page || page.status !== 'ok') return null;
+  try {
+    const w = JSON.parse(fsImpl.readFileSync(path.join(dir, WRITER_FILE), 'utf8'));
+    if (w === null || typeof w !== 'object' || w.signature !== page.signature || !validSessionId(w.sessionId)) return null;
+    return w.sessionId;
+  } catch { return null; }
 }
 
 const origins = (list) => [...new Set((Array.isArray(list) ? list : []).map(hostOrigin).filter(Boolean))].slice(0, MAX_HOSTS);
@@ -114,5 +135,6 @@ function setHostDecision(dir, origin, action) {
 }
 
 module.exports = {
-  validSessionId, panelDir, validPageKey, projectPageKey, projectPageDir, readPage, readHosts, setHostDecision, MAX_HTML_BYTES, MAX_HOSTS,
+  validSessionId, panelDir, validPageKey, projectPageKey, projectPageDir, readPage, pageSignature, writtenBy, WRITER_FILE, readHosts, setHostDecision,
+  MAX_HTML_BYTES, MAX_HOSTS,
 };

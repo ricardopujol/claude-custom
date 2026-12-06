@@ -29,7 +29,7 @@
 const fs = require('fs');
 const path = require('path');
 const { writeFileAtomic } = require('./atomic-write');
-const { panelDir, validSessionId, projectPageKey, projectPageDir, readPage, readHosts, setHostDecision, MAX_HTML_BYTES } = require('./canvas-store');
+const { panelDir, validSessionId, projectPageKey, projectPageDir, readPage, writtenBy, readHosts, setHostDecision, MAX_HTML_BYTES } = require('./canvas-store');
 const { isShelfEvent, artifactFromPayload, readShelf, addToShelf } = require('./canvas-shelf');
 
 // Every message type this control answers. host/control.js CONTROL_TYPES must list each, or the frame is typed into the
@@ -98,7 +98,11 @@ function createCanvasControl({ stateDir, projectRoot, getSessionId, emit, watch,
     const page = pageNow();
     if (page.signature === lastSig) return;
     lastSig = page.signature;
-    emit({ type: 'canvas', ok: true, ...meta(page, currentId()), changed: true });
+    const id = currentId();
+    // Every tab of the project is told the new page (an open panel follows it), but only the tab whose own session wrote it
+    // docks the panel and counts a render (PR #276 Miguel M1, Dexter F5): another lane's Claude did not answer THIS tab's ask.
+    const mine = id !== null && writtenBy(pageDir, page) === id;
+    emit({ type: 'canvas', ok: true, ...meta(page, id), changed: mine });
   }
 
   // The project's page folder, watched for the host's whole life (another tab of the project may write it at any time). It is

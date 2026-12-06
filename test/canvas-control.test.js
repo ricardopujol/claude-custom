@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./tmp-dir');
 const { createCanvasControl, CANVAS_TYPES } = require('../host/canvas-control');
-const { projectPageKey } = require('../host/canvas-store');
+const { projectPageKey, pageSignature, WRITER_FILE } = require('../host/canvas-store');
 
 const SID = '0f6c8a1e-3b8e-4a5b-9f0e-1d2c3b4a5f6e';
 
@@ -28,7 +28,12 @@ function rig({ sessionId = SID, stateDir = tmpDir('cc-canvas-control-'), project
   });
   const dir = (id = SID) => path.join(stateDir, 'canvas', id);                       // a session's folder: its shelf
   const pageDir = path.join(stateDir, 'canvas', projectPageKey(projectRoot));          // #175: the project's page and host answers
-  const write = (html) => { fs.mkdirSync(pageDir, { recursive: true }); fs.writeFileSync(path.join(pageDir, 'index.html'), html); };
+  // A page as canvas_render writes it: the writer file first (who wrote which page, PR #276 M1), then the page. `by` null = no writer file.
+  const write = (html, by = state.sessionId) => {
+    fs.mkdirSync(pageDir, { recursive: true });
+    if (by) fs.writeFileSync(path.join(pageDir, WRITER_FILE), JSON.stringify({ sessionId: by, signature: pageSignature(html) }));
+    fs.writeFileSync(path.join(pageDir, 'index.html'), html);
+  };
   // The watches: the page's (made with the control) and each session's shelf.
   const pageWatch = () => watchers.find(w => w.opts.dir === pageDir);
   const sessionWatches = () => watchers.filter(w => w.opts.dir !== pageDir);
@@ -176,7 +181,8 @@ test('#175: develop and a lane of one project (two hosts, two sessions) share ON
   assert.strictEqual(dev.pageDir, lane.pageDir);
   dev.write('<p>from develop</p>');
   lane.pageWatch().opts.onChange();
-  assert.strictEqual(lane.frames.at(-1).changed, true, 'the lane\'s windows are told the page changed');
+  assert.strictEqual(lane.frames.at(-1).signature, dev.control.payload().signature, 'the lane\'s windows are told the new page (live update)');
+  assert.strictEqual(lane.frames.at(-1).changed, false, 'PR #276 M1: develop\'s write never docks the lane\'s panel');
   lane.control.handle({ type: 'canvas-get' });
   assert.strictEqual(lane.frames.at(-1).html, '<p>from develop</p>');
   lane.write('<p>from the lane</p>');
@@ -185,6 +191,23 @@ test('#175: develop and a lane of one project (two hosts, two sessions) share ON
   const other = rig({ stateDir, projectRoot: path.join(stateDir, 'other-proj'), port: 3 });
   other.control.handle({ type: 'canvas-get' });
   assert.strictEqual(other.frames.at(-1).status, 'empty', 'another project has its own page');
+});
+
+test('PR #276 Miguel M1 / Dexter F5: only the host whose session wrote the page reports changed:true (docks, counts a render)', () => {
+  const stateDir = tmpDir('cc-canvas-control-');
+  const projectRoot = path.join(stateDir, 'proj');
+  const LANE = '11111111-2222-3333-4444-555555555555';
+  const dev = rig({ stateDir, projectRoot, port: 1 });
+  const lane = rig({ stateDir, projectRoot, port: 2, sessionId: LANE });
+  lane.write('<p>the lane rendered</p>');
+  dev.pageWatch().opts.onChange();
+  lane.pageWatch().opts.onChange();
+  assert.deepStrictEqual([dev.frames.at(-1).changed, lane.frames.at(-1).changed], [false, true]);
+  assert.strictEqual(dev.frames.at(-1).status, 'ok', 'develop still gets the new page, silently');
+  dev.write('<p>no writer file</p>', null);
+  dev.pageWatch().opts.onChange();
+  lane.pageWatch().opts.onChange();
+  assert.deepStrictEqual([dev.frames.at(-1).changed, lane.frames.at(-1).changed], [false, false], 'a write nobody owns docks nothing');
 });
 
 test('#175: a new session, or none yet, shows the project\'s last page at once, and that is not a change', () => {

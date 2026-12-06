@@ -27,7 +27,7 @@
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { panelDir, projectPageDir, MAX_HTML_BYTES } = require('./canvas-store');
+const { panelDir, projectPageDir, pageSignature, WRITER_FILE, MAX_HTML_BYTES } = require('./canvas-store');
 const { readShelf } = require('./canvas-shelf');
 const { writeFileAtomic } = require('./atomic-write');
 
@@ -70,17 +70,20 @@ function createCanvasMcp({ root, pointerFile } = {}) {
   // The shelf is the session's; the page is the PROJECT's (#175), named by the pointer's `page` key. A pointer with no page key
   // (an older host's) is "not ready", never a write into the session folder.
   function sessionDir() { const p = pointer(); return p ? panelDir(root, p.sessionId) : null; }
-  function pageDir() { const p = pointer(); return p ? projectPageDir(root, p.page) : null; }
 
   function render(args) {
     const html = args && typeof args === 'object' ? args.html : undefined;
     if (typeof html !== 'string') return fail('canvas_render needs `html`: the complete page, as a string.');
     const bytes = Buffer.byteLength(html);
     if (bytes > MAX_HTML_BYTES) return fail(`The page is too big (${bytes} bytes, the limit is ${MAX_HTML_BYTES}). Make it smaller: inline only what it needs.`);
-    const dir = pageDir();
+    const p = pointer();                                   // read once: the page folder and the writer come from the same pointer
+    const dir = p ? projectPageDir(root, p.page) : null;
     if (!dir) return fail('The panel is not ready yet (no session). Try again in a moment.');
     try {
       fs.mkdirSync(dir, { recursive: true });
+      // Who wrote which page, BEFORE the page (PR #276 Miguel M1): the host whose session this is docks the panel; the project's
+      // other tabs only follow the new page. Written first so the page's own change event already finds it.
+      writeFileAtomic(path.join(dir, WRITER_FILE), JSON.stringify({ sessionId: p.sessionId, signature: pageSignature(html) }));
       const file = path.join(dir, 'index.html');
       writeFileAtomic(file, html);
     } catch (err) { return fail(`Could not write the panel: ${err && err.message ? err.message : 'unknown error'}`); }
