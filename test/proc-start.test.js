@@ -365,6 +365,8 @@ test('sessionIds also returns each pid\'s image name (PR #272 Dexter M1); a line
 // PR #272 Miguel Y2: the #240 rule rests on three OS facts; this asks the REAL powershell.exe for them, on pid 4 (System:
 // session 0, a start this user can't read) and on this process. MEASURED 2026-12-06 (Raider): 4 -> session 0, name
 // 'System'; this node -> our session, name 'node'; startTimes([4]) -> Map{4 => null}. Asked again on a null (full-suite load).
+// KEEP IT IN THIS FILE, after the selfStartTime timing tests: top-level tests in one file run one after another, so its
+// powershell.exe load can never overlap their 80 ms bound. In a file of its own, --test-concurrency=2 could run it beside them.
 test('REAL powershell: pid 4 is session 0, named System, start unreadable; this process is in our session', { skip: process.platform !== 'win32', timeout: 120000 }, async () => {
   const { createExec } = require('../host/proc-start');
   const exec = createExec(30000);
