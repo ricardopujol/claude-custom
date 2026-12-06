@@ -9,8 +9,9 @@
  *   chipModel(here, { turn, now })                   the same facts as the terminal bar's chip (the banner
  *                                                    retired into it, backlog #49 + #52), or null
  *   cardLine(claims, agentName, sessionId)           the hub card's `-> worktree` line, or null
- *   visitorCards(here, { session, now })             #205: another session's agents working in this folder, as
- *                                                    this lane's roster cards ([] when none)
+ *   visitorCards(here, { session, now, query, matches })  #205: another session's agents in this folder, as this
+ *                                                    lane's roster cards ([] when none)
+ *   visitorsHtml(cards, esc) / rosterLead(counts)    their markup, and which line leads the roster's Active tab
  *   viewPayload(claims, key, { keyOf })              what main pushes to one tab's page
  *   initials(name) / minutesLabel(firstAt, now)
  *
@@ -149,14 +150,19 @@ function chipModel(here, { turn, now } = {}) {
 /**
  * #205: the agents ANOTHER session launched that work in this folder (the hub's builders, sent from develop into a lane), as
  * cards on this lane's roster. `here` is the page's payload (claims in this folder); `session` this page's own session id.
- * A writer only (a reader is not working here); one card per agent; never one of this session's own agents. The card says
- * what is known and nothing more: no branch, no clock or no launcher leaves that part out, never a guess.
+ * One card per agent; never one of this session's own agents. The card says what is known and nothing more: no branch, no
+ * clock or no launcher leaves that part out, never a guess.
+ * A reader (#81) has a card too, "reading here": the strip tags every agent here, readers included (tabOccupancy), so the
+ * roster shows the same agents (PR #275 Miguel Y4). With a search (`query` not blank) only the visitors `matches(agent)`
+ * accepts are kept, the same rule as the roster's own cards (Miguel Y2); with no matcher nothing is filtered.
  */
-const VISITOR_LEAD = 'working here';
-function visitorCards(here, { session, now } = {}) {
+const WORKING_HERE = 'working here';
+const READING_HERE = 'reading here';
+function visitorCards(here, { session, now, query, matches } = {}) {
   const mine = c => isStr(session) && c.sessionId === session;
-  return distinctAgents(here).filter(c => !isReader(c) && !mine(c)).map((c) => {
-    const parts = [VISITOR_LEAD];
+  const searching = typeof query === 'string' && query.trim() !== '' && typeof matches === 'function';
+  return distinctAgents(here).filter(c => !mine(c) && (!searching || matches(nameOf(c)) === true)).map((c) => {
+    const parts = [isReader(c) ? READING_HERE : WORKING_HERE];
     if (isStr(c.fromBranch)) parts.push(`from ${c.fromBranch}`);
     const since = minutesLabel(c.firstAt, now);
     if (since !== null) parts.push(since);
@@ -168,8 +174,43 @@ function visitorCards(here, { session, now } = {}) {
       jump: isStr(c.fromRoot)
         ? { label: isStr(c.fromBranch) ? `Jump to ${c.fromBranch}` : 'Jump to its session', root: c.fromRoot }
         : null,
+      reader: isReader(c),
     };
   });
+}
+
+/**
+ * The visitor cards' markup ('' for none). `esc` is the page's HTML escaper. Each is an `.agent-visitor`, never an `.agent`:
+ * the roster's log click, medal menu, hide and pause are for this session's own agents. `data-visitor` keys it for the
+ * roster's per-card patch (agent-state-display.js rosterKeyOf), so a repaint patches it in place.
+ */
+function visitorsHtml(cards, esc) {
+  if (!Array.isArray(cards) || typeof esc !== 'function') return '';
+  return cards.map((c) => `<div class="agent-visitor${c.reader === true ? ' reading' : ''}" data-visitor="${esc(c.agentId)}" title="${esc(`${c.agent} · ${c.line}`)}">` +
+    `<div class="agent-visitor-face">${esc(c.initials)}</div>` +
+    `<div class="meta"><div class="name"><span class="name-big">${esc(c.agent)}</span></div>` +
+    `<div class="state">${esc(c.line)}</div>` +
+    (c.jump ? `<button type="button" class="agent-visitor-jump" data-where-root="${esc(c.jump.root)}">${esc(c.jump.label)}</button>` : '') +
+    `</div></div>`).join('');
+}
+
+/**
+ * Which line leads the roster's Active tab, before the visitor cards (renderer.js renderRoster; PR #275 Miguel Y1-Y3):
+ *   'empty'       this session has no agents and nobody visits: the "No agents yet" line
+ *   'noMatch'     a search hides every card, own and visitor
+ *   'hiddenNote'  a search matches only hidden own cards: say so (any matching visitor follows)
+ *   'asleep'      every own agent is asleep and hidden, and nobody visits
+ *   'cards'       the own cards shown
+ *   null          only the visitors: no line over them ("No agents yet" or "every agent here is asleep" would be false)
+ * A visitor is never hidden by the asleep+hidden toggle: it is working. Counts that are not whole numbers are zero.
+ */
+const count = n => (Number.isInteger(n) && n > 0 ? n : 0);
+function rosterLead({ ownCount, shownCount, searching, hiddenMatches, visitorsShown, visitorsAll } = {}) {
+  const visitors = count(visitorsShown) > 0;
+  if (count(ownCount) === 0) return visitors ? null : count(visitorsAll) > 0 ? 'noMatch' : 'empty';
+  if (count(shownCount) > 0) return 'cards';
+  if (searching === true) return count(hiddenMatches) > 0 ? 'hiddenNote' : visitors ? null : 'noMatch';
+  return visitors ? null : 'asleep';
 }
 
 // A windows-folder comparison good enough for "the same worktree twice" on a card, where the page has no
@@ -224,7 +265,7 @@ function viewPayload(claims, key, { keyOf = identity } = {}) {
   };
 }
 
-const api = { initials, minutesLabel, tabOccupancy, bannerModel, chipModel, cardLine, visitorCards, viewPayload, TAGS_MAX, OWN_WRITING };
+const api = { initials, minutesLabel, tabOccupancy, bannerModel, chipModel, cardLine, visitorCards, visitorsHtml, rosterLead, viewPayload, TAGS_MAX, OWN_WRITING };
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = api;

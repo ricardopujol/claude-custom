@@ -4319,7 +4319,8 @@ if (new URLSearchParams(location.search).get('probe') === '1') {
         return JSON.stringify({ ok: true });
       case 'occClick': {
         const el = { type: occupancyEls.confirm.querySelector('#occupancy-type'), wait: occupancyEls.confirm.querySelector('#occupancy-wait'),
-          jump: barEls.chips.querySelector('button.bar-chip'), where: document.querySelector('.agent-where') }[a.target];
+          jump: barEls.chips.querySelector('button.bar-chip'), where: document.querySelector('.agent-where'),
+          visitorJump: document.querySelector('.agent-visitor-jump') }[a.target];
         const hiddenAnswer = (a.target === 'type' || a.target === 'wait') && occupancyEls.confirm.hidden;
         if (!el || el.hidden || hiddenAnswer) return JSON.stringify({ ok: false, error: `nothing to click for ${a.target}` });
         el.click();
@@ -5924,10 +5925,8 @@ function setRosterHtml(html) {
   const freshNodes = [...stage.childNodes];
   const freshHtml = freshNodes.map(n => (n.nodeType === 1 ? n.outerHTML : n.textContent));
   const oldNodes = [...agentsEl.childNodes];
-  // #205: a visitor card (another session's agent working here) has a key of its own, so it never forces the whole roster to be swapped.
-  const keyOf = n => (n.nodeType !== 1 || !n.dataset ? null
-    : n.dataset.agent ? n.dataset.agent + '|' + (n.dataset.instance || '')
-      : n.dataset.visitor ? 'visitor|' + n.dataset.visitor : null);
+  // Own cards, #205's visitor cards and the lead line each have a key (app/agent-state-display.js rosterKeyOf, PR #275 Miguel Y1).
+  const keyOf = window.agentStateDisplay.rosterKeyOf;
   const patch = window.agentStateDisplay.rosterPatch(oldNodes.map(n => ({ key: keyOf(n), html: paintedCardHtml.get(n) })),
     freshNodes.map((n, i) => ({ key: keyOf(n), html: freshHtml[i] })));
   if (!patch.full) { patchRosterCards(oldNodes, freshNodes, freshHtml, patch.replace); return; }
@@ -6068,28 +6067,21 @@ function occupancyWhereHtml(agent) {
     `${escapeHtml(line.text)}${line.plus > 0 ? `<span class="agent-where-plus">+${line.plus}</span>` : ''}</button>`;
 }
 // Delegated on the document, not added to the roster's one card-click handler (which is pinned as the ONLY
-// handler that opens a log); a button inside a card is never a card click anyway.
+// handler that opens a log); a button inside a card is never a card click anyway. The hub card's `-> worktree` line and a
+// visitor card's Jump (#205) go the same way. They keep two classes: the probe's read of `.agent-where` asks for its `.agent`.
 document.addEventListener('click', (e) => {
-  const b = e.target.closest && e.target.closest('.agent-where');
+  const b = e.target.closest && e.target.closest('.agent-where, .agent-visitor-jump');
   if (b && b.dataset.whereRoot) jumpToFolder(b.dataset.whereRoot).then(() => {}, () => {});
 });
 
-// #205: the agents ANOTHER session launched that work in this folder (the hub's builders, sent from develop into this lane), as
-// cards after this session's own. Not `.agent` cards: their log, medals, hide and pause belong to the session that launched them,
-// so this roster's card controls never see them. Jump goes to that session (app/occupancy-display.js visitorCards decides).
-function visitorsHtml() {
-  const cards = window.occupancyDisplay ? window.occupancyDisplay.visitorCards(occupancy.here, { session: occupancy.session, now: Date.now() }) : [];
-  return cards.map((c) => `<div class="agent-visitor" data-visitor="${escapeHtml(c.agentId)}" title="${escapeHtml(`${c.agent} · ${c.line}`)}">` +
-    `<div class="agent-visitor-face">${escapeHtml(c.initials)}</div>` +
-    `<div class="meta"><div class="name"><span class="name-big">${escapeHtml(c.agent)}</span></div>` +
-    `<div class="state">${escapeHtml(c.line)}</div>` +
-    (c.jump ? `<button type="button" class="agent-visitor-jump" data-where-root="${escapeHtml(c.jump.root)}">${escapeHtml(c.jump.label)}</button>` : '') +
-    `</div></div>`).join('');
+// #205: the agents ANOTHER session launched that are in this folder (the hub's builders, sent from develop into this lane), as
+// cards after this session's own, filtered by the roster's search like its own cards. Every decision and the markup are in
+// app/occupancy-display.js (visitorCards, visitorsHtml, rosterLead); this only reads the page's state.
+function rosterVisitorCards({ all = false } = {}) {
+  if (!window.occupancyDisplay) return [];
+  return window.occupancyDisplay.visitorCards(occupancy.here, all ? { session: occupancy.session, now: Date.now() }
+    : { session: occupancy.session, now: Date.now(), query: rosterQuery, matches: rosterMatches });
 }
-document.addEventListener('click', (e) => {
-  const b = e.target.closest && e.target.closest('.agent-visitor-jump');
-  if (b && b.dataset.whereRoot) jumpToFolder(b.dataset.whereRoot).then(() => {}, () => {});
-});
 // The probe's read of the visitor cards as painted (verify/probe-worktree-occupancy.js).
 function occStateVisitors() {
   return [...document.querySelectorAll('.agent-visitor')].map(v => ({
@@ -6436,10 +6428,20 @@ function renderRoster() {
     return;
   }
 
+  // #205: another session's agents in this folder, and which line leads them (app/occupancy-display.js rosterLead, PR #275
+  // Miguel Y1-Y3): never "No agents yet" or "every agent here is asleep" over a visitor, and the hide toggle never hides one.
+  const visitorsShown = rosterVisitorCards();
+  const visitorsAll = searching ? rosterVisitorCards({ all: true }).length : visitorsShown.length;
+  const visitorsTail = window.occupancyDisplay ? window.occupancyDisplay.visitorsHtml(visitorsShown, escapeHtml) : '';
+  const leadOf = (counts) => window.occupancyDisplay.rosterLead({ ...counts, searching, visitorsShown: visitorsShown.length, visitorsAll });
+  const noMatchHtml = () => `<div class="empty">${escapeHtml(window.rosterSearchDisplay.emptyMessage(activeRosterTab, rosterQuery))}</div>`;
+
   if (roster.size === 0 && !exRow) {
     // Three different situations, not one sentence. "No agents yet" is a
     // positive claim about history and must not be made on a read that failed.
-    paintAgents(`<div class="empty">${escapeHtml(rosterEmptyState(roster.size, agentStats, lastAgentStatsPayload))}</div>` + visitorsHtml());
+    const lead = leadOf({ ownCount: 0 });
+    paintAgents((lead === 'empty' ? `<div class="empty">${escapeHtml(rosterEmptyState(roster.size, agentStats, lastAgentStatsPayload))}</div>`
+      : lead === 'noMatch' ? noMatchHtml() : '') + visitorsTail);
     return;
   }
   // Active agents first, then alphabetical, so the thing you care about is at
@@ -6466,14 +6468,11 @@ function renderRoster() {
   showBtnEl.hidden = nHidden === 0;
   showBtnEl.textContent = showHiddenAgents ? `hide hidden (${nHidden})`
     : `show hidden (${nHidden}${hiddenMatches.length ? `, ${hiddenMatches.length} match` : ''})`;
-  if (searching && shown.length === 0) {
-    if (hiddenMatches.length > 0) paintAgents(hiddenNote); else noMatch();
-    return;
-  }
-  if (shown.length === 0) {
-    // True only because awake rows are always in `shown`: what is left is
-    // sleeping AND hidden.
-    paintAgents('<div class="empty">Every agent here is asleep and hidden.</div>');
+  const lead = leadOf({ ownCount: rows.length, shownCount: shown.length, hiddenMatches: hiddenMatches.length });
+  if (lead !== 'cards') {
+    // True only because awake rows are always in `shown`: an 'asleep' lead means what is left is sleeping AND hidden.
+    paintAgents((lead === 'hiddenNote' ? hiddenNote : lead === 'noMatch' ? noMatchHtml()
+      : lead === 'asleep' ? '<div class="empty">Every agent here is asleep and hidden.</div>' : '') + visitorsTail);
     return;
   }
 
@@ -6481,7 +6480,7 @@ function renderRoster() {
   // and search filters, which stay per agent name: every card of a name carries the same data-agent, so a medal, a hide or a pause
   // on one card is the name's (the open question's default).
   paintAgents(shown.flatMap((r) => window.agentStateDisplay.instanceRows(r)).map((r) => (r.explainer ? explainerCardHtml(false) : activeCardHtml(r, counts))).join('') +
-    visitorsHtml());
+    visitorsTail);
 }
 
 // One card on the Active tab: a name's, or one instance's (#142 b). Out of renderRoster, which was long past readable (PR #239

@@ -19,7 +19,7 @@
  *   3  the strip: feat/a's tab has the hatched edge (stripes, 4px, NOT animated) and the agent's initials;
  *      the other tabs have neither; the hover names the agent, its launcher and the minutes. feat/a runs NO session
  *      here: its tab is on the strip because the agent works there (#223; the 1B strip had made it a menu row)
- *   5b feat/a's own roster lists the agent develop sent there, as a visitor card with Jump to develop (#205)
+ *   5 (#205) feat/a's own roster lists the agent develop sent there, as a visitor card; its Jump selects develop
  *   4  the hub: the launching session's roster card for that agent says `-> feat-a`; a click on it selects
  *      feat/a's tab
  *   5  the worktree's window: the terminal bar's occupancy chip (#47's banner folded into it, PR for #49 + #52)
@@ -302,6 +302,20 @@ async function main() {
       && visiting[0].jump === 'Jump to develop', JSON.stringify(visiting));
   await sleep(400);
   await shoot(app, '2-chip');
+  if (visiting) {
+    // its Jump selects develop (PR #275 Miguel G3); then back to feat/a through the hub card, as step 4 did
+    const selectedLabel = async () => {
+      const st = await stateOf(app);
+      const t = Array.isArray(st && st.stripDom) ? st.stripDom.find(x => x.selected) : null;
+      return t ? t.label : null;
+    };
+    const pressed = await view(app, 'occClick', { target: 'visitorJump' });
+    const onDev = await waitFor(async () => ((await selectedLabel()) === 'develop' ? true : null), 20000);
+    check('5 (#205): ...and a press on that Jump selects develop', !!pressed.ok && !!onDev, JSON.stringify(pressed));
+    await view(app, 'occClick', { target: 'where' });
+    const back = await waitFor(async () => ((await selectedLabel()) === 'feat/a' ? true : null), 20000);
+    check('5 (#205): ...and the hub card brings feat/a back for the next steps', !!back);
+  }
 
   // 6 -----------------------------------------------------------------------------
   await view(app, 'occKey', { data: 'zq1' });

@@ -229,35 +229,21 @@ test('the driver\'s state reads the strip\'s occupancy as painted', () => {
 });
 
 // --- #205: another session's agents working in this lane are on this lane's roster ----------------------------
+// The behaviour is tested where it lives: test/occupancy-display.test.js (visitorCards, rosterLead), test/roster-visitors.test.js
+// (jsdom: the markup, the keys, focus across a repaint) and verify/probe-worktree-occupancy.js (a real window). This pins only
+// that the page calls those pieces, and not a hand-rolled copy of them.
 
-function fnBody(src, name) {
-  const at = src.indexOf(`function ${name}(`);
-  assert.ok(at !== -1, `renderer has ${name}`);
-  const open = src.indexOf('{', at);
-  let depth = 0;
-  for (let i = open; i < src.length; i++) {
-    if (src[i] === '{') depth++;
-    else if (src[i] === '}' && --depth === 0) return src.slice(at, i + 1);
-  }
-  throw new Error(`${name} never closes`);
-}
-
-test('#205: the roster draws a visitor card for each agent another session launched that works here, from the page\'s own claims', () => {
-  const html = fnBody(RENDERER, 'visitorsHtml');
-  assert.match(html, /occupancyDisplay\.visitorCards\(occupancy\.here, \{ session: occupancy\.session, now: Date\.now\(\) \}\)/);
-  // NOT an `.agent` card: the roster's log click, medal menu and hide controls are for this session's own agents
-  assert.match(html, /class="agent-visitor"/);
-  assert.doesNotMatch(html, /class="agent[" ]/);
-  assert.match(html, /escapeHtml\(/);
-  const roster = fnBody(RENDERER, 'renderRoster');
-  // on the Active tab, both when this session has no agents of its own and after its own cards
-  assert.ok((roster.match(/visitorsHtml\(\)/g) || []).length >= 2, 'the empty branch and the cards branch both add the visitors');
-  // a click on its Jump goes where the hub card's line goes
-  assert.match(RENDERER, /closest\('\.agent-visitor-jump'\)[\s\S]{0,200}jumpToFolder\(/);
+test('#205: the page builds the visitors, the lead line and the roster keys from the display modules', () => {
+  assert.match(RENDERER, /window\.occupancyDisplay\.visitorCards\(occupancy\.here, /);
+  assert.match(RENDERER, /query: rosterQuery, matches: rosterMatches/);
+  assert.match(RENDERER, /window\.occupancyDisplay\.visitorsHtml\(visitorsShown, escapeHtml\)/);
+  assert.match(RENDERER, /window\.occupancyDisplay\.rosterLead\(/);
+  assert.match(RENDERER, /const keyOf = window\.agentStateDisplay\.rosterKeyOf;/);
+  assert.match(RENDERER, /closest\('\.agent-where, \.agent-visitor-jump'\)/);
   assert.match(HTML, /\.agent-visitor \{/);
 });
 
-test('#205: the probe reads the visitor cards as painted', () => {
-  assert.match(fnBody(RENDERER, 'occStateVisitors'), /querySelectorAll\('\.agent-visitor'\)/);
+test('#205: the probe reads the visitor cards as painted, and can press a visitor\'s Jump', () => {
   assert.match(RENDERER, /visitors: occStateVisitors\(\)/);
+  assert.match(RENDERER, /visitorJump: document\.querySelector\('\.agent-visitor-jump'\)/);
 });

@@ -201,13 +201,12 @@ test('visitorCards: an agent from another session working here is one card: name
   const cards = D.visitorCards([claim()], { session: 'LANE', now: NOW });
   assert.deepStrictEqual(cards, [{
     agentId: 'a1', agent: 'electron-pro', initials: 'EP', line: 'working here · from develop · 4 min',
-    jump: { label: 'Jump to develop', root: 'C:/p/dev' },
+    jump: { label: 'Jump to develop', root: 'C:/p/dev' }, reader: false,
   }]);
 });
 
-test('visitorCards: this page\'s own session\'s agents, readers, junk and nothing in are no cards (never an empty card)', () => {
+test('visitorCards: this page\'s own session\'s agents, junk and nothing in are no cards (never an empty card)', () => {
   assert.deepStrictEqual(D.visitorCards([claim({ sessionId: 'LANE' })], { session: 'LANE', now: NOW }), []);
-  assert.deepStrictEqual(D.visitorCards([claim({ role: 'reader' })], { session: 'LANE', now: NOW }), []);
   assert.deepStrictEqual(D.visitorCards([null, 7, { agentId: 'x' }], { session: 'LANE', now: NOW }), []);
   assert.deepStrictEqual(D.visitorCards(undefined, {}), []);
 });
@@ -219,8 +218,58 @@ test('visitorCards: one agent once however many claims name it, in arrival order
     claim({ agentId: 'c', agent: null, fromBranch: null, fromRoot: null, firstAt: null }),
   ], { session: 'LANE', now: NOW });
   assert.deepStrictEqual(cards.map(c => c.agentId), ['c', 'a', 'b']);
-  assert.deepStrictEqual(cards[0], { agentId: 'c', agent: 'an agent', initials: 'AA', line: 'working here', jump: null });
+  assert.deepStrictEqual(cards[0], { agentId: 'c', agent: 'an agent', initials: 'AA', line: 'working here', jump: null, reader: false });
   assert.strictEqual(cards[1].line, 'working here · from develop · 9 min');
+});
+
+// PR #275 Miguel Y4 + G1: the strip counts a reader (tabOccupancy gives it a tag), so the roster shows it too, with its own words.
+test('visitorCards: a reader (a read-only side session\'s agent) is a card that says "reading here"; a writer says "working here"', () => {
+  const cards = D.visitorCards([claim({ agentId: 'w' }), claim({ agentId: 'r', agent: 'Explore', role: 'reader', firstAt: NOW - MIN })], { session: 'LANE', now: NOW });
+  assert.deepStrictEqual(cards.map(c => [c.agentId, c.line, c.reader]), [
+    ['w', 'working here · from develop · 4 min', false],
+    ['r', 'reading here · from develop · 1 min', true],
+  ]);
+});
+
+test('visitorCards: the strip and the roster agree: every agent tabOccupancy tags on this tab has a card (one rule for "an agent is here")', () => {
+  const claims = [claim({ agentId: 'w' }), claim({ agentId: 'r', role: 'reader' }), claim({ agentId: 'x', agent: 'x', worktree: 'C:/p/other' })];
+  const here = claims.filter(c => key(c.worktree) === 'c:/p/feat-x');
+  assert.strictEqual(D.visitorCards(here, { session: 'LANE', now: NOW }).length, occ(claims).tags.length);
+});
+
+// PR #275 Miguel Y2: a search filters the visitors by the same rule as the roster's own cards, and only when there is a query.
+test('visitorCards: with a search, only the visitors the matcher accepts; with no search (or a blank one) every visitor', () => {
+  const claims = [claim({ agentId: 'a', agent: 'electron-pro' }), claim({ agentId: 'b', agent: 'logic-reviewer' })];
+  const matches = (agent) => agent.includes('logic');
+  assert.deepStrictEqual(D.visitorCards(claims, { session: 'LANE', now: NOW, query: 'logic', matches }).map(c => c.agentId), ['b']);
+  assert.deepStrictEqual(D.visitorCards(claims, { session: 'LANE', now: NOW, query: '  ', matches }).map(c => c.agentId), ['a', 'b']);
+  assert.deepStrictEqual(D.visitorCards(claims, { session: 'LANE', now: NOW, query: 'logic' }).map(c => c.agentId), ['a', 'b'], 'no matcher: no filter, never "nothing"');
+});
+
+// PR #275 Miguel Y1 + Y2 + Y3: which line leads the Active tab, for each branch of renderer.js renderRoster.
+test('rosterLead: no own cards: the visitors alone (no "No agents yet" over an agent); a search that hides every visitor says no match', () => {
+  assert.strictEqual(D.rosterLead({ ownCount: 0, visitorsShown: 1, visitorsAll: 1 }), null);
+  assert.strictEqual(D.rosterLead({ ownCount: 0, searching: true, visitorsShown: 0, visitorsAll: 1 }), 'noMatch');
+  assert.strictEqual(D.rosterLead({ ownCount: 0, visitorsShown: 0, visitorsAll: 0 }), 'empty');
+});
+
+test('rosterLead: a search that matches no own card still shows the visitors it matches, after the hidden-match note when there is one', () => {
+  assert.strictEqual(D.rosterLead({ ownCount: 2, searching: true, shownCount: 0, hiddenMatches: 0, visitorsShown: 1, visitorsAll: 1 }), null);
+  assert.strictEqual(D.rosterLead({ ownCount: 2, searching: true, shownCount: 0, hiddenMatches: 1, visitorsShown: 1, visitorsAll: 1 }), 'hiddenNote');
+  assert.strictEqual(D.rosterLead({ ownCount: 2, searching: true, shownCount: 0, hiddenMatches: 1, visitorsShown: 0, visitorsAll: 1 }), 'hiddenNote');
+  assert.strictEqual(D.rosterLead({ ownCount: 2, searching: true, shownCount: 0, hiddenMatches: 0, visitorsShown: 0, visitorsAll: 1 }), 'noMatch');
+});
+
+test('rosterLead: every own agent asleep and hidden never hides a visitor (it is working), and never says "every agent here" over one', () => {
+  assert.strictEqual(D.rosterLead({ ownCount: 2, shownCount: 0, visitorsShown: 1, visitorsAll: 1 }), null);
+  assert.strictEqual(D.rosterLead({ ownCount: 2, shownCount: 0, visitorsShown: 0, visitorsAll: 0 }), 'asleep');
+  assert.strictEqual(D.rosterLead({ ownCount: 2, shownCount: 1, visitorsShown: 1, visitorsAll: 1 }), 'cards');
+  assert.strictEqual(D.rosterLead({ ownCount: 2, searching: true, shownCount: 1, visitorsShown: 0, visitorsAll: 1 }), 'cards');
+});
+
+test('rosterLead: junk counts are zero, never a confident number', () => {
+  assert.strictEqual(D.rosterLead({ ownCount: null, visitorsShown: '1', visitorsAll: NaN }), 'empty');
+  assert.strictEqual(D.rosterLead(), 'empty');
 });
 
 test('visitorCards: a page that does not know its own session yet still shows the visitor (a claim in this folder is never its own launch)', () => {
