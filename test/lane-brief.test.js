@@ -8,6 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
 const { briefCandidates, hasLiveBrief, briefSlug } = require('../host/lane-brief');
+const { tmpDir } = require('./tmp-dir');
 
 const DEV = path.join('C:', 'p', 'proj', 'dev');
 const WT = path.join('C:', 'p', 'proj', 'feat-x');
@@ -61,13 +62,10 @@ test('hasLiveBrief: a dev folder that cannot be listed is "not known" (null), so
 
 test('hasLiveBrief on the real disk: a temp project with and without a brief', () => {
   const fs = require('fs');
-  const os = require('os');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-lane-brief-'));
-  try {
-    const dev = path.join(root, 'proj', 'dev');
-    fs.mkdirSync(path.join(dev, 'documentation', 'handoffs'), { recursive: true });
-    assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/y', tempDir: root }), false);
-    fs.writeFileSync(path.join(dev, 'documentation', 'handoffs', 'CURRENT-feat-y.md'), '# brief');
-    assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/y', tempDir: root }), true);
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
+  const root = tmpDir('cc-lane-brief-');                  // cleans itself up (test/tmp-dir.js)
+  const dev = path.join(root, 'proj', 'dev');
+  fs.mkdirSync(path.join(dev, 'documentation', 'handoffs'), { recursive: true });
+  assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/y', tempDir: root }), false);
+  fs.writeFileSync(path.join(dev, 'documentation', 'handoffs', 'CURRENT-feat-y.md'), '# brief');
+  assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/y', tempDir: root }), true);
 });
