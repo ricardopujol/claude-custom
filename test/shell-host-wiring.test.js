@@ -103,7 +103,8 @@ test('main.js: the probe driver clicks the menu a person gets, and a tab\'s x wi
 test('main.js: the probe driver clicks the strip alert\'s Stop button with a real input event, and the state says whether it is drawn (#129)', () => {
   const drv = MAIN.slice(MAIN.indexOf('function createProbeApi('), MAIN.indexOf('async mouseMove('));
   assert.match(drv, /async stopClick\(\) \{ return stripStopClick\(\); \}/);
-  assert.match(drv, /const stripStopClick = async \(\) => \{[\s\S]*?querySelector\('#strip-alert \.stop'\)[\s\S]*?sendInputEvent\(\{ type: 'mouseDown', \.\.\.base \}\)/);
+  assert.match(drv, /const stripStopClick = async \(\) => \{[\s\S]*?querySelector\('#strip-alert \.stop'\)[\s\S]*?return clickAt\(rect, \[\]\);/);
+  assert.match(drv, /const clickAt = \(rect, modifiers\) => \{[\s\S]*?sendInputEvent\(\{ type: 'mouseDown', \.\.\.base \}\)/, 'clickAt is a real input event');
   assert.match(drv, /stop: !!document\.querySelector\('#strip-alert \.stop'\)/, 'stripChrome says if the offer is drawn');
 });
 

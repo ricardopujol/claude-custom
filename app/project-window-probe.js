@@ -112,26 +112,26 @@ function createProbeApi(pw) {
     const e = pw.tabShell.model().find((x) => x.label === label);
     return e ? e.key : null;
   };
-  // A real left click in the strip page on the tab labelled `label` (its x when `onX`): its position is read from the DOM and the
-  // click is an input event, so the page's own handler decides what to ask main.
-  const stripClick = async (label, onX, modifiers) => {
-    const rect = JSON.parse(await pw.win.webContents.executeJavaScript(
-      `JSON.stringify((() => { const t = [...document.querySelectorAll('#tabs .tab')].find(n => (n.querySelector('.label') || {}).textContent === ${JSON.stringify(label)}); const n = t && ${onX ? "t.querySelector('.x')" : 't'}; if (!n) return null; const r = n.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })())`));
-    if (!rect) return { ok: false, error: onX ? `no close button on a tab labelled ${label}` : `no tab labelled ${label}` };
+  // A real left click at `rect` in the strip page: an input event, so the page's own handler decides what to ask main.
+  const clickAt = (rect, modifiers) => {
     const base = { x: rect.x, y: rect.y, button: 'left', clickCount: 1, modifiers };
     pw.win.webContents.sendInputEvent({ type: 'mouseDown', ...base });
     pw.win.webContents.sendInputEvent({ type: 'mouseUp', ...base });
     return { ok: true };
+  };
+  // A real left click in the strip page on the tab labelled `label` (its x when `onX`), its position read from the DOM.
+  const stripClick = async (label, onX, modifiers) => {
+    const rect = JSON.parse(await pw.win.webContents.executeJavaScript(
+      `JSON.stringify((() => { const t = [...document.querySelectorAll('#tabs .tab')].find(n => (n.querySelector('.label') || {}).textContent === ${JSON.stringify(label)}); const n = t && ${onX ? "t.querySelector('.x')" : 't'}; if (!n) return null; const r = n.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })())`));
+    if (!rect) return { ok: false, error: onX ? `no close button on a tab labelled ${label}` : `no tab labelled ${label}` };
+    return clickAt(rect, modifiers);
   };
   // #129: a real click on the Stop button in the strip's alert line (a tab kept because its host wouldn't end), read from the DOM.
   const stripStopClick = async () => {
     const rect = JSON.parse(await pw.win.webContents.executeJavaScript(
       "JSON.stringify((() => { const n = document.querySelector('#strip-alert .stop'); if (!n) return null; const r = n.getBoundingClientRect(); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) }; })())"));
     if (!rect) return { ok: false, error: 'no Stop button in the strip' };
-    const base = { x: rect.x, y: rect.y, button: 'left', clickCount: 1, modifiers: [] };
-    pw.win.webContents.sendInputEvent({ type: 'mouseDown', ...base });
-    pw.win.webContents.sendInputEvent({ type: 'mouseUp', ...base });
-    return { ok: true };
+    return clickAt(rect, []);
   };
   const api = {
     async state() {
