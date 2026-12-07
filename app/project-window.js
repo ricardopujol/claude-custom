@@ -709,15 +709,19 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
   // --- Claude's panel (BACKLOG #71) -------------------------------------------------------------
   // One sealed WebContentsView per tab, laid over the dock panel's body (app/canvas-views.js). The tab's page is the trusted
   // controller: it says when to show, where, and with which page, and relays the person's answer about a host.
-  const canvasViews = createCanvasViews({
-    WebContentsView, session,
-    resolveHost: canvasProbeResolve,
+  // How a tab's child view (Claude's panel, the Preview) sits in this window: the same four for both.
+  const childViewHost = {
     addChild: (v) => win.contentView.addChildView(v),
     removeChild: (v) => win.contentView.removeChildView(v),
     ownerBounds: (owner) => { for (const v of liveViews) { if (v.webContents === owner) return v.getBounds(); } return null; },
-    preloadPath: path.join(__dirname, 'canvas-panel-preload.js'),
-    // a panel made for a tab that is not the selected one must start hidden (a setOwnerVisible that came before it can't be replayed)
+    // a view made for a tab that is not the selected one must start hidden (a setOwnerVisible that came before it can't be replayed)
     isOwnerVisible: (owner) => { const sel = selectedView(); return !!sel && sel.webContents === owner; },
+  };
+  const canvasViews = createCanvasViews({
+    WebContentsView, session,
+    resolveHost: canvasProbeResolve,
+    ...childViewHost,
+    preloadPath: path.join(__dirname, 'canvas-panel-preload.js'),
     ask: (owner, origin) => new Promise((resolve) => {
       if (owner.isDestroyed()) { resolve('deny'); return; }
       const id = nextCanvasAskId();
@@ -741,10 +745,7 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
   };
   const previewViews = createPreviewViews({
     WebContentsView, session,
-    addChild: (v) => win.contentView.addChildView(v),
-    removeChild: (v) => win.contentView.removeChildView(v),
-    ownerBounds: (owner) => { for (const v of liveViews) { if (v.webContents === owner) return v.getBounds(); } return null; },
-    isOwnerVisible: (owner) => { const sel = selectedView(); return !!sel && sel.webContents === owner; },
+    ...childViewHost,
     keyOf: previewKeyOf,
     onEvent: (owner, ev) => { if (!owner.isDestroyed()) owner.send('preview:event', ev); },
     openUrl: (url) => openInBrowser(url, 'Preview'),
