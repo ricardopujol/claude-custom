@@ -291,7 +291,8 @@ test('setCue drives the taskbar flash from cueFlash, and focus stops it (BACKLOG
 test('the screenshot path captures the SELECTED view and the strip beside it', () => {
   assert.match(MAIN, /capture\(sel\.webContents, outFile\)/);
   assert.match(MAIN, /capture\(win\.webContents, stripFileFor\(outFile\)\)/);
-  assert.match(MAIN, /const stripFileFor = \(file\) => file\.replace\(/);
+  // the capture and the strip's file name live in app/main-probes.js (behaviour: test/main-probes.test.js)
+  assert.match(MAIN, /const \{ capture, stripFileFor, startVaultProbe, homeProbeApi \} = require\('\.\/main-probes'\);/);
 });
 
 test('the notification click goes to the tab that raised it', () => {

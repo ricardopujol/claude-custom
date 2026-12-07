@@ -196,13 +196,30 @@ test('the tool belt hook stays cheap to start: it requires only the loadout core
   assert.deepStrictEqual(requires, ['./loadout', './payload-contract', 'fs', 'path']);
 });
 
-test('main.js still depends on createVault never throwing, and says so', () => {
+// Moved here from test/bridge-contract.test.js and test/project-layout-store.test.js with main's two factories (app/project-records.js
+// secretsMaker / layoutStoreMaker): project-records.js is mutated, so its text is read only here. Behaviour: test/project-records-makers.test.js.
+test('main\'s secrets factory gives the secret service a project, or the whole scope reverts (Miguel, PR #40, B1)', () => {
+  const src = read('app/project-records.js').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const at = src.indexOf('createSecretService(');
+  assert.ok(at !== -1, 'project-records.js must construct the secret service');
+  const head = src.slice(at, src.indexOf('});', at) + 3);
+  assert.match(head, /project: STATE_ROOT/,
+    "createSecretService must be given the window's own project's state root -- without it every secret is shared");
+  assert.match(head, /scopes: \[PROJECT_ROOT, LAUNCH_CWD\]/,
+    'older entries stay visible: scoped to the project root or the launch folder');
+});
+
+test('main\'s layout-store factory gives the store the same foreign-folder guard for reading that prepare gives for writing', () => {
+  assert.match(read('app/project-records.js'), /createProjectLayoutStore\(\{[\s\S]{0,300}usable: \(\) => lookDirState\(STATE_ROOT, fs\) !== 'foreign'/);
+});
+
+test('main\'s secrets factory still depends on createVault never throwing, and says so', () => {
   // The invariant G3 moved: `createVault` constructs for ANY bytes on disk,
-  // because main.js does not wrap it and a throw there means no window opens.
+  // because the call does not wrap it and a throw there means no window opens.
   // Pinned as behaviour in test/vault-damaged-path.test.js over 18 byte shapes;
   // pinned as a STATED dependency here, so the next person to add a throw to
-  // `load()` finds the reason rather than the crash.
-  const main = read('app/main.js');
+  // `load()` finds the reason rather than the crash. The call is main's factory, made in app/project-records.js (secretsMaker).
+  const main = read('app/project-records.js');
   assert.match(main, /CONSTRUCTS FOR ANY BYTES ON DISK/,
     'the call site must name the invariant it depends on');
   assert.ok(!/try\s*\{[\s\S]{0,200}createVault\(/.test(main),
