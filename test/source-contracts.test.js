@@ -34,6 +34,7 @@
  * file exists and is NOT in the command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -160,7 +161,7 @@ test('host.js wires the tool belt: the hook, the handshake and both control type
 });
 
 test('renderer.js wires the tool belt: hello seeds it, loadout frames update it, only <button>s act (BACKLOG #17)', () => {
-  const r = read('app/renderer.js');
+  const r = rendererSource();
   assert.match(r, /loadoutState = loadoutDisplay\.reduce\(loadoutState, msg\);\s*hooksOn = msg\.hooks;\s*renderAgentStats/,
     'hello must seed the belts before the first roster paint');
   assert.match(r, /msg\.type === 'loadout'\)\s*\{\s*loadoutState = loadoutDisplay\.reduce/);
@@ -320,7 +321,7 @@ test('"@ in prompt" never presses Enter: the reader and the tree type through ty
     const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
     assert.doesNotMatch(src, /\\r|\\x0d|\\u000d|type: 'input'|typePlanned|\.send\(/, `${file} must not press Enter or write to the pty`);
   }
-  const renderer = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+  const renderer = rendererSource();
   const at = renderer.indexOf('typeMention:');
   assert.ok(at !== -1, 'renderer.js wires typeMention');
   const wiring = renderer.slice(at, renderer.indexOf('\n', at));
@@ -356,7 +357,7 @@ test('#50: the reader\'s unsaved file reaches main only from a tab view, and the
   assert.match(body, /readerUnsaved\.report\(tab\.key, p\)/, 'keyed by the asking tab, never by a name the page sends');
   const preload = fs.readFileSync(path.join(__dirname, '..', 'app', 'preload.js'), 'utf8');
   assert.match(preload, /readerDirty: \(rel\) => ipcRenderer\.send\('tab:readerDirty'/);
-  const renderer = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const renderer = rendererSource();
   assert.match(renderer, /onDirty: \(rel\) => \{[^}]*window\.harness\.readerDirty\(rel\)/);
   assert.match(renderer, /confirmDiscard: async \(message\) => window\.confirm\(message\)/);
   // a vetoed beforeunload pins a tab view with no way to close it: the reader never installs one
@@ -381,7 +382,7 @@ test('#50 (PR #155 Dexter 2): closing the window asks about unsaved reader text,
   assert.match(main, /buttons: \['Save and close', 'Discard and close', 'Cancel'\]/);
   const preload = fs.readFileSync(path.join(__dirname, '..', 'app', 'preload.js'), 'utf8');
   assert.match(preload, /onReaderSave: \(fn\) =>/);
-  const renderer = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const renderer = rendererSource();
   assert.match(renderer, /window\.harness\.onReaderSave\(\(\) => \{ repoBrowser\.reader\.save\(\); \}\)/);
 });
 
@@ -396,7 +397,7 @@ test('#50 (PR #155 Miguel I3): the reader\'s probe hooks (type, confirmAnswer...
   for (const f of ['app/preload.js', 'app/repo-browser.js', 'app/repo-files-panel.js']) {
     assert.doesNotMatch(read(f), /confirmAnswer|repoProbe/, f);
   }
-  const renderer = read('app', 'renderer.js');
+  const renderer = rendererSource();
   assert.strictEqual((renderer.match(/repoBrowser\.probe\(/g) || []).length, 1, 'one call site');
   assert.match(renderer, /case 'repoProbe': \{\s*const r = repoBrowser\.probe\(a\.what, a\);/);
   // that case is inside the view-action switch, which only the probe driver's `view` command reaches, behind a whitelist
@@ -676,14 +677,14 @@ test('the Graph view never asks for a frame, sets a timer, or observes a resize'
 // PR #157 Dexter F1 / Miguel Y3: the page's only way to ask for the graph is the asker (app/git-graph-display.js createAsker),
 // fed by the hello's `controls`; and the hidden Graph view is not drawn while Rings shows.
 test('renderer.js asks for the graph only through the gated asker, and draws it only while it shows', () => {
-  const src = read('app/renderer.js');
+  const src = rendererSource();
   assert.doesNotMatch(src, /type:\s*'git-graph'/, 'a bare git-graph frame in the renderer');
   assert.match(src, /if \(gitView !== 'graph' \|\| lastGitGraph === null\) return;/);
 });
 
 // PR #157 Dexter r2 N2 / N3: what the asker knows is the CURRENT socket's host's word, and a hello with no `controls` is an old host's.
 test('renderer.js: a dropped socket clears the graph asker, the hello sets it (no field = none) and re-asks', () => {
-  const src = read('app/renderer.js');
+  const src = rendererSource();
   const close = src.slice(src.indexOf('ws.onclose = () => {'));
   assert.match(close.slice(0, close.indexOf('};')), /gitGraphAsker\.forget\(\);/);
   assert.match(src, /gitGraphAsker\.setControls\(Array\.isArray\(msg\.controls\) \? msg\.controls : \[\]\);/);

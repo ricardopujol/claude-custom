@@ -8,6 +8,7 @@
  * unhide, another face video) is replaced, never morphed, so a held press can't fire a different action than the one pressed.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -74,7 +75,7 @@ test('D1: the face pencil pressed on a working card that turns stressed is repla
 });
 
 test('D1: the renderer draws the pencil with the card\'s state and the click reads the pencil\'s, never the card\'s live data-state', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(body(js, 'function faceEditHtml'), /data-portrait-state="\$\{escapeHtml\(state\)\}"/);
   assert.match(js, /\$\{faceHtml\(r\.portrait\)\}\$\{faceEditHtml\(r\.state\)\}/, 'the active card passes its state');
   assert.match(js, /\$\{faceHtml\(entry && entry\.portrait\)\}\$\{faceEditHtml\('inactive'\)\}/, 'the inactive row is data-state="inactive"');
@@ -277,7 +278,7 @@ test('property: across any repaints (siblings reordered too) the card and its me
 // ---- the wiring: setRosterHtml patches a changed card in place instead of swapping it ----------------------------------------
 
 test('setRosterHtml patches a changed card through rosterMorph.patchCards, and no longer swaps its node', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   const set = body(js, 'function setRosterHtml');
   assert.match(set, /if \(!patch\.full\) \{ patchRosterCards\(oldNodes, freshNodes, freshHtml, patch\.replace\); return; \}/);
   assert.doesNotMatch(set, /oldNodes\[i\]\.replaceWith\(freshNodes\[i\]\)/);

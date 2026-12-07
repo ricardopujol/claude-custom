@@ -7,12 +7,13 @@
  * in the PR.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
-const SRC = read('app', 'renderer.js');
+const SRC = rendererSource();
 const HTML = read('app', 'renderer.html');
 
 test('the display module loads as a script, after roster-tabs-display', () => {

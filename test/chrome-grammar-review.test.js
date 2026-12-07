@@ -4,13 +4,14 @@
  * required, and CSS has no other test). Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', 'app', f), 'utf8');
 const HTML = read('renderer.html');
-const JS = read('renderer.js');
+const JS = rendererSource();
 const DOCK = read('dock-tree-display.js');
 
 test('finding 1: one shimmer rule, for a loading quota and a pending chip; nothing unknown moves', () => {

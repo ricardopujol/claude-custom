@@ -8,6 +8,7 @@
  * for numeric literals. Explicit boundaries are the only instrument here.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 
 const {
@@ -137,7 +138,7 @@ test('persistence fails CLOSED: only an explicit choice is stored', () => {
   // not satisfy the detector for it (test/bridge-contract.test.js's lesson).
   const fs = require('fs');
   const path = require('path');
-  const raw = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const raw = rendererSource();
   const NL = String.fromCharCode(10);
   const src = raw.replace(/\/\*[\s\S]*?\*\//g, '')
                  .replace(new RegExp('^\\s*//[^' + NL + ']*', 'gm'), '');

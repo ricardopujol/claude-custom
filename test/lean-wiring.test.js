@@ -5,6 +5,7 @@
  * only a real window proves (verify/probe-lean.js does).
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -14,7 +15,7 @@ const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
 const MAIN = strip(mainProcessSource());
 const PRELOAD = strip(read('app/preload.js'));
-const RENDERER = strip(read('app/renderer.js'));
+const RENDERER = strip(rendererSource());
 const HTML = read('app/renderer.html');
 
 test('main registers the lean handlers for tab views and the strip, and pushes to both', () => {

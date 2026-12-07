@@ -7,6 +7,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -15,7 +16,7 @@ const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8')
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
 const MAIN = strip(read('app', 'main.js'));
 const PRELOAD = strip(read('app', 'preload.js'));
-const JS = read('app', 'renderer.js');
+const JS = rendererSource();
 
 test('main answers the switch only to a tab page, from the same state folder the host reads', () => {
   assert.match(MAIN, /const \{ readModSetting, writeModSetting \} = require\('\.\.\/host\/cc-mod-settings'\);/);

@@ -7,6 +7,7 @@
  * the page opens in the reader (file) or the browser (http) through the reader's own paths.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 
 globalThis.addEventListener = globalThis.addEventListener || (() => {});
@@ -405,7 +406,7 @@ test('the bundle exposes one global, repoMarkdown, and the entry never builds DO
 });
 
 test('an http link reaches the browser through the page: renderer.js hands repoBrowser an onOpenUrl, which passes it to the reader', () => {
-  const page = read('app', 'renderer.js');
+  const page = rendererSource();
   const block = page.slice(page.indexOf('window.repoBrowser.create({'), page.indexOf('window.repoBrowser.create({') + 3000);
   assert.match(block, /onOpenUrl: \(url\) => .*harness\.openExternal\(url\)/);
   assert.match(read('app', 'repo-browser.js'), /Reader\.create\(\{[^}]*onOpenUrl/);

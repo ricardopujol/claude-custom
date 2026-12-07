@@ -12,12 +12,13 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
-const RENDERER = read('app', 'renderer.js');
+const RENDERER = rendererSource();
 const HOST = read('host', 'host.js');
 
 function sentActions() {

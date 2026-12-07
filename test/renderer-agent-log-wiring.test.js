@@ -7,12 +7,13 @@
  * reordered so a click on a portrait opens a log instead of taking a drop.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const APP = path.join(__dirname, '..', 'app');
-const src = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8');
+const src = rendererSource();
 const html = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
 
 function handlerBody(after) {

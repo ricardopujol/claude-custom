@@ -5,13 +5,14 @@
  * verify/probe-agent-cues.js.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { mainProcessSource } = require('./main-source');
 
 const APP = path.join(__dirname, '..', 'app');
-const js = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8');
+const js = rendererSource();
 const html = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
 const main = mainProcessSource();
 

@@ -4,13 +4,14 @@
  * (renderer.js can't be required). The drawing itself is checked in a real window.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const APP = path.join(__dirname, '..', 'app');
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
-const JS = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8');
+const JS = rendererSource();
 
 test('the header has the Role/Name toggle and the search button, and the module loads before renderer.js', () => {
   assert.match(HTML, /id="roster-names-toggle"/);

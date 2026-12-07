@@ -10,6 +10,7 @@
  * Every effect is a recording fake (test/tab-shell.test.js has the long form of this harness).
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const path = require('path');
 const os = require('os');
@@ -722,7 +723,7 @@ test('#139 wiring: the box-state question goes main -> that tab page -> main, ga
   const fs = require('fs');
   const read = (f) => fs.readFileSync(path.join(__dirname, '..', 'app', f), 'utf8');
   const PRELOAD = read('preload.js');
-  const JS = read('renderer.js');
+  const JS = rendererSource();
   const MAIN = read('main.js');
   assert.match(PRELOAD, /onBoxState: \(fn\) => \(ipcRenderer\.removeAllListeners\('box-state'\), ipcRenderer\.on\('box-state'/);
   assert.match(PRELOAD, /boxState: \(reply\) => ipcRenderer\.send\('tab:boxState', reply\)/);
@@ -748,7 +749,7 @@ test('#139 P2 boxAtRest: text in any of the page\'s other unsent inputs (the cha
 
 test('#139 P2 wiring: the page reads #chat-input and the vault and bug-vault fields, each a real field of the tab page', () => {
   const fs = require('fs');
-  const JS = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const JS = rendererSource();
   const HTML = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
   const m = /const unsentDrafts = \(\) => \[([^\]]*)\]\.map\(el => \(el \? el\.value : null\)\);/.exec(JS);
   assert.ok(m, 'the list is declared');

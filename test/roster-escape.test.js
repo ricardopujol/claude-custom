@@ -9,11 +9,12 @@
  * renderer-scope.test.js), so this reads the source, as that file does.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const src = rendererSource();
 
 // faceHtml, EXECUTED rather than pattern-matched: a pattern test for
 // `${r.agent}` passed while the same name reached the row raw through the

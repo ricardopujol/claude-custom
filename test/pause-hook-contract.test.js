@@ -6,6 +6,7 @@
  * else is a regex). So the contract is tested at the seam: the tool names the page switches on must be in the matcher lists, split on `|`.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -13,7 +14,7 @@ const { buildHarnessSettings } = require('../host/settings-writer');
 const { createProcessTracker } = require('../host/processes');
 
 const opts = { helperPath: 'C:/tools/claude-custom-hook.exe', pipeName: '\\\\.\\pipe\\claude-custom-abc123' };
-const RENDERER = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const RENDERER = rendererSource();
 
 // Every tool name the renderer's agent-pause feed switches on: p.tool === 'TaskStop'.
 const pageTools = [...RENDERER.matchAll(/p\.tool === '([A-Za-z]+)'/g)].map(m => m[1]);

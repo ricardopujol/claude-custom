@@ -7,13 +7,14 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const APP = path.join(__dirname, '..', 'app');
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
-const RENDERER = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8');
+const RENDERER = rendererSource();
 const rule = (selector) => {
   const at = HTML.indexOf(selector + ' {');
   return at === -1 ? null : HTML.slice(at, HTML.indexOf('}', at));

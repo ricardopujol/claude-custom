@@ -8,6 +8,7 @@
  * but not on \x16.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 
 const { pasteAction, isPasteKey, copyKeyAction, selectionVisible, IMAGE_PASTE_BYTES } = require('../app/paste-action');
@@ -124,7 +125,7 @@ test('brackets are added only when the CLI asked for them', () => {
 
 test('the renderer sends pastes through pasteFrame, never term.paste', () => {
   // The unit tests above prove pasteFrame is safe; this proves it is the path.
-  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'renderer.js'), 'utf8')
+  const src = rendererSource()
     .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   assert.doesNotMatch(src, /term\.paste\(/);
   const fn = src.slice(src.indexOf('async function pasteFromClipboard'));
@@ -153,7 +154,7 @@ test('a missing bridge is a failure too, named without "null" or "undefined"', (
 });
 
 test('the renderer shows the note when the bridge is missing or throws', () => {
-  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'renderer.js'), 'utf8')
+  const src = rendererSource()
     .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const fn = src.slice(src.indexOf('async function pasteFromClipboard'));
   const body = fn.slice(0, fn.indexOf('\n}'));
@@ -288,7 +289,7 @@ test('#136 (1): fileEntries turns Files into the drop frame\'s entries, through 
 });
 
 test('#136 (1): the renderer wires a files paste to the drop\'s own code, and leaves text and image pastes alone', () => {
-  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'renderer.js'), 'utf8')
+  const src = rendererSource()
     .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   // one function sends the drop frame, for a drop and for a pasted file
   const sends = src.match(/userInput\(JSON\.stringify\(\{ type: 'drop', entries \}\)\)/g) || [];
@@ -331,7 +332,7 @@ test('D6: an armed paste with nothing in it is taken and SAID, never silent', ()
 });
 
 test('the listener uses the decision (and says so when no file has a usable path)', () => {
-  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const src = rendererSource();
   assert.match(src, /pasteEventDecision\(\{/);
   assert.match(src, /flourish\(noUsablePathNote\(\)\)/);
 });

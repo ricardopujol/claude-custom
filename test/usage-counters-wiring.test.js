@@ -4,6 +4,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -12,7 +13,7 @@ const { CONTROL_TYPES, parseControlFrame } = require('../host/control');
 const { isValidKey } = require('../host/usage-counters');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
-const RENDERER = read('app', 'renderer.js');
+const RENDERER = rendererSource();
 const HOST = read('host', 'host.js');
 
 test('a usage frame is a KNOWN control type, or it would be typed into the pty as JSON', () => {
