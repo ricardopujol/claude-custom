@@ -72,6 +72,17 @@ test('M3: once a loop gives up, a later refresh starts a fresh one', async () =>
   assert.strictEqual(r.asks.length, CANVAS_MCP_MAX_TRIES + 1);
 });
 
+test('refresh takes no counter from its caller: `.catch(reader.refresh)` hands it an Error and the loop still starts at 1 s, once (PR #283 Miguel S2)', async () => {
+  const r = rig(Array(20).fill(null), backoff);
+  await Promise.reject(new Error('save failed')).catch(r.refresh);
+  r.refresh(3);                // a number from a caller is no attempt either: the loop is waiting, so no second one
+  assert.strictEqual(r.asks.length, 1, 'one loop');
+  const waits = [];
+  for (let i = 0; i < 20; i++) { await flush(); const t = r.timers.shift(); if (!t) break; waits.push(t.ms); t.fn(); }
+  assert.deepStrictEqual(waits, [1000, 2000, 4000, 8000, 16000, 30000, 30000]);
+  assert.strictEqual(r.asks.length, CANVAS_MCP_MAX_TRIES);
+});
+
 test('the default asks again every second, forever, and never guards: each refresh is its own loop', async () => {
   const r = rig(Array(30).fill(null));
   r.refresh();

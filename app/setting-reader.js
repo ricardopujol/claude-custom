@@ -32,21 +32,23 @@ const EVERY_SECOND = () => 1000;
  */
 function create({ available, get, accept, apply, delay = EVERY_SECOND, oneLoop = false, schedule = (fn, ms) => setTimeout(fn, ms) }) {
   let looping = false;
+  // `attempt` stays in here: a caller's argument (`.catch(reader.refresh)` hands it the Error) must not pose as the loop's counter.
+  const ask = (attempt) => {
+    if (!available()) return;
+    if (oneLoop && attempt === 0) { if (looping) return; looping = true; }
+    const again = () => {
+      const wait = delay(attempt);
+      if (wait === null) { looping = false; return; }
+      schedule(() => ask(attempt + 1), wait);
+    };
+    get().then((v) => {
+      if (accept(v)) { looping = false; apply(v); } else again();
+    }).catch(again);
+  };
   // Methods on one object, never `this`: the page hands `reader.settle` to a .then on its own. (Not `function refresh`: a module's
   // declared names are matched against renderer.js's bare calls by test/renderer-scope.test.js, and a string there says "refresh (".)
   const reader = {
-    refresh(attempt = 0) {
-      if (!available()) return;
-      if (oneLoop && attempt === 0) { if (looping) return; looping = true; }
-      const again = () => {
-        const wait = delay(attempt);
-        if (wait === null) { looping = false; return; }
-        schedule(() => reader.refresh(attempt + 1), wait);
-      };
-      get().then((v) => {
-        if (accept(v)) { looping = false; apply(v); } else again();
-      }).catch(again);
-    },
+    refresh() { ask(0); },
     settle(value) {
       if (accept(value)) apply(value); else reader.refresh();
     },
