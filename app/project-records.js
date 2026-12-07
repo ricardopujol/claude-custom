@@ -10,7 +10,8 @@
  *   scopeFor(registry, pick)  the `scopeFor(sender)` app/layout-bridge.js takes: { store, sync, send } of the window that owns the
  *                           sender, `pick` naming which sync ('layoutSync' | 'treeSync'), or null for a sender no window owns
  *
- * Pure: every effect (the vault, the stores, the watchers) is a factory handed in, so this loads under plain node.
+ * Not pure: it requires fs and builds the vault and the layout store itself, in the two makers below. The records take every effect
+ * (the vault, the stores, the watchers) as a factory handed in, and the file needs no Electron, so it still loads under plain node.
  *
  * The two factories main hands in are made here too, over what only main has (Electron's safeStorage and clipboard, the UI store):
  *

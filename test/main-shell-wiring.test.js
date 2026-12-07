@@ -543,7 +543,7 @@ test("L1: the project's own layout is served to this window's tab views and push
   assert.ok(at !== -1, 'registerLayoutHandlers is called');
   const call = callText(MAIN, at);
   // single-instance PR 2: one registration, served from the asking page's window's own store, sync and send (app/project-records.js scopeFor);
-  // #211: the project's own layout store, the install-wide file is only a default (makeProjectLayoutStore)
+  // #211: the project's own layout store, the install-wide file is only a default (layoutStoreMaker, app/project-records.js)
   assert.match(call, /scopeFor: projectRecords\.scopeFor\(viewOwner, 'layoutSync'\)/);
   assert.doesNotMatch(call, /store:|isSender:|send:/, 'no store, gate or push of its own: the scope carries them');
 });
