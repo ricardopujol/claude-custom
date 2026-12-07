@@ -18,10 +18,12 @@
  */
 const test = require('node:test');
 const assert = require('node:assert');
-const { mainOnly, windowOnly, mainProcessSource, bodyAt, stripComments } = require('./main-source');
+const { mainOnly, windowOnly, windowProbeOnly, mainProcessSource, bodyAt, stripComments } = require('./main-source');
 
 const MAIN = stripComments(mainOnly());
 const WINDOW = stripComments(windowOnly());
+// The whole window, its probe-only half too (app/project-window-probe.js, PR #280 Miguel M2): what a window must NEVER do is checked on both.
+const WINDOW_ALL = `${WINDOW}\n${stripComments(windowProbeOnly())}`;
 
 // What was a module-level binding of app/main.js and is one project window's now (the plan's inventory, "Project" rows).
 const PROJECT_LETS = ['attachOnlyRefusal', 'marks', 'win', 'tabShell', 'issueService', 'resHistoryView', 'occupancyService', 'transcriptOccupancy',
@@ -51,9 +53,9 @@ function callEnd(src, at) {
 }
 
 test('the window module touches no ipcMain and requires no electron', () => {
-  assert.doesNotMatch(WINDOW, /\bipcMain\b/, 'a window never registers a channel: main does, once');
-  assert.doesNotMatch(WINDOW, /require\(\s*['"]electron['"]\s*\)/, 'electron is handed in, so the module loads under plain node');
-  assert.doesNotMatch(WINDOW, /\bregisterCanvasIpc\b|\bcreateIndexingBridge\b|\bregister\w+Handlers\b/, 'no bridge registers from inside a window');
+  assert.doesNotMatch(WINDOW_ALL, /\bipcMain\b/, 'a window never registers a channel: main does, once');
+  assert.doesNotMatch(WINDOW_ALL, /require\(\s*['"]electron['"]\s*\)/, 'electron is handed in, so the module loads under plain node');
+  assert.doesNotMatch(WINDOW_ALL, /\bregisterCanvasIpc\b|\bcreateIndexingBridge\b|\bregister\w+Handlers\b/, 'no bridge registers from inside a window');
   assert.match(WINDOW, /function createProjectWindow\(\{ launchCwd, electron, config, services \}\)/);
 });
 
@@ -78,7 +80,7 @@ test('the window is handed its two own units by attach(), and reads the Resource
   assert.match(WINDOW, /else throw new Error\(`attach: unknown service "\$\{key\}"`\);/, 'a typo in an attach key must not be a silent no-op');
   assert.match(WINDOW, /key === 'leanBridge'\) leanBridge = parts\.leanBridge;/);
   assert.match(WINDOW, /else if \(key === 'indexing'\) indexing = parts\.indexing;/);
-  assert.doesNotMatch(WINDOW, /key === 'resources'|key === 'trayController'|^  let resources\b|^  let trayController\b/m, 'a later window sees them with no extra call');
+  assert.doesNotMatch(WINDOW_ALL, /key === 'resources'|key === 'trayController'|^  let resources\b|^  let trayController\b/m, 'a later window sees them with no extra call');
   // main's two lets are what the getters read: a window sees each become non-null at the same moment main does
   assert.match(MAIN, /getResources: \(\) => resources,/);
   assert.match(MAIN, /getTray: \(\) => trayController,/);
@@ -259,7 +261,7 @@ test('dispose() stops what a window runs on its own, and the poll and the issue 
   assert.match(WINDOW, /timers\.startPoll\(POLL_MS, \(\) => \{ reloadMarks\(\); return tabShell\.poll\(\); \}\);/, 'the tick RETURNS the poll\'s promise: guard() logs a rejected poll with the window\'s label (PR #256 Dexter 4)');
   assert.match(WINDOW, /timers\.later\('issue list warm-up', 20_000,/);
   assert.match(WINDOW, /win\.on\(ev, timers\.guard\('dev-servers sampling', syncDevServersSampling\)\);/);
-  assert.doesNotMatch(WINDOW, /\bsetInterval\(/, 'no bare interval: a timer that outlives its window ticks a dead shell');
+  assert.doesNotMatch(WINDOW_ALL, /\bsetInterval\(/, 'no bare interval: a timer that outlives its window ticks a dead shell');
 });
 
 test('the crash guard: a non-launch project that fails to start costs its own window only; the launch window\'s failure is whenReady\'s', () => {

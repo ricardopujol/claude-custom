@@ -145,3 +145,18 @@ test('Jiandu Home: with another window staying (Home), the LAST project window i
   assert.strictEqual(r.closed(b, { othersStay: 'yes' }), false, 'only a real true');
   assert.strictEqual(r.size(), 1);
 });
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivor 1) -----------------------------------------------------------------------------------
+
+test('#231 survivor 1: closed() refuses a window that is not the registered one for its root', () => {
+  const reg = createProjectRegistry();
+  const a = fakeWindow('r1');
+  const b = fakeWindow('r2');
+  reg.add(a); reg.add(b);
+  const a2 = fakeWindow('r1');
+  assert.strictEqual(reg.closed(a2), false);
+  assert.strictEqual(reg.get('r1'), a);
+  assert.strictEqual(a2.disposed, 0, 'the stranger is not disposed');
+  assert.strictEqual(a.disposed, 0);
+  assert.strictEqual(reg.size(), 2);
+});

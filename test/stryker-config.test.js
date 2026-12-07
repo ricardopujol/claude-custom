@@ -73,6 +73,7 @@ const REPO_SCANNING = new Set([
   // which shortcut-table.test.js pins itself.
   'shortcut-table-wiring.test.js',
   'shortcuts-display-script.test.js',   // runs the two files as plain <script>s in a vm (reads their text)
+  'plain-script-exports.test.js',       // #231 R1: right-click-guard, chat-find, paste-action run as plain <script>s in a vm (reads their text)
   'drift-git-process.test.js',    // docs drift (PR #153 Miguel I1): the real git on a throwaway repo and a real child that outlives a timeout; its pure tests (drift-git.test.js) are in the command
   // #55 wiring: renderer.html / renderer.js / host.js source text. It requires nothing from a mutated module.
   'renderer-agent-state-wiring.test.js',
@@ -535,4 +536,19 @@ test('the pty environment builder is mutated, and its tests are in the run (#74 
   // It decides what every session the host starts inherits (PYTHON_BASIC_REPL, no provider or mod token in a shell tab). Not listing it is silent.
   for (const module of ['host/pty-env.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
   assert.ok(conf.commandRunner.command.split(/\s+/).includes('test/pty-env.test.js'), 'its test file is in the command');
+});
+
+test('the modules the 2026-10-18, 10-26 and 11-27 audits found missing are mutated, with their tests in the run (#115, #130, #231)', () => {
+  // Not listing a module is silent: no mutant, no number. heavy-lock, with-heavy-lock, persistent-powershell and control stay out
+  // for now (#115): their tests run real processes or read host.js / renderer.js as text, and control's dry run fails in the sandbox.
+  const cmd = conf.commandRunner.command.split(/\s+/);
+  for (const [module, tests] of [
+    ['host/shared-sampler.js', ['shared-sampler']], ['host/probe-window.js', ['probe-window']], ['host/conpty-choice.js', ['conpty-choice']],
+    ['host/portraits-dir.js', ['portraits-dir']], ['host/osc-guard.js', ['osc-guard']], ['host/parse-gate.js', ['parse-gate']],
+    ['host/program-status.js', ['program-status', 'program-status-host', 'parse-gate']], ['host/program-status-host.js', ['program-status-host']],
+    ['host/pty-stop.js', ['pty-stop']], ['host/models.js', ['models']], ['app/chat-find.js', ['chat-find']],
+  ]) {
+    assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+    for (const t of tests) assert.ok(cmd.includes(`test/${t}.test.js`), `test/${t}.test.js is in the command`);
+  }
 });
