@@ -28,6 +28,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { isDeepStrictEqual } = require('util');
 const { readOrAbsent, rmIfThere } = require('./safe-fs');
 
 const STASH_NAME = 'settings-stash.json';
@@ -47,7 +48,40 @@ function writeAtomic(file, bytes) {
 const readOrNull = readOrAbsent;
 const sameBytes = (a, b) => (a === null ? b === null : (b !== null && a.equals(b)));
 
-function createSettingsGuard(files, { snapshot: given = null, onRestored = null } = {}) {
+/*
+ * WHOSE change it is (PR #284 r1, Dexter 4). The guard restored ANY difference, so an edit someone else made during the run (Syncthing
+ * bringing an allow rule from the other machine, another session's "don't ask again") was silently reverted. The probe's own change is
+ * what /model and /effort write: the keys in OWN_KEYS. A file that differs from its original in anything else, that no longer parses,
+ * or that was deleted, is NOT written over: the restore fails naming it, and the durable guard keeps its stash.
+ * Q (open, Ricardo): a real settings file changed during a probe by someone else. This is the default built until he decides.
+ */
+const OWN_KEYS = Object.freeze(['model', 'effortLevel']);
+
+function parsedObject(bytes) {
+  if (bytes === null) return {};
+  try {
+    const v = JSON.parse(bytes.toString('utf8'));
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : undefined;
+  } catch { return undefined; }
+}
+function withoutKeys(obj, keys) {
+  const out = { ...obj };
+  for (const k of keys) delete out[k];
+  return out;
+}
+// Why `now` is not only the probe's own change from `before`, or null when it is.
+function foreignChange(before, now, ownKeys) {
+  if (before !== null && now === null) return 'it was deleted during the run';
+  const a = parsedObject(before);
+  const b = parsedObject(now);
+  if (a === undefined || b === undefined) return 'it is not a JSON object, so whose change it is cannot be told';
+  if (!isDeepStrictEqual(withoutKeys(a, ownKeys), withoutKeys(b, ownKeys))) {
+    return `it changed during the run beyond the probe's own keys (${ownKeys.join(', ')}): someone else edited it`;
+  }
+  return null;
+}
+
+function createSettingsGuard(files, { snapshot: given = null, onRestored = null, ownKeys = OWN_KEYS } = {}) {
   const snapshot = given || new Map(files.map((f) => [f, readOrNull(f)]));
   let exitListener = null;
 
@@ -60,7 +94,10 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null 
     const failed = [];
     for (const [f, before] of snapshot) {
       try {
-        if (sameBytes(before, readOrNull(f))) continue;
+        const now = readOrNull(f);
+        if (sameBytes(before, now)) continue;
+        const foreign = foreignChange(before, now, ownKeys);
+        if (foreign) { failed.push({ file: f, why: `not written over: ${foreign}` }); continue; }
         if (before === null) rmIfThere(f); else writeAtomic(f, before);
         changed.push(f);
       } catch (err) {
@@ -68,7 +105,8 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null 
       }
     }
     if (failed.length) {
-      const err = new Error(`settings restore failed for ${failed.length} file(s): ${failed.map((x) => `${x.file} (${x.why})`).join('; ')}`);
+      const kept = api.stashFile ? `; the originals are kept in ${api.stashFile}` : '';
+      const err = new Error(`settings restore failed for ${failed.length} file(s): ${failed.map((x) => `${x.file} (${x.why})`).join('; ')}${kept}`);
       err.failed = failed;
       err.changed = changed;
       throw err;
@@ -89,7 +127,8 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null 
     exitListener = null;
   }
 
-  return { restore, installExitRestore, uninstallExitRestore, _snapshot: snapshot };
+  const api = { restore, installExitRestore, uninstallExitRestore, stashFile: null, _snapshot: snapshot };
+  return api;
 }
 
 /*
@@ -173,4 +212,4 @@ function openDurableSettingsGuard(files, stashDir = userStashDir()) {
   return { refused: false, guard };
 }
 
-module.exports = { createSettingsGuard, openDurableSettingsGuard, userStashDir, stashFileOf, STASH_NAME };
+module.exports = { createSettingsGuard, openDurableSettingsGuard, userStashDir, stashFileOf, STASH_NAME, OWN_KEYS };

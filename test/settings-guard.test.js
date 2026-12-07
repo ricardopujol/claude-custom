@@ -22,8 +22,8 @@ test('restore puts a modified file back byte for byte, removes a file that did n
   fs.writeFileSync(existing, Buffer.from('{"a":1}\r\n'));
   fs.writeFileSync(untouched, 'same');
   const guard = createSettingsGuard([existing, absent, untouched]);
-  fs.writeFileSync(existing, '{"model":"sonnet[1m]"}');
-  fs.writeFileSync(absent, 'created by /model');
+  fs.writeFileSync(existing, '{"a":1,"model":"sonnet[1m]"}');
+  fs.writeFileSync(absent, '{"model":"sonnet[1m]"}');
   const changed = guard.restore();
   assert.deepStrictEqual(changed.sort(), [absent, existing].sort());
   assert.strictEqual(fs.readFileSync(existing).toString(), '{"a":1}\r\n');
@@ -45,20 +45,20 @@ test('installExitRestore is idempotent and uninstallable', () => {
 test('the restore runs when the process is killed by process.exit() -- the path a finally block cannot see', () => {
   const dir = tmpDir('cc-guard-exit-');
   const f = path.join(dir, 'settings.json');
-  fs.writeFileSync(f, 'ORIGINAL');
+  fs.writeFileSync(f, '{"model":"opus"}');
   const script = `
     const fs = require('fs');
     const { createSettingsGuard } = require(${JSON.stringify(path.join(__dirname, '..', 'verify', 'lib', 'settings-guard'))});
     const guard = createSettingsGuard([${JSON.stringify(f)}]);
     guard.installExitRestore();
     try {
-      fs.writeFileSync(${JSON.stringify(f)}, 'REWRITTEN BY /model');
+      fs.writeFileSync(${JSON.stringify(f)}, '{"model":"sonnet"}');   // what /model writes
       process.exit(130);          // what process-hygiene's SIGINT handler does
     } finally { /* never reached */ }
   `;
   const r = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
   assert.strictEqual(r.status, 130);
-  assert.strictEqual(fs.readFileSync(f, 'utf8'), 'ORIGINAL');
+  assert.strictEqual(fs.readFileSync(f, 'utf8'), '{"model":"opus"}');
 });
 
 test('probe-context-window.js installs the exit restore BEFORE it types /model or spawns claude', () => {
@@ -189,17 +189,17 @@ test('Y1: restore tries EVERY file; one error names every file that failed; the 
   const a = path.join(dir, 'a.json');
   const b = path.join(dir, 'b.json');
   const c = path.join(dir, 'c.json');
-  for (const [f, v] of [[a, 'A0'], [b, 'B0'], [c, 'C0']]) fs.writeFileSync(f, v);
+  for (const [f, v] of [[a, '{"model":"a0"}'], [b, '{"model":"b0"}'], [c, '{"model":"c0"}']]) fs.writeFileSync(f, v);
   const guard = createSettingsGuard([a, b, c]);
   fs.unlinkSync(a); fs.mkdirSync(a);                 // a: can be neither read nor written back
-  fs.writeFileSync(b, 'B1');
+  fs.writeFileSync(b, '{"model":"b1"}');
   fs.unlinkSync(c); fs.mkdirSync(c);                 // c: the same
   let err = null;
   try { guard.restore(); } catch (e) { err = e; }
   assert.ok(err, 'the restore reports the failure');
   assert.ok(err.message.includes(a) && err.message.includes(c), err.message);
   assert.ok(!err.message.includes(b), 'b was put back, so it is not named');
-  assert.strictEqual(fs.readFileSync(b, 'utf8'), 'B0', 'the file after the failed one is restored in the same pass');
+  assert.strictEqual(fs.readFileSync(b, 'utf8'), '{"model":"b0"}', 'the file after the failed one is restored in the same pass');
 });
 
 test('Y1: the durable guard keeps its stash when any file failed, and drops it once a later restore puts all back', () => {
@@ -207,16 +207,16 @@ test('Y1: the durable guard keeps its stash when any file failed, and drops it o
   const stash = path.join(dir, 'stash');
   const a = path.join(dir, 'a.json');
   const b = path.join(dir, 'b.json');
-  fs.writeFileSync(a, 'A0'); fs.writeFileSync(b, 'B0');
+  fs.writeFileSync(a, '{"model":"a0"}'); fs.writeFileSync(b, '{"model":"b0"}');
   const { guard } = openDurableSettingsGuard([a, b], stash);
   fs.unlinkSync(a); fs.mkdirSync(a);
-  fs.writeFileSync(b, 'B1');
+  fs.writeFileSync(b, '{"model":"b1"}');
   assert.throws(() => guard.restore(), (e) => e.message.includes(a));
-  assert.strictEqual(fs.readFileSync(b, 'utf8'), 'B0');
+  assert.strictEqual(fs.readFileSync(b, 'utf8'), '{"model":"b0"}');
   assert.strictEqual(fs.readdirSync(stash).length, 1, 'the stash is kept');
-  fs.rmdirSync(a);
+  fs.rmdirSync(a); fs.writeFileSync(a, '{"model":"a1"}');   // a can be written again, and holds only /model's change
   guard.restore();
-  assert.strictEqual(fs.readFileSync(a, 'utf8'), 'A0');
+  assert.strictEqual(fs.readFileSync(a, 'utf8'), '{"model":"a0"}');
   assert.strictEqual(fs.readdirSync(stash).length, 0, 'dropped once every file is back');
 });
 
@@ -263,4 +263,64 @@ test('Y2: a stash held by a LIVE other process refuses this run (two runs must n
   const r = openDurableSettingsGuard([home], shared);
   assert.strictEqual(r.refused, true);
   assert.match(r.why, new RegExp(`pid ${process.ppid}`));
+});
+
+// ---- PR #284 r1 (Dexter 4): a settings file changed during the run by SOMEONE ELSE is never written over ----
+// Q (open, Ricardo): a real settings file changed during a probe by someone else. Default built here: the probe's own change is
+// only the keys /model and /effort write (model, effortLevel). Any other difference is someone else's edit: the file is NOT
+// overwritten, the stash is kept, and the restore fails naming the file and the stash.
+const S0 = '{\n  "model": "opus",\n  "permissions": { "allow": [] }\n}\n';
+const S1 = JSON.stringify({ model: 'opus', permissions: { allow: ['Bash(git:*)'] } }, null, 2);           // Syncthing / another session
+const S2 = JSON.stringify({ model: 'sonnet', permissions: { allow: ['Bash(git:*)'] } }, null, 2);         // then the probe's /model
+
+test('Dexter 4: an edit by someone else during the run survives; the restore fails naming the file and keeps the stash', () => {
+  const dir = tmpDir('cc-guard-');
+  const stash = path.join(dir, 'stash');
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, S0);
+  const { guard } = openDurableSettingsGuard([file], stash);
+  fs.writeFileSync(file, S1);
+  fs.writeFileSync(file, S2);
+  let err = null;
+  try { guard.restore(); } catch (e) { err = e; }
+  assert.ok(err, 'the restore reports the conflict');
+  assert.ok(err.message.includes(file), err.message);
+  assert.ok(err.message.includes(guard.stashFile), 'and says where the originals are kept');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), S2, 'never written over: the other edit is still there');
+  assert.ok(fs.existsSync(guard.stashFile), 'the stash is kept');
+});
+
+test('Dexter 4: a change to the probe\'s own keys only (model, effortLevel; any formatting) is put back byte for byte', () => {
+  const dir = tmpDir('cc-guard-');
+  const file = path.join(dir, 'settings.json');
+  fs.writeFileSync(file, S0);
+  const guard = createSettingsGuard([file]);
+  fs.writeFileSync(file, JSON.stringify({ permissions: { allow: [] }, model: 'sonnet', effortLevel: 'low' }));
+  assert.deepStrictEqual(guard.restore(), [file]);
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), S0);
+});
+
+test('Dexter 4: a file the run created holding only the probe\'s keys is removed; one holding anything else is kept', () => {
+  const dir = tmpDir('cc-guard-');
+  const own = path.join(dir, 'settings.local.json');
+  const other = path.join(dir, 'other.local.json');
+  const guard = createSettingsGuard([own, other]);
+  fs.writeFileSync(own, '{"model":"sonnet"}');
+  fs.writeFileSync(other, '{"permissions":{"allow":["Read"]}}');
+  assert.throws(() => guard.restore(), (e) => e.message.includes(other) && !e.message.includes(own));
+  assert.ok(!fs.existsSync(own));
+  assert.strictEqual(fs.readFileSync(other, 'utf8'), '{"permissions":{"allow":["Read"]}}');
+});
+
+test('Dexter 4: a guarded file that no longer parses, or was deleted, is not "the probe\'s change": nothing is written', () => {
+  const dir = tmpDir('cc-guard-');
+  const broken = path.join(dir, 'a.json');
+  const gone = path.join(dir, 'b.json');
+  fs.writeFileSync(broken, S0); fs.writeFileSync(gone, S0);
+  const guard = createSettingsGuard([broken, gone]);
+  fs.writeFileSync(broken, '{ half');
+  fs.unlinkSync(gone);
+  assert.throws(() => guard.restore(), (e) => e.message.includes(broken) && e.message.includes(gone));
+  assert.strictEqual(fs.readFileSync(broken, 'utf8'), '{ half');
+  assert.ok(!fs.existsSync(gone));
 });
