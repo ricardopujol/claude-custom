@@ -50,12 +50,26 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null 
   let exitListener = null;
 
   // Returns the files that had changed (and are now put back). Idempotent.
+  // EVERY file is tried (PR #284 r1, Miguel Y1 = Dexter 7: the first failure used to stop the loop and leave the later files as
+  // /model wrote them). The failures are collected and thrown as ONE error naming each file; `onRestored` (the durable guard's
+  // stash drop) runs only when none failed.
   function restore() {
     const changed = [];
+    const failed = [];
     for (const [f, before] of snapshot) {
-      if (sameBytes(before, readOrNull(f))) continue;
-      changed.push(f);
-      if (before === null) rmIfThere(f); else writeAtomic(f, before);
+      try {
+        if (sameBytes(before, readOrNull(f))) continue;
+        if (before === null) rmIfThere(f); else writeAtomic(f, before);
+        changed.push(f);
+      } catch (err) {
+        failed.push({ file: f, why: (err && err.message) || String(err) });
+      }
+    }
+    if (failed.length) {
+      const err = new Error(`settings restore failed for ${failed.length} file(s): ${failed.map((x) => `${x.file} (${x.why})`).join('; ')}`);
+      err.failed = failed;
+      err.changed = changed;
+      throw err;
     }
     if (onRestored) onRestored();
     return changed;

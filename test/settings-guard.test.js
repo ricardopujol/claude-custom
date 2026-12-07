@@ -182,3 +182,40 @@ test('B1: a read error at restore time is never taken as "absent": nothing is re
   try { assert.throws(() => guard.restore(), /EPERM/); } finally { undo(); }
   assert.ok(fs.existsSync(absent), 'a file the guard could not read is left alone');
 });
+
+// ---- PR #284 r1 (Miguel Y1 = Dexter 7): one failed file must not stop the others ----
+test('Y1: restore tries EVERY file; one error names every file that failed; the others are back', () => {
+  const dir = tmpDir('cc-guard-');
+  const a = path.join(dir, 'a.json');
+  const b = path.join(dir, 'b.json');
+  const c = path.join(dir, 'c.json');
+  for (const [f, v] of [[a, 'A0'], [b, 'B0'], [c, 'C0']]) fs.writeFileSync(f, v);
+  const guard = createSettingsGuard([a, b, c]);
+  fs.unlinkSync(a); fs.mkdirSync(a);                 // a: can be neither read nor written back
+  fs.writeFileSync(b, 'B1');
+  fs.unlinkSync(c); fs.mkdirSync(c);                 // c: the same
+  let err = null;
+  try { guard.restore(); } catch (e) { err = e; }
+  assert.ok(err, 'the restore reports the failure');
+  assert.ok(err.message.includes(a) && err.message.includes(c), err.message);
+  assert.ok(!err.message.includes(b), 'b was put back, so it is not named');
+  assert.strictEqual(fs.readFileSync(b, 'utf8'), 'B0', 'the file after the failed one is restored in the same pass');
+});
+
+test('Y1: the durable guard keeps its stash when any file failed, and drops it once a later restore puts all back', () => {
+  const dir = tmpDir('cc-guard-');
+  const stash = path.join(dir, 'stash');
+  const a = path.join(dir, 'a.json');
+  const b = path.join(dir, 'b.json');
+  fs.writeFileSync(a, 'A0'); fs.writeFileSync(b, 'B0');
+  const { guard } = openDurableSettingsGuard([a, b], stash);
+  fs.unlinkSync(a); fs.mkdirSync(a);
+  fs.writeFileSync(b, 'B1');
+  assert.throws(() => guard.restore(), (e) => e.message.includes(a));
+  assert.strictEqual(fs.readFileSync(b, 'utf8'), 'B0');
+  assert.strictEqual(fs.readdirSync(stash).length, 1, 'the stash is kept');
+  fs.rmdirSync(a);
+  guard.restore();
+  assert.strictEqual(fs.readFileSync(a, 'utf8'), 'A0');
+  assert.strictEqual(fs.readdirSync(stash).length, 0, 'dropped once every file is back');
+});
