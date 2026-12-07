@@ -14,8 +14,10 @@
  * Signals (PR #284 r1, Dexter 2 = Miguel Y5): the runner NEVER cuts the probe's own cleanup short. On Windows `child.kill(sig)` is
  * TerminateProcess for every signal, and the probe shares this console, so a Ctrl+C already reaches it and starts its own SIGINT path
  * (sweep the hosts, restore the files). The runner forwards nothing there: it waits for the probe to end, at most WAIT_MS, then says
- * the probe is still running (with its pid) and exits 130, leaving the probe to finish. On POSIX the terminal sends SIGINT to the whole
- * group, so only SIGTERM and SIGHUP (which reach the runner alone) are forwarded.
+ * the probe is still running (with its pid) and exits 130, leaving the probe to finish. On POSIX `child.kill(sig)` is a real signal,
+ * so every signal the runner receives is forwarded (PR #284 r2, Dexter Low 1): a `kill -INT <runner pid>` reaches the runner ALONE,
+ * and a SIGINT kept back left the probe running with no cleanup. A keyboard Ctrl+C, which the terminal also sends to the probe, then
+ * reaches it twice; the probes' SIGINT paths clean up synchronously and exit, so the second one finds nothing left to do.
  *
  * It takes no heavy lock itself: the probe takes it (verify/lib/launch-electron.js, verify/lib/electron-main-lock.js).
  */
@@ -57,7 +59,7 @@ function installSignalPolicy({ child, platform = process.platform, proc = proces
   log = (m) => console.error(m), exit = (c) => process.exit(c), setTimer = setTimeout } = {}) {
   let waiting = null;
   const onSignal = (sig) => {
-    if (platform !== 'win32' && sig !== 'SIGINT') { try { child.kill(sig); } catch { /* already gone */ } }
+    if (platform !== 'win32') { try { child.kill(sig); } catch { /* already gone */ } }
     if (waiting !== null) return;
     waiting = setTimer(() => {
       log(`[run-probe-clean] ${sig}: the probe (pid ${child.pid}) is still running ${Math.round(waitMs / 1000)} s later; `

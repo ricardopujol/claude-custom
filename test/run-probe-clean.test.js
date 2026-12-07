@@ -82,12 +82,24 @@ test('Dexter 2: the child\'s own exit is passed through; a signal death is non-z
   assert.deepStrictEqual(b.exits, [1]);
 });
 
-test('Dexter 2: on POSIX, SIGTERM/SIGHUP are forwarded (they reach only the runner) but SIGINT is not (the terminal sends it to both)', () => {
+// PR #284 r2 (Dexter Low 1): `kill -INT <runner pid>` reaches the runner ALONE, so a SIGINT the runner kept to itself left the probe
+// running with no cleanup. On POSIX every signal the runner receives goes on to the probe; the bounded wait and 130 stay.
+test('Dexter r2 Low 1: on POSIX, a SIGINT sent to the runner alone is forwarded to the probe', () => {
   const f = fakes('linux');
+  f.proc.emit('SIGINT', 'SIGINT');
+  assert.deepStrictEqual(f.child.killed, ['SIGINT'], 'the probe hears the SIGINT and starts its own cleanup');
+  assert.strictEqual(f.timers.length, 1, 'the runner still waits, bounded');
+  f.timers[0].fn();
+  assert.deepStrictEqual(f.exits, [130]);
+});
+
+test('Dexter r2 Low 1: on POSIX, SIGINT, SIGTERM and SIGHUP are all forwarded, in order; one bounded wait', () => {
+  const f = fakes('darwin');
   f.proc.emit('SIGINT', 'SIGINT');
   f.proc.emit('SIGTERM', 'SIGTERM');
   f.proc.emit('SIGHUP', 'SIGHUP');
-  assert.deepStrictEqual(f.child.killed, ['SIGTERM', 'SIGHUP']);
+  assert.deepStrictEqual(f.child.killed, ['SIGINT', 'SIGTERM', 'SIGHUP']);
+  assert.strictEqual(f.timers.length, 1);
 });
 
 // ---- PR #284 r1 (Dexter 6 = Miguel Y6): keep the switches a person sets ON PURPOSE; drop only what a session hands down ----
