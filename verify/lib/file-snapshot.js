@@ -13,10 +13,13 @@
  * before you are sure the write succeeds).
  */
 const fs = require('fs');
+const path = require('path');
+const { readOrAbsent, rmIfThere } = require('./safe-fs');
 
+// null = the file did not exist. ONLY ENOENT means that: any other read error (EPERM, EBUSY ...) throws, so the probe stops before it
+// changes anything (PR #284 r1, Miguel B1 / Dexter 5: "absent" made restore delete a file that was there).
 function snapshotFile(file) {
-  let original = null;          // null = the file did not exist
-  try { original = fs.readFileSync(file); } catch { original = null; }
+  const original = readOrAbsent(file);
   let restored = false;
   return {
     existed: original !== null,
@@ -54,9 +57,6 @@ function writeAtomic(file, bytes) {
   fs.writeFileSync(tmp, bytes);
   fs.renameSync(tmp, file);
 }
-function rmIfThere(file) {
-  try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
-}
 
 /** 'restored' (the original's bytes are back), 'removed' (there was no original: the file a killed run wrote is gone), or 'none'. */
 function recoverLeftover(file) {
@@ -75,8 +75,11 @@ function recoverLeftover(file) {
 }
 
 function durableSnapshot(file) {
-  let original = null;
-  try { original = fs.readFileSync(file); } catch { original = null; }
+  const original = readOrAbsent(file);
+  // A folder that does not exist yet (a fresh worktree has no .harness/state) holds no file: "absent", and the marker needs the folder
+  // (Miguel Y4: this threw ENOENT before the probe started). Every caller's file is under the checkout's .harness, so the folder made
+  // here is the one the probe would make itself.
+  if (original === null) fs.mkdirSync(path.dirname(file), { recursive: true });
   if (original === null) fs.writeFileSync(absentOf(file), '');
   else writeAtomic(asideOf(file), original);
   let restored = false;

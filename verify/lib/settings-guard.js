@@ -26,6 +26,7 @@
  */
 const fs = require('fs');
 const path = require('path');
+const { readOrAbsent, rmIfThere } = require('./safe-fs');
 
 const STASH_NAME = 'settings-stash.json';
 
@@ -40,7 +41,8 @@ function writeAtomic(file, bytes) {
   }
 }
 
-const readOrNull = (f) => { try { return fs.readFileSync(f); } catch { return null; } };
+// Only ENOENT is "absent"; any other read error throws (PR #284 r1 B1: an EPERM read as absent made restore delete the real file).
+const readOrNull = readOrAbsent;
 const sameBytes = (a, b) => (a === null ? b === null : (b !== null && a.equals(b)));
 
 function createSettingsGuard(files, { snapshot: given = null, onRestored = null } = {}) {
@@ -53,7 +55,7 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null 
     for (const [f, before] of snapshot) {
       if (sameBytes(before, readOrNull(f))) continue;
       changed.push(f);
-      if (before === null) fs.rmSync(f, { force: true }); else writeAtomic(f, before);
+      if (before === null) rmIfThere(f); else writeAtomic(f, before);
     }
     if (onRestored) onRestored();
     return changed;
@@ -90,7 +92,10 @@ function openDurableSettingsGuard(files, stashDir) {
   const stashFile = path.join(stashDir, STASH_NAME);
   const left = readStash(stashDir);
   if (left) {
-    const differs = left.files.filter((e) => !sameBytes(e.original, readOrNull(e.file)));
+    let differs;
+    try { differs = left.files.filter((e) => !sameBytes(e.original, readOrNull(e.file))); } catch (err) {
+      return { refused: true, why: `a guarded file could not be read to judge the leftover stash ${stashFile} (${err.message}); nothing was changed.` };
+    }
     if (differs.length) {
       return { refused: true, why: `a killed earlier run (pid ${left.pid}, ${left.at}) left ${differs.map((e) => e.file).join(', ')} `
         + `different from the original it saved in ${stashFile}. Compare them and put back what you want, then delete that stash.` };
@@ -99,7 +104,10 @@ function openDurableSettingsGuard(files, stashDir) {
   } else if (fs.existsSync(stashFile)) {
     return { refused: true, why: `${stashFile} exists but cannot be read; look at it, then delete it.` };
   }
-  const snapshot = new Map(files.map((f) => [f, readOrNull(f)]));
+  let snapshot;
+  try { snapshot = new Map(files.map((f) => [f, readOrNull(f)])); } catch (err) {
+    return { refused: true, why: `a guarded file could not be read (${err.message}), so its state is unknown; nothing was changed.` };
+  }
   fs.mkdirSync(stashDir, { recursive: true });
   writeAtomic(stashFile, JSON.stringify({ pid: process.pid, at: new Date().toISOString(),
     files: [...snapshot].map(([file, b]) => ({ file, b64: b === null ? null : b.toString('base64') })) }));

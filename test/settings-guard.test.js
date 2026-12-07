@@ -131,3 +131,54 @@ test('durable: an unreadable stash refuses the run rather than guessing', () => 
   fs.writeFileSync(path.join(stash, STASH_NAME), '{ half');
   assert.strictEqual(openDurableSettingsGuard([path.join(dir, 'settings.json')], stash).refused, true);
 });
+
+// ---- PR #284 r1 (Miguel B1 = Dexter 1): only ENOENT means "absent" ----
+// A transient EPERM/EBUSY at snapshot time (Syncthing, another session's /model, an antivirus) was read as "the file did not exist";
+// restore then DELETED the real settings.json. Now any read error but ENOENT stops the guard before anything is changed.
+function failReadOnce(target, code) {
+  const real = fs.readFileSync;
+  let armed = true;
+  fs.readFileSync = function stubbed(p, ...rest) {
+    if (armed && typeof p === 'string' && path.resolve(p) === path.resolve(target)) {
+      armed = false;
+      throw Object.assign(new Error(`${code}: stubbed read of ${p}`), { code });
+    }
+    return real.call(this, p, ...rest);
+  };
+  return () => { fs.readFileSync = real; };
+}
+
+for (const code of ['EPERM', 'EBUSY']) {
+  test(`B1: an ${code} at snapshot time throws (createSettingsGuard) and the real file is never removed`, () => {
+    const dir = tmpDir('cc-guard-');
+    const file = path.join(dir, 'settings.json');
+    fs.writeFileSync(file, '{"model":"opus"}');
+    const undo = failReadOnce(file, code);
+    try { assert.throws(() => createSettingsGuard([file]), new RegExp(code)); } finally { undo(); }
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), '{"model":"opus"}');
+  });
+
+  test(`B1: an ${code} at snapshot time refuses the durable guard, writes no stash, and the file stays`, () => {
+    const dir = tmpDir('cc-guard-');
+    const stash = path.join(dir, 'stash');
+    const file = path.join(dir, 'settings.json');
+    fs.writeFileSync(file, '{"model":"opus"}');
+    const undo = failReadOnce(file, code);
+    let opened;
+    try { opened = openDurableSettingsGuard([file], stash); } finally { undo(); }
+    assert.strictEqual(opened.refused, true);
+    assert.match(opened.why, new RegExp(code));
+    assert.ok(!fs.existsSync(stash) || fs.readdirSync(stash).length === 0, 'no stash is written for a snapshot that failed');
+    assert.strictEqual(fs.readFileSync(file, 'utf8'), '{"model":"opus"}');
+  });
+}
+
+test('B1: a read error at restore time is never taken as "absent": nothing is removed, and the restore reports it', () => {
+  const dir = tmpDir('cc-guard-');
+  const absent = path.join(dir, 'settings.local.json');
+  const guard = createSettingsGuard([absent]);
+  fs.writeFileSync(absent, '{"model":"sonnet"}');
+  const undo = failReadOnce(absent, 'EPERM');
+  try { assert.throws(() => guard.restore(), /EPERM/); } finally { undo(); }
+  assert.ok(fs.existsSync(absent), 'a file the guard could not read is left alone');
+});
