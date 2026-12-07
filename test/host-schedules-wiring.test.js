@@ -60,7 +60,7 @@ test('the night\'s PR count refreshes the schedule, so a bedtime row\'s detail f
 
 test('hello carries the list, a window\'s request is answered to that window, and another host\'s write reaches this host\'s windows', () => {
   assert.match(HOST, /\n\s+schedules: schedulesControl\.payload\(\),/);
-  assert.match(HOST, /if \(schedulesControl\.handles\(msg\.type\)\) \{\s*sendControl\(ws, schedulesControl\.reply\(msg\)\);\s*return;\s*\}/);
+  assert.match(HOST, /controls\.register\('schedules', \(msg, \{ ws \}\) => \{\s*sendControl\(ws, schedulesControl\.reply\(msg\)\);\s*\}\);/);
   const at = HOST.indexOf("match: (f) => f === 'schedules.json'");
   assert.ok(at !== -1, 'a watch on the shared file');
   assert.match(HOST.slice(at, at + 260), /schedulesControl\.changed\(\)[\s\S]*broadcastControl\(frame\)/);

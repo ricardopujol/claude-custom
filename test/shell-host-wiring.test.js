@@ -108,7 +108,7 @@ test('main.js: the probe driver clicks the strip alert\'s Stop button with a rea
 });
 
 test('host.js: a stop ends the shell host the way it ends any host: the pty tree by pid, then its identity file', () => {
-  const stop = HOST.slice(HOST.indexOf("if (msg.type === 'stop') {"), HOST.indexOf("if (msg.type === 'raise') {"));
+  const stop = require('./host-controls').controlHandler('stop');
   assert.match(stop, /shutdown\(\);\s*process\.exit\(0\);/);
   const down = HOST.slice(HOST.indexOf('function shutdown({ removeIdentity = true } = {}) {'), HOST.indexOf("process.on('SIGINT'"));
   assert.ok(down.includes('stopPty(term, { killChildTree })'), 'host/kill-tree.js by pid, proven by start time');

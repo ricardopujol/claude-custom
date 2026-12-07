@@ -33,7 +33,7 @@ const { writeFileAtomic } = require('./atomic-write');
 const { panelDir, validSessionId, projectPageKey, projectPageDir, readPage, writtenBy, readHosts, setHostDecision, MAX_HTML_BYTES } = require('./canvas-store');
 const { isShelfEvent, artifactFromPayload, readShelf, addToShelf } = require('./canvas-shelf');
 
-// Every message type this control answers. host/control.js CONTROL_TYPES must list each, or the frame is typed into the
+// Every message type this control answers. host.js must register each (host/control-registry.js), or the frame is typed into the
 // pty as literal JSON (test/canvas-wiring.test.js checks both lists against each other).
 const CANVAS_TYPES = Object.freeze(['canvas-get', 'canvas-hosts']);
 

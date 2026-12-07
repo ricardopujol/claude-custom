@@ -25,9 +25,8 @@ function sentActions() {
 }
 
 function handledActions() {
-  const start = HOST.indexOf("if (msg.type === 'style')");
-  assert.ok(start !== -1, "host.js must have a 'style' branch for this check to mean anything");
-  return new Set([...HOST.slice(start).matchAll(/msg\.action === '([a-z-]+)'/g)].map((m) => m[1]));
+  const handler = require('./host-controls').controlHandler('style');
+  return new Set([...handler.matchAll(/msg\.action === '([a-z-]+)'/g)].map((m) => m[1]));
 }
 
 test('every style action the renderer sends is handled by the host', () => {

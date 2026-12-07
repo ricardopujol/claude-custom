@@ -2,8 +2,10 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { validResizeDims, parseControlFrame, handleFrame, MAX_TERMINAL_DIM, CONTROL_TYPES } =
+const { validResizeDims, MAX_TERMINAL_DIM } =
   require('../host/control');
+// Classified by the types host.js registers (host/control-registry.js, read by test/host-controls.js).
+const { parseControlFrame, handleFrame, CONTROL_TYPES } = require('./host-controls');
 
 // --- validResizeDims ---------------------------------------------------------
 
@@ -212,28 +214,13 @@ test('a style frame is CONTROL, and is never typed into the session', () => {
   assert.strictEqual(dispatchedWith.action, 'set-background');
 });
 
-test('every type host.js dispatches is on the control allow-list', () => {
-  // The general form of the bug above, so the next feature to add a control
-  // frame cannot reproduce it. Any `msg.type === 'x'` branch in
-  // dispatchControl whose 'x' is not in CONTROL_TYPES is a frame that gets
-  // typed into the session instead of handled.
-  const fs = require('fs');
-  const path = require('path');
-  const host = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
-  const start = host.indexOf('function dispatchControl');
-  assert.ok(start !== -1, 'dispatchControl must exist for this check to mean anything');
-  const body = host.slice(start, host.indexOf('\n  }', start));
-
-  const dispatched = new Set();
-  const re = /msg\.type === '([^']+)'/g;
-  let m;
-  while ((m = re.exec(body))) dispatched.add(m[1]);
-  assert.ok(dispatched.size > 0, 'found no dispatched types -- the scan is broken, not the code');
-
-  const missing = [...dispatched].filter(t => !CONTROL_TYPES.has(t));
-  assert.deepStrictEqual(missing, [],
-    'host.js dispatches these types, but parseControlFrame does not recognise them, ' +
-    'so the frames are written to the pty as literal keystrokes instead');
+test('every type host.js handles is on the control allow-list: one registry, no second list to forget', () => {
+  // The general form of the bug above. The allow-list IS the set of registered handlers (host/control-registry.js),
+  // so a handled type can no longer be missing from it; this pins that host.js has no other way to handle a type.
+  const { HOST_SRC } = require('./host-controls');
+  assert.doesNotMatch(HOST_SRC, /function dispatchControl\(/);
+  assert.doesNotMatch(HOST_SRC, /\bCONTROL_TYPES\b/);
+  assert.ok(CONTROL_TYPES.size > 0, 'found no registered types -- the scan is broken, not the code');
 });
 
 test('stop and raise frames are control, never typed into the pty', () => {

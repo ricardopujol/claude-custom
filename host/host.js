@@ -91,7 +91,8 @@ const { watchDir } = require('./wand-watch');
 const { createCanvasControl } = require('./canvas-control');
 const { canvasMcpEnabled } = require('./canvas-settings');
 const { validResizeDims, handleFrame, validAgentLogRequest, raiseTargets, idleStopVerdict, leftAsWindow,
-        CONTROL_TYPES, isControlClient } = require('./control');
+        isControlClient } = require('./control');
+const { createControlRegistry } = require('./control-registry');
 const { acceptOverride } = require('./layout-override');
 const { readQuota, createQuotaAnnouncer } = require('./quota');
 const { createHostQuota, recordModWindows } = require('./quota-share');
@@ -2615,6 +2616,473 @@ refreshAgentStats().then((stats) => {
 // client asks next.
 currentCatalogue().catch(() => {});
 
+// --- control frames (SECURITY BOUNDARY) ---------------------------------------------------------------------------------
+// Every client->host control type and its side effects, registered ONCE (host/control-registry.js). A text frame is
+// control only if its type is registered here; anything else is the person's own input and goes to the pty. The allowed
+// set IS this set of handlers (the hello's `controls` too), so a type can never be allowed with no handler, nor handled
+// but typed into the pty -- which happened twice while they were two lists (#24's `drop`, #29's `bugvault`).
+// A handler gets the frame and its connection: `ws` (who asked) and `agentLog` (that window's open agent log). A throw
+// is caught by handleFrame and logged; it never reaches the pty.
+// Each registration is a top-level `controls.register('<type>', ...)` line with a string literal: test/host-controls.js
+// reads them from this source, and test/control-registry.test.js holds them to the old list (the oracle).
+const controls = createControlRegistry();
+controls.register('resize', (msg) => {
+  // Validated before EITHER target is touched, and applied to both or
+  // neither: node-pty throws on bad dims, @xterm/headless instead
+  // silently clamps to a minimum of 2 columns, so an unvalidated resize
+  // can desync the two permanently -- a serialized 2-column screen would
+  // then be handed to every future attach.
+  if (validResizeDims(msg.cols, msg.rows)) {
+    if (term) term.resize(msg.cols, msg.rows);   // null while blocked
+    termState.resize(msg.cols, msg.rows);
+  } else {
+    // Dexter, 2026-09-15: every other rejection path in this file logs;
+    // a rejected resize previously said nothing, leaving the client's own
+    // (already-resized) xterm silently disagreeing with the host.
+    console.log('[host] rejected resize:', msg.cols, msg.rows);
+  }
+});
+
+controls.register('health', (msg) => {
+  // Caught: an unhandled rejection terminates Node by default.
+  runHealth().catch(() => {});   // broadcasts on start and on finish
+});
+
+controls.register('input', (msg) => {
+  // Miguel, 2026-09-15: unvalidated, `term.write(undefined)` reaches
+  // node-pty's deferred write queue and can throw OUTSIDE this function's
+  // caller's try/catch if the pty is not yet ready -- an uncaught
+  // exception that kills the host and the session with it.
+  if (typeof msg.data === 'string' && term) inputGate.input(msg.data);
+});
+
+controls.register('models', (msg, { ws }) => {
+  // Asynchronous and yielding for the same reason the fog read is: the
+  // loop here also accepts the hook helper's named-pipe connection, and
+  // it gives up after 80ms. `.then(ok).catch(err)`, not
+  // `.then(ok, err)` -- Dexter, 2026-09-15: the two-argument form does
+  // NOT catch a throw from `ok` itself, which would become an unhandled
+  // rejection.
+  // `seq` is echoed back VERBATIM, whatever it is (a number, absent,
+  // garbage) -- Dexter, PR #60 round 2, N1/N2. The client tags every
+  // request with one and uses the echo to tell "the reply to MY click"
+  // apart from an unrelated request's reply; the host has no reason to
+  // interpret it, only to hand it straight back.
+  currentCatalogue({ force: !!msg.force }).then(
+    (c) => ws.send(JSON.stringify({
+      type: 'models', models: c.models, source: c.source,
+      fetchedAt: c.fetchedAt, stale: c.stale, error: c.error, seq: msg.seq,
+      seats: readSeats(), max: MAX_SEATS, warnings: seatWarnings(readSeats()),
+    }))
+  ).catch((err) => {
+    // Tell the CLIENT, not only the log. A silent failure leaves the
+    // panel reading "loading..." forever, which looks like a slow host
+    // rather than a lost answer.
+    console.log('[host] catalogue failed:', err && err.message);
+    try {
+      ws.send(JSON.stringify({
+        type: 'models', models: [], source: 'none', stale: true,
+        error: err && err.message, seq: msg.seq, seats: readSeats(), max: MAX_SEATS, warnings: [],
+      }));
+    } catch { /* the socket went away */ }
+  });
+});
+
+controls.register('seat', (msg) => {
+  // add / remove. The RESULT is broadcast rather than returned to the
+  // asking client alone: two windows on one project share a council, and
+  // one of them silently disagreeing about who is seated is worse than a
+  // redraw.
+  const before = readSeats();
+  let seats = before;
+  let error = null;
+  if (msg.action === 'remove') {
+    seats = removeSeat(before, msg.id);
+  } else {
+    const model = (msg.model && typeof msg.model === 'object') ? msg.model : null;
+    const r = addSeat(before, model);
+    seats = r.seats;
+    error = r.error;
+  }
+  if (seats !== before) store.write('council', { seats });
+  broadcastControl({ ...seatPayload(seats), error });
+});
+
+controls.register('fog', (msg, { ws }) => {
+  // Answered on demand, asynchronously, yielding as it goes -- the read
+  // must never hold the loop past the helper's 80ms connect timeout, or
+  // it drops the hook events this panel is drawn from.
+  currentFog().then(
+    fog => ws.send(JSON.stringify({ type: 'fog', ...fog }))
+  ).catch(err => {
+    // Tell the CLIENT, not just the log. A silent failure left the panel
+    // reading "reading the map..." forever, which looks like a slow host
+    // rather than a lost answer.
+    console.log('[host] fog read failed:', err && err.message);
+    try {
+      ws.send(JSON.stringify({ type: 'fog', files: [], explored: 0, total: 0,
+        status: { failed: true, error: err && err.message } }));
+    } catch { /* the client went away */ }
+  });
+});
+
+controls.register('drop', (msg, { ws }) => {
+  // Dispatched here rather than from the ws handler, which is where this
+  // branch originally put it: #18 landed in between and moved every
+  // control frame behind parseControlFrame's allow-list. A `drop` frame
+  // that is not on that list is not merely ignored -- it falls through to
+  // `term.write` and is TYPED, verbatim JSON and all, into a session
+  // running --dangerously-skip-permissions. That is the exact hole #18
+  // exists to close, and it would have reopened silently on merge.
+  handleDrop(msg, ws);
+});
+
+controls.register('lean', (msg, { ws }) => {
+  leanGate.set(ws, msg.on === true);
+});
+
+// RE-HOMED during the develop merge, and this is the second time this
+// exact conflict has hidden this exact defect. This handler lived in the
+// ws message handler's inline if-chain, which is the shape #18 replaced
+// with parseControlFrame + dispatchControl. Taking develop's side of the
+// conflict wholesale -- the obviously correct resolution, since that side
+// IS the newer architecture -- silently deletes this branch's only
+// feature, and a `bugvault` frame then falls through to `term.write` and
+// is TYPED, verbatim JSON and all, into a session running
+// --dangerously-skip-permissions. #24's `drop` handler was lost and
+// recovered the same way.
+controls.register('bugvault', (msg) => {
+  // Synchronous JSON, unlike fog's git walk -- answered inline, then
+  // broadcast, same as the seat protocol: two windows on one project
+  // share a vault, so one of them silently disagreeing about what is
+  // recorded is worse than a redraw.
+  // Routing lives in host/bugvault.js so it can be tested without a pty.
+  // Dexter F4: the if-chain that used to stand here initialised `result`
+  // to `{ ok: true }`, so an unrecognised action was broadcast as a
+  // SUCCESS -- fail-open, in the dispatcher. F5: it also passed
+  // `msg.fixed === true`, collapsing "explicitly false" and "absent" into
+  // the same value before the vault could tell them apart.
+  const result = applyVaultAction(bugVault, msg);
+  broadcastControl({ type: 'bugvault', ...vaultPayload(), error: result.ok ? null : result.error });
+});
+
+controls.register('projects', (msg, { ws }) => {
+  sendProjects(ws);
+});
+
+controls.register('open', (msg, { ws }) => {
+  openProject(msg, ws);
+});
+
+controls.register('style', (msg, { ws }) => {
+  // set-background / reset-background / set-look / reroll-look. A refusal answers ONLY the asking
+  // client -- it is that action failing, not a state change anyone else
+  // needs to hear about, the same distinction host/host.js already draws
+  // for the project picker's 'open' errors. A successful change IS
+  // broadcast: two windows can attach to one host and one of them silently
+  // disagreeing about what is showing is worse than a redraw.
+  //
+  // `ask` names the Style-tab section that asked, echoed on the refusal and
+  // on the broadcast, so the view files a refusal under the request it
+  // ANSWERS rather than whichever was sent last (Dexter F2). Only known
+  // section names are echoed.
+  const ask = msg.ask === 'colours' || msg.ask === 'background' ? msg.ask : undefined;
+  const refuse = (error) => ws.send(JSON.stringify({ type: 'style', ask, error }));
+  const announce = () => broadcastControl({ type: 'style', ask, ...currentStyle() });
+  if (msg.action === 'set-background') {
+    const asked = msg && msg.path;
+    if (typeof asked !== 'string' || !asked.trim()) {
+      refuse('no file was given');
+      return;
+    }
+    // Async (Miguel M1): the copy of a large video must not stall every viewer.
+    setBackground({ source: asked, cwd: STATE_ROOT }).then((r) => {
+      if (!r.ok) {
+        console.log('[host] style refused :', r.reason);
+        refuse(r.reason);
+        return;
+      }
+      announce();
+    }).catch((err) => refuse(`could not set the background: ${err && err.message}`));
+    return;
+  }
+  if (msg.action === 'reset-background') {
+    try {
+      resetBackground({ cwd: STATE_ROOT });
+    } catch (err) {
+      refuse(`could not reset: ${err.message}`);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'reroll-look') {
+    // The Style tab's "Random colours": host/style.js generates and saves,
+    // with the same refusals set-look has.
+    const r = rerollLook({ cwd: STATE_ROOT, terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'set-mode') {
+    // Backlog #25: Dark / Light. host/style.js swaps the project's two looks (rolling a palette the first
+    // time a mode is chosen); the CLI's own theme follows on the next launch (LAUNCH_CLI_THEME).
+    const r = setMode({ cwd: STATE_ROOT, mode: msg.mode, userTheme: USER_CLI_THEME, terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'match-colours') {
+    // "Match colours to this background" (#34): `seeds` are the few dominant colours the
+    // renderer sampled from the picture or the video's current frame. Never the pixels.
+    // `setAt` is the background the renderer sampled: a match for one that has since been reset or
+    // replaced (by another window) is refused in host/style.js (Dexter D5).
+    const r = matchLook({ cwd: STATE_ROOT, seeds: msg.seeds, setAt: msg.setAt,
+      terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'set-look') {
+    // Colours and darkness only -- host/style.js refuses any other key, so
+    // this cannot point the background at a file it did not copy in.
+    const r = setLook({ cwd: STATE_ROOT, patch: msg.look });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+});
+
+controls.register('portrait', (msg) => {
+  if (msg.action === 'set-global' || msg.action === 'reset-global') handleGlobalPortrait(msg);
+  else handlePortraitUpload(msg);
+});
+
+const loadoutHandler = (msg) => {
+  // Broadcast, refusal included: the frame carries the true state, and two
+  // windows disagreeing about a belt is worse than a redraw. No frame from
+  // host/loadout-control.js is `quiet` (PR #64 N1), so a refusal stays visible.
+  broadcastControl(loadoutControl.handle(msg));
+};
+controls.register('loadout-equip', loadoutHandler);
+controls.register('loadout-unequip', loadoutHandler);
+
+const wandHandler = (msg) => {
+  // Broadcast, refusal included: the frame carries the true state, and two windows disagreeing about
+  // a favourite is worse than a redraw. Answers are never `quiet` (host/wand-control.js).
+  broadcastControl(wandControl.handle(msg));
+};
+controls.register('wand-add', wandHandler);
+controls.register('wand-update', wandHandler);
+controls.register('wand-delete', wandHandler);
+controls.register('wand-move', wandHandler);
+controls.register('wand-skills', wandHandler);
+controls.register('wand-reset', wandHandler);
+
+const canvasHandler = (msg) => {
+  // Answered by a broadcast `canvas` frame (host/canvas-control.js), the refusal included.
+  canvasControl.handle(msg);
+};
+controls.register('canvas-get', canvasHandler);
+controls.register('canvas-hosts', canvasHandler);
+
+controls.register('roster', (msg) => {
+  handleRosterMessage(msg);
+});
+
+controls.register('agent-log', (msg, { agentLog }) => {
+  // Read-only: opens a transcript the CLI already wrote, never touches it.
+  const req = validAgentLogRequest(msg);
+  if (!req) {
+    console.log('[host] rejected agent-log request:', msg.action);
+    return;
+  }
+  if (req.action === 'open') {
+    agentLog.open(req.agent).catch((err) => {
+      console.log('[host] agent-log open failed:', err && err.message);
+    });
+  } else {
+    agentLog.close();
+  }
+});
+
+controls.register('medal', (msg) => {
+  handleMedalMessage(msg);
+});
+
+controls.register('bubbles', (msg, { ws }) => {
+  handleBubblesMessage(msg, ws);
+});
+
+controls.register('usage', (msg) => {
+  usageCounters.bump(msg.key);       // junk keys and a file it can't read are refused inside; never an answer, never an error
+});
+
+controls.register('lock-override', (msg, { ws }) => {
+  // *Open anyway* (Extension X1): only a BLOCKED window with no session
+  // yet can start one past the lock. Not saved -- the next window on this
+  // worktree is blocked again. overrideSession re-checks first.
+  if (!gateOverride(lockState, term !== null)) {
+    console.log('[host] lock-override ignored in state', lockState.state);
+    return;
+  }
+  // A click during a re-check or a stop is answered, not dropped (Dexter, PR #76 F4).
+  if (lockBusy) {
+    sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
+    return;
+  }
+  overrideSession().catch((err) => console.log('[host] lock-override failed:', err && err.message));
+});
+
+controls.register('stop', (msg) => {
+  // A tab closed by hand (worktree tabs). The same teardown SIGTERM runs:
+  // release the lock, end the pty. Authorised like every control frame --
+  // the connection already presented the session token at the handshake.
+  console.log('[host] stop requested');
+  shutdown();
+  process.exit(0);
+});
+
+controls.register('raise', (msg, { ws }) => {
+  // *Go to that session*: every window attached here comes forward, and
+  // the sender learns how many there were (0 means nobody to raise). The
+  // sender is a one-shot client, not a window, so it is not counted.
+  const targets = raiseTargets(clients, ws);
+  for (const w of targets) sendControl(w, { type: 'raise' });
+  sendControl(ws, { type: 'raised', windows: targets.length });
+});
+
+controls.register('lock-stop-holder', (msg, { ws }) => {
+  // *Stop that session*: only a BLOCKED window with no session of its own
+  // asks. Once this host runs claude the holder is none of its business.
+  if (lockState.state !== 'blocked' || term !== null) {
+    console.log('[host] lock-stop-holder ignored in state', lockState.state);
+    return;
+  }
+  if (lockBusy) {
+    sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
+    return;
+  }
+  // The holder the PANE showed (Dexter F6): if a re-check repainted it to
+  // another holder meanwhile, host/stop-holder.js answers 'changed'.
+  stopLockHolder(msg.holder).catch((err) => console.log('[host] lock-stop-holder failed:', err && err.message));
+});
+
+controls.register('stop-if-idle', (msg, { ws }) => {
+  // *Stop that session*, asked of THIS host by a window another one
+  // blocked. Counted and acted on in one step (Dexter, PR #76 F2): a
+  // session with a window -- or one that just left, likely reloading -- is
+  // in use, so its windows come forward instead and nothing ends.
+  const targets = raiseTargets(clients, ws);
+  const v = idleStopVerdict({ windows: targets.length, lastWindowLeftAt, now: Date.now() });
+  if (!v.stop) {
+    console.log(`[host] stop-if-idle refused: ${v.windows} window(s)${v.recent ? ', one just left' : ''}`);
+    for (const w of targets) sendControl(w, { type: 'raise' });
+    sendControl(ws, { type: 'stop-if-idle', stopped: false, windows: v.windows, recent: Boolean(v.recent) });
+    return;
+  }
+  console.log('[host] stop-if-idle: no window, stopping');
+  // The answer is flushed before the host goes; a second later it goes
+  // anyway. Whichever comes first exits, so the other never runs.
+  setTimeout(() => { shutdown(); process.exit(0); }, 1000);
+  ws.send(JSON.stringify({ type: 'stop-if-idle', stopped: true }), () => { shutdown(); process.exit(0); });
+});
+
+controls.register('layout-override', (msg) => {
+  // *Just this tab* / *Reset to global* (layout pass L1). Broadcast, not
+  // just stored: two windows can attach to one host, and the one that
+  // didn't make the change must not keep drawing the old layout.
+  const r = acceptOverride(msg.layout);
+  if (!r.ok) {
+    console.log('[host] rejected layout-override');
+    return;
+  }
+  layoutOverride = r.value;
+  broadcastControl({ type: 'layout-override', layout: layoutOverride });
+});
+
+controls.register('git-tree', (msg, { ws }) => {
+  // The Git panel (documentation/PLAN_GIT_TREE.md). gitTree.get() never rejects: a failure
+  // arrives as { ok: false, error }, so the panel can say so instead of waiting forever.
+  gitTree.get().then(tree => {
+    try { ws.send(JSON.stringify({ type: 'git-tree', ...tree })); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('git-graph', (msg, { ws }) => {
+  // The Graph view. Like git-tree, it never rejects: a failure arrives as { ok: false, error }.
+  gitGraph.get().then(graph => {
+    try { ws.send(JSON.stringify({ type: 'git-graph', ...graph })); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('repo', (msg, { ws }) => {
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a
+  // failure is { ok: false, why | error }, so the page can say so instead of waiting forever.
+  repoService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('docs-drift', (msg, { ws }) => {
+  // Dismiss a note (hidden for good, on every window of the project) or ask for the list again. The host only ever
+  // hides a note: no document is touched.
+  if (msg.action === 'dismiss' && typeof msg.id === 'string') {
+    const r = drift.dismiss(msg.id);
+    // A good dismissal was just broadcast to every window (this one too); a failed one is said, to the window that asked.
+    if (!r.ok) {
+      console.log('[drift] dismiss failed:', r.error);
+      sendControl(ws, { type: 'docs-drift', ...drift.snapshot(), error: `Couldn't hide that note: ${r.error}` });
+    }
+    return;
+  }
+  sendControl(ws, { type: 'docs-drift', ...drift.snapshot() });
+});
+
+controls.register('ask', (msg, { ws }) => {
+  // Which windows have an Ask panel open (per socket, so one window can't cancel another): the explainer is Active while any does.
+  // Not answered: it asks for nothing.
+  if (msg.op === 'panel') { askExplainer.setPanel(ws, msg.open === true); return; }
+  if (msg.op === 'ask') usageCounters.bump('ask:question');
+  else if (msg.op === 'explain') usageCounters.bump('ask:explain');
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, reason, ... }.
+  askService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('changes', (msg, { ws }) => {
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, error | why }.
+  changesService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('map', (msg, { ws }) => {
+  // The Map panel (BACKLOG #120) asks, while it is on screen, for the event rates and the tool in hand. Answers ONLY the asker.
+  try { ws.send(JSON.stringify({ type: 'map', ...mapFeed.snapshot() })); } catch { /* the client went away */ }
+});
+
+controls.register('schedules', (msg, { ws }) => {
+  sendControl(ws, schedulesControl.reply(msg));
+});
+
+// OSC 7501 (BACKLOG #116): host -> window only. Registered so the hello tells a window the host sends it (an older host never
+// does) and so a stray frame of this type is never TYPED into the pty as JSON. Nothing to do with one.
+controls.register('program-status', () => {});
+
 wss.on('connection', (ws, req) => {
   clients.add(ws);
   ws.openedAt = Date.now();
@@ -2651,7 +3119,7 @@ wss.on('connection', (ws, req) => {
     // What this host accepts as control. host/host-client.js sends `stop` /
     // `raise` only to a host that lists them: an older one would type them into
     // the session as input (PR #75).
-    controls: [...CONTROL_TYPES],
+    controls: controls.types(),
     cwd: CWD,
     // Whether the claude-custom mod is on, off or could not load, and why (PR #197 Miguel Y9): the diagnostics pane says it.
     modStatus,
@@ -2798,467 +3266,18 @@ wss.on('connection', (ws, req) => {
     watchedEnd: (agentId) => mood.watchedEnd(agentId),
     send: (frame) => sendControl(ws, frame),
   });
+  // What a control handler gets besides the frame (the registry above): who asked, and that window's agent log.
+  const ctx = { ws, agentLog };
 
   const replay = termState.serialize();
   if (replay) ws.send(Buffer.from(replay, 'utf8'), { binary: true });
   if (endedFrame) ws.send(endedFrame);       // a client that arrives while a failed start lingers still hears why
 
-  // The actual side effects for each known control type. Kept as a plain
-  // function (not inline in the message handler) so `handleFrame` -- the
-  // classify/dispatch/fall-through SHAPE -- can be tested in host/control.js
-  // against a fake dispatch, per Miguel and Dexter's 2026-09-15 finding that
-  // the first version of this fix had no test for the property that actually
-  // mattered: a throwing dispatch must never reach literal input.
-  function dispatchControl(msg) {
-    if (msg.type === 'resize') {
-      // Validated before EITHER target is touched, and applied to both or
-      // neither: node-pty throws on bad dims, @xterm/headless instead
-      // silently clamps to a minimum of 2 columns, so an unvalidated resize
-      // can desync the two permanently -- a serialized 2-column screen would
-      // then be handed to every future attach.
-      if (validResizeDims(msg.cols, msg.rows)) {
-        if (term) term.resize(msg.cols, msg.rows);   // null while blocked
-        termState.resize(msg.cols, msg.rows);
-      } else {
-        // Dexter, 2026-09-15: every other rejection path in this file logs;
-        // a rejected resize previously said nothing, leaving the client's own
-        // (already-resized) xterm silently disagreeing with the host.
-        console.log('[host] rejected resize:', msg.cols, msg.rows);
-      }
-      return;
-    }
-    if (msg.type === 'drop') {
-      // Dispatched here rather than from the ws handler, which is where this
-      // branch originally put it: #18 landed in between and moved every
-      // control frame behind parseControlFrame's allow-list. A `drop` frame
-      // that is not on that list is not merely ignored -- it falls through to
-      // `term.write` and is TYPED, verbatim JSON and all, into a session
-      // running --dangerously-skip-permissions. That is the exact hole #18
-      // exists to close, and it would have reopened silently on merge.
-      handleDrop(msg, ws);
-      return;
-    }
-    // RE-HOMED during the develop merge, and this is the second time this
-    // exact conflict has hidden this exact defect. This handler lived in the
-    // ws message handler's inline if-chain, which is the shape #18 replaced
-    // with parseControlFrame + dispatchControl. Taking develop's side of the
-    // conflict wholesale -- the obviously correct resolution, since that side
-    // IS the newer architecture -- silently deletes this branch's only
-    // feature, and a `bugvault` frame then falls through to `term.write` and
-    // is TYPED, verbatim JSON and all, into a session running
-    // --dangerously-skip-permissions. #24's `drop` handler was lost and
-    // recovered the same way.
-    if (msg.type === 'bugvault') {
-      // Synchronous JSON, unlike fog's git walk -- answered inline, then
-      // broadcast, same as the seat protocol: two windows on one project
-      // share a vault, so one of them silently disagreeing about what is
-      // recorded is worse than a redraw.
-      // Routing lives in host/bugvault.js so it can be tested without a pty.
-      // Dexter F4: the if-chain that used to stand here initialised `result`
-      // to `{ ok: true }`, so an unrecognised action was broadcast as a
-      // SUCCESS -- fail-open, in the dispatcher. F5: it also passed
-      // `msg.fixed === true`, collapsing "explicitly false" and "absent" into
-      // the same value before the vault could tell them apart.
-      const result = applyVaultAction(bugVault, msg);
-      broadcastControl({ type: 'bugvault', ...vaultPayload(), error: result.ok ? null : result.error });
-      return;
-    }
-    if (msg.type === 'agent-log') {
-      // Read-only: opens a transcript the CLI already wrote, never touches it.
-      const req = validAgentLogRequest(msg);
-      if (!req) {
-        console.log('[host] rejected agent-log request:', msg.action);
-        return;
-      }
-      if (req.action === 'open') {
-        agentLog.open(req.agent).catch((err) => {
-          console.log('[host] agent-log open failed:', err && err.message);
-        });
-      } else {
-        agentLog.close();
-      }
-      return;
-    }
-    if (msg.type === 'projects') {
-      sendProjects(ws);
-      return;
-    }
-    if (msg.type === 'open') {
-      openProject(msg, ws);
-      return;
-    }
-    if (msg.type === 'health') {
-      // Caught: an unhandled rejection terminates Node by default.
-      runHealth().catch(() => {});   // broadcasts on start and on finish
-      return;
-    }
-    if (msg.type === 'lean') {
-      leanGate.set(ws, msg.on === true);
-      return;
-    }
-    if (msg.type === 'input') {
-      // Miguel, 2026-09-15: unvalidated, `term.write(undefined)` reaches
-      // node-pty's deferred write queue and can throw OUTSIDE this function's
-      // caller's try/catch if the pty is not yet ready -- an uncaught
-      // exception that kills the host and the session with it.
-      if (typeof msg.data === 'string' && term) inputGate.input(msg.data);
-      return;
-    }
-    if (msg.type === 'layout-override') {
-      // *Just this tab* / *Reset to global* (layout pass L1). Broadcast, not
-      // just stored: two windows can attach to one host, and the one that
-      // didn't make the change must not keep drawing the old layout.
-      const r = acceptOverride(msg.layout);
-      if (!r.ok) {
-        console.log('[host] rejected layout-override');
-        return;
-      }
-      layoutOverride = r.value;
-      broadcastControl({ type: 'layout-override', layout: layoutOverride });
-      return;
-    }
-    if (msg.type === 'lock-override') {
-      // *Open anyway* (Extension X1): only a BLOCKED window with no session
-      // yet can start one past the lock. Not saved -- the next window on this
-      // worktree is blocked again. overrideSession re-checks first.
-      if (!gateOverride(lockState, term !== null)) {
-        console.log('[host] lock-override ignored in state', lockState.state);
-        return;
-      }
-      // A click during a re-check or a stop is answered, not dropped (Dexter, PR #76 F4).
-      if (lockBusy) {
-        sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
-        return;
-      }
-      overrideSession().catch((err) => console.log('[host] lock-override failed:', err && err.message));
-      return;
-    }
-    if (msg.type === 'lock-stop-holder') {
-      // *Stop that session*: only a BLOCKED window with no session of its own
-      // asks. Once this host runs claude the holder is none of its business.
-      if (lockState.state !== 'blocked' || term !== null) {
-        console.log('[host] lock-stop-holder ignored in state', lockState.state);
-        return;
-      }
-      if (lockBusy) {
-        sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
-        return;
-      }
-      // The holder the PANE showed (Dexter F6): if a re-check repainted it to
-      // another holder meanwhile, host/stop-holder.js answers 'changed'.
-      stopLockHolder(msg.holder).catch((err) => console.log('[host] lock-stop-holder failed:', err && err.message));
-      return;
-    }
-    if (msg.type === 'stop-if-idle') {
-      // *Stop that session*, asked of THIS host by a window another one
-      // blocked. Counted and acted on in one step (Dexter, PR #76 F2): a
-      // session with a window -- or one that just left, likely reloading -- is
-      // in use, so its windows come forward instead and nothing ends.
-      const targets = raiseTargets(clients, ws);
-      const v = idleStopVerdict({ windows: targets.length, lastWindowLeftAt, now: Date.now() });
-      if (!v.stop) {
-        console.log(`[host] stop-if-idle refused: ${v.windows} window(s)${v.recent ? ', one just left' : ''}`);
-        for (const w of targets) sendControl(w, { type: 'raise' });
-        sendControl(ws, { type: 'stop-if-idle', stopped: false, windows: v.windows, recent: Boolean(v.recent) });
-        return;
-      }
-      console.log('[host] stop-if-idle: no window, stopping');
-      // The answer is flushed before the host goes; a second later it goes
-      // anyway. Whichever comes first exits, so the other never runs.
-      setTimeout(() => { shutdown(); process.exit(0); }, 1000);
-      ws.send(JSON.stringify({ type: 'stop-if-idle', stopped: true }), () => { shutdown(); process.exit(0); });
-      return;
-    }
-    if (msg.type === 'stop') {
-      // A tab closed by hand (worktree tabs). The same teardown SIGTERM runs:
-      // release the lock, end the pty. Authorised like every control frame --
-      // the connection already presented the session token at the handshake.
-      console.log('[host] stop requested');
-      shutdown();
-      process.exit(0);
-    }
-    if (msg.type === 'raise') {
-      // *Go to that session*: every window attached here comes forward, and
-      // the sender learns how many there were (0 means nobody to raise). The
-      // sender is a one-shot client, not a window, so it is not counted.
-      const targets = raiseTargets(clients, ws);
-      for (const w of targets) sendControl(w, { type: 'raise' });
-      sendControl(ws, { type: 'raised', windows: targets.length });
-      return;
-    }
-    if (msg.type === 'models') {
-      // Asynchronous and yielding for the same reason the fog read is: the
-      // loop here also accepts the hook helper's named-pipe connection, and
-      // it gives up after 80ms. `.then(ok).catch(err)`, not
-      // `.then(ok, err)` -- Dexter, 2026-09-15: the two-argument form does
-      // NOT catch a throw from `ok` itself, which would become an unhandled
-      // rejection.
-      // `seq` is echoed back VERBATIM, whatever it is (a number, absent,
-      // garbage) -- Dexter, PR #60 round 2, N1/N2. The client tags every
-      // request with one and uses the echo to tell "the reply to MY click"
-      // apart from an unrelated request's reply; the host has no reason to
-      // interpret it, only to hand it straight back.
-      currentCatalogue({ force: !!msg.force }).then(
-        (c) => ws.send(JSON.stringify({
-          type: 'models', models: c.models, source: c.source,
-          fetchedAt: c.fetchedAt, stale: c.stale, error: c.error, seq: msg.seq,
-          seats: readSeats(), max: MAX_SEATS, warnings: seatWarnings(readSeats()),
-        }))
-      ).catch((err) => {
-        // Tell the CLIENT, not only the log. A silent failure leaves the
-        // panel reading "loading..." forever, which looks like a slow host
-        // rather than a lost answer.
-        console.log('[host] catalogue failed:', err && err.message);
-        try {
-          ws.send(JSON.stringify({
-            type: 'models', models: [], source: 'none', stale: true,
-            error: err && err.message, seq: msg.seq, seats: readSeats(), max: MAX_SEATS, warnings: [],
-          }));
-        } catch { /* the socket went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'seat') {
-      // add / remove. The RESULT is broadcast rather than returned to the
-      // asking client alone: two windows on one project share a council, and
-      // one of them silently disagreeing about who is seated is worse than a
-      // redraw.
-      const before = readSeats();
-      let seats = before;
-      let error = null;
-      if (msg.action === 'remove') {
-        seats = removeSeat(before, msg.id);
-      } else {
-        const model = (msg.model && typeof msg.model === 'object') ? msg.model : null;
-        const r = addSeat(before, model);
-        seats = r.seats;
-        error = r.error;
-      }
-      if (seats !== before) store.write('council', { seats });
-      broadcastControl({ ...seatPayload(seats), error });
-      return;
-    }
-    if (msg.type === 'portrait') {
-      if (msg.action === 'set-global' || msg.action === 'reset-global') handleGlobalPortrait(msg);
-      else handlePortraitUpload(msg);
-      return;
-    }
-    if (msg.type === 'roster') {
-      handleRosterMessage(msg);
-      return;
-    }
-    if (msg.type === 'medal') {
-      handleMedalMessage(msg);
-      return;
-    }
-    if (msg.type === 'usage') {
-      usageCounters.bump(msg.key);       // junk keys and a file it can't read are refused inside; never an answer, never an error
-      return;
-    }
-    if (msg.type === 'bubbles') {
-      handleBubblesMessage(msg, ws);
-      return;
-    }
-    if (canvasControl.handles(msg.type)) {
-      // Answered by a broadcast `canvas` frame (host/canvas-control.js), the refusal included.
-      canvasControl.handle(msg);
-      return;
-    }
-    if (schedulesControl.handles(msg.type)) {
-      sendControl(ws, schedulesControl.reply(msg));
-      return;
-    }
-    if (wandControl.handles(msg.type)) {
-      // Broadcast, refusal included: the frame carries the true state, and two windows disagreeing about
-      // a favourite is worse than a redraw. Answers are never `quiet` (host/wand-control.js).
-      broadcastControl(wandControl.handle(msg));
-      return;
-    }
-    if (msg.type === 'loadout-equip' || msg.type === 'loadout-unequip') {
-      // Broadcast, refusal included: the frame carries the true state, and two
-      // windows disagreeing about a belt is worse than a redraw. No frame from
-      // host/loadout-control.js is `quiet` (PR #64 N1), so a refusal stays visible.
-      broadcastControl(loadoutControl.handle(msg));
-      return;
-    }
-    if (msg.type === 'fog') {
-      // Answered on demand, asynchronously, yielding as it goes -- the read
-      // must never hold the loop past the helper's 80ms connect timeout, or
-      // it drops the hook events this panel is drawn from.
-      currentFog().then(
-        fog => ws.send(JSON.stringify({ type: 'fog', ...fog }))
-      ).catch(err => {
-        // Tell the CLIENT, not just the log. A silent failure left the panel
-        // reading "reading the map..." forever, which looks like a slow host
-        // rather than a lost answer.
-        console.log('[host] fog read failed:', err && err.message);
-        try {
-          ws.send(JSON.stringify({ type: 'fog', files: [], explored: 0, total: 0,
-            status: { failed: true, error: err && err.message } }));
-        } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'repo') {
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a
-      // failure is { ok: false, why | error }, so the page can say so instead of waiting forever.
-      repoService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'changes') {
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, error | why }.
-      changesService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'ask') {
-      // Which windows have an Ask panel open (per socket, so one window can't cancel another): the explainer is Active while any does.
-      // Not answered: it asks for nothing.
-      if (msg.op === 'panel') { askExplainer.setPanel(ws, msg.open === true); return; }
-      if (msg.op === 'ask') usageCounters.bump('ask:question');
-      else if (msg.op === 'explain') usageCounters.bump('ask:explain');
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, reason, ... }.
-      askService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'docs-drift') {
-      // Dismiss a note (hidden for good, on every window of the project) or ask for the list again. The host only ever
-      // hides a note: no document is touched.
-      if (msg.action === 'dismiss' && typeof msg.id === 'string') {
-        const r = drift.dismiss(msg.id);
-        // A good dismissal was just broadcast to every window (this one too); a failed one is said, to the window that asked.
-        if (!r.ok) {
-          console.log('[drift] dismiss failed:', r.error);
-          sendControl(ws, { type: 'docs-drift', ...drift.snapshot(), error: `Couldn't hide that note: ${r.error}` });
-        }
-        return;
-      }
-      sendControl(ws, { type: 'docs-drift', ...drift.snapshot() });
-      return;
-    }
-    if (msg.type === 'git-tree') {
-      // The Git panel (documentation/PLAN_GIT_TREE.md). gitTree.get() never rejects: a failure
-      // arrives as { ok: false, error }, so the panel can say so instead of waiting forever.
-      gitTree.get().then(tree => {
-        try { ws.send(JSON.stringify({ type: 'git-tree', ...tree })); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'git-graph') {
-      // The Graph view. Like git-tree, it never rejects: a failure arrives as { ok: false, error }.
-      gitGraph.get().then(graph => {
-        try { ws.send(JSON.stringify({ type: 'git-graph', ...graph })); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'map') {
-      // The Map panel (BACKLOG #120) asks, while it is on screen, for the event rates and the tool in hand. Answers ONLY the asker.
-      try { ws.send(JSON.stringify({ type: 'map', ...mapFeed.snapshot() })); } catch { /* the client went away */ }
-      return;
-    }
-    if (msg.type === 'style') {
-      // set-background / reset-background / set-look / reroll-look. A refusal answers ONLY the asking
-      // client -- it is that action failing, not a state change anyone else
-      // needs to hear about, the same distinction host/host.js already draws
-      // for the project picker's 'open' errors. A successful change IS
-      // broadcast: two windows can attach to one host and one of them silently
-      // disagreeing about what is showing is worse than a redraw.
-      //
-      // `ask` names the Style-tab section that asked, echoed on the refusal and
-      // on the broadcast, so the view files a refusal under the request it
-      // ANSWERS rather than whichever was sent last (Dexter F2). Only known
-      // section names are echoed.
-      const ask = msg.ask === 'colours' || msg.ask === 'background' ? msg.ask : undefined;
-      const refuse = (error) => ws.send(JSON.stringify({ type: 'style', ask, error }));
-      const announce = () => broadcastControl({ type: 'style', ask, ...currentStyle() });
-      if (msg.action === 'set-background') {
-        const asked = msg && msg.path;
-        if (typeof asked !== 'string' || !asked.trim()) {
-          refuse('no file was given');
-          return;
-        }
-        // Async (Miguel M1): the copy of a large video must not stall every viewer.
-        setBackground({ source: asked, cwd: STATE_ROOT }).then((r) => {
-          if (!r.ok) {
-            console.log('[host] style refused :', r.reason);
-            refuse(r.reason);
-            return;
-          }
-          announce();
-        }).catch((err) => refuse(`could not set the background: ${err && err.message}`));
-        return;
-      }
-      if (msg.action === 'reset-background') {
-        try {
-          resetBackground({ cwd: STATE_ROOT });
-        } catch (err) {
-          refuse(`could not reset: ${err.message}`);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'reroll-look') {
-        // The Style tab's "Random colours": host/style.js generates and saves,
-        // with the same refusals set-look has.
-        const r = rerollLook({ cwd: STATE_ROOT, terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'set-mode') {
-        // Backlog #25: Dark / Light. host/style.js swaps the project's two looks (rolling a palette the first
-        // time a mode is chosen); the CLI's own theme follows on the next launch (LAUNCH_CLI_THEME).
-        const r = setMode({ cwd: STATE_ROOT, mode: msg.mode, userTheme: USER_CLI_THEME, terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'match-colours') {
-        // "Match colours to this background" (#34): `seeds` are the few dominant colours the
-        // renderer sampled from the picture or the video's current frame. Never the pixels.
-        // `setAt` is the background the renderer sampled: a match for one that has since been reset or
-        // replaced (by another window) is refused in host/style.js (Dexter D5).
-        const r = matchLook({ cwd: STATE_ROOT, seeds: msg.seeds, setAt: msg.setAt,
-          terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'set-look') {
-        // Colours and darkness only -- host/style.js refuses any other key, so
-        // this cannot point the background at a file it did not copy in.
-        const r = setLook({ cwd: STATE_ROOT, patch: msg.look });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      return;
-    }
-  }
-
   ws.on('message', (raw, isBinary) => {
     // Control frames arrive as JSON; everything else is raw keystrokes.
     if (!isBinary) {
       const text = raw.toString();
-      const { error, msg } = handleFrame(text, dispatchControl, (t) => { if (term) inputGate.input(t); });
+      const { error, msg } = handleFrame(text, (msg) => controls.dispatch(msg, ctx), (t) => { if (term) inputGate.input(t); }, controls.isControlType);
       if (error) {
         // A handler that threw is not "not control JSON" -- `handleFrame`
         // guarantees this text was never passed to `term.write`. Log and

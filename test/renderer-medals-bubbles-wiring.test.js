@@ -10,7 +10,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const { parseControlFrame } = require('../host/control');
+const { parseControlFrame } = require('./host-controls');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
 const renderer = read('app', 'renderer.js');
@@ -35,8 +35,8 @@ test('every frame the renderer sends for them is handled by the host', () => {
   assert.match(renderer, /type: 'medal', action: 'remove'/);
   assert.match(renderer, /type: 'bubbles', action: 'set-enabled'/);
   assert.match(renderer, /type: 'bubbles', action: 'visible'/);
-  assert.match(host, /msg\.type === 'medal'/);
-  assert.match(host, /msg\.type === 'bubbles'/);
+  assert.match(host, /\ncontrols\.register\('medal', /);
+  assert.match(host, /\ncontrols\.register\('bubbles', /);
 });
 
 test('hello carries the medals and the bubbles switch, and the renderer reads both', () => {

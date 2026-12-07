@@ -8,7 +8,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { parseControlFrame, CONTROL_TYPES, handleFrame } = require('../host/control');
+const { parseControlFrame, CONTROL_TYPES, handleFrame, controlHandler } = require('./host-controls');
 
 const HOST_SRC = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
 
@@ -23,16 +23,13 @@ test('the changes frame is a known control type, never pty input', () => {
 
 test('hello lists it, because the page sends nothing until the host says it accepts `changes`', () => {
   const at = HOST_SRC.indexOf("type: 'hello'");
-  assert.match(HOST_SRC.slice(at, HOST_SRC.indexOf('});', at)), /controls:\s*\[\.\.\.CONTROL_TYPES\]/);
+  assert.match(HOST_SRC.slice(at, HOST_SRC.indexOf('});', at)), /controls:\s*controls\.types\(\)/);
 });
 
-test('host.js dispatches changes to the service and answers on the same socket, before it could fall through', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'changes'");
-  assert.ok(at !== -1, 'dispatchControl must handle changes');
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+test('host.js registers changes to the service and answers on the same socket', () => {
+  const branch = controlHandler('changes');
   assert.match(branch, /changesService\.handle\(msg\)/);
   assert.match(branch, /ws\.send\(JSON\.stringify\(reply\)\)/);
-  assert.match(branch, /return;/);
 });
 
 test('the service is built on this host\'s own worktree, and a changed notice goes to every window', () => {

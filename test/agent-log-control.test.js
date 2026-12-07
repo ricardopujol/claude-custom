@@ -9,7 +9,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { parseControlFrame, handleFrame, validAgentLogRequest, MAX_AGENT_NAME } = require('../host/control');
+const { validAgentLogRequest, MAX_AGENT_NAME } = require('../host/control');
+const { parseControlFrame, handleFrame, controlHandler } = require('./host-controls');
 
 test('an agent-log frame is recognised as control, not typed as input', () => {
   const frame = JSON.stringify({ type: 'agent-log', action: 'open', agent: 'code-reviewer' });
@@ -42,7 +43,7 @@ test('validAgentLogRequest refuses everything else', () => {
 const host = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
 
 test('host.js dispatches agent-log through the validator into a per-window session', () => {
-  assert.ok(/msg\.type === 'agent-log'/.test(host), 'dispatchControl must handle agent-log');
+  assert.match(controlHandler('agent-log'), /validAgentLogRequest\(msg\)/, 'host.js must register agent-log, through the validator');
   assert.ok(host.includes('validAgentLogRequest(msg)'), 'the frame must be validated before anything acts on it');
   assert.ok(host.includes('createLogSession({'), 'a log session is created per window');
   assert.ok(host.includes('mood.invocations()'), 'running state comes from the mood machine');
