@@ -819,3 +819,32 @@ test('project-window.js: probeView hands win, tabShell, focusMode, leanBridge an
     assert.doesNotMatch(view, new RegExp(`(^|[ ,])${name},`, 'm'), `${name} is not also a plain value`);
   }
 });
+
+// Moved from test/setting-reader.test.js when app/setting-reader.js joined Stryker's `mutate` (PR #283 Miguel S4): both read it as text.
+test('the page loads the setting reader before renderer.js, and reads the five settings through it', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
+  const at = (f) => html.indexOf(`<script src="./${f}"></script>`);
+  assert.ok(at('setting-reader.js') !== -1 && at('setting-reader.js') < at('renderer.js'));
+  const js = rendererSource();
+  for (const name of ['canvasMcpSetting', 'ccModSetting', 'traySetting', 'chromeSetting', 'fontSetting']) {
+    assert.match(js, new RegExp(`^const ${name} = window\\.settingReader\\.create\\(\\{`, 'm'), name);
+  }
+  const fonts = js.slice(js.indexOf('const fontSetting = '), js.indexOf('\n});', js.indexOf('const fontSetting = ')));
+  assert.match(fonts, /accept: \(r\) => !!r && \(r\.status === 'ok' \|\| r\.status === 'missing' \|\| r\.status === 'corrupt'\),/,
+    'unreadable (a transient lock) is no answer: ask again');
+  assert.match(fonts, /apply: \(r\) => takeFontSettings\(r\.settings\),/);
+  assert.match(js, /else fontSetting\.refresh\(\); \}\)\s*\.catch\(\(\) => fontSetting\.refresh\(\)\);/, 'a failed font save re-reads');
+});
+
+test('loaded as plain scripts in one scope, setting-reader.js and dock-probe.js publish their one name on window', () => {
+  // The renderer reaches both through `window.` (CLAUDE.md, "Traps", the first one): only a vm run sees the browser branch.
+  const vm = require('node:vm');
+  const ctx = vm.createContext({});
+  ctx.window = ctx;
+  for (const f of ['setting-reader.js', 'dock-probe.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', f), 'utf8'), ctx, { filename: f });
+  }
+  assert.strictEqual(typeof ctx.settingReader.create, 'function');
+  assert.strictEqual(typeof ctx.dockProbe.install, 'function');
+  assert.strictEqual(ctx.__dockProbe, undefined, 'loading the driver installs nothing: renderer.js calls install() on a ?probe=1 page');
+});

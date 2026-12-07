@@ -4,6 +4,9 @@
  * The panel's MCP switch and the mod's switch use it with canvasMcpRetryDelay and oneLoop (PR #125 Miguel M3: back off, stop, never
  * stack); the tray, the window chrome and the fonts use the default, every second, forever. test/renderer-canvas-wiring.test.js and
  * friends pin which setting is wired which way.
+ *
+ * In Stryker's command, and app/setting-reader.js is mutated (PR #283 Miguel S4): so nothing here reads a mutated module as text.
+ * The page-wiring check and the plain-script load are in test/source-contracts.test.js.
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -128,37 +131,4 @@ test('property: with the back-off, any run of answers asks at most 8 times, and 
     assert.deepStrictEqual(r.applied, firstOk === -1 ? [] : [answers[firstOk]]);
     assert.strictEqual(r.asks.length, firstOk === -1 ? CANVAS_MCP_MAX_TRIES : firstOk + 1);
   }), { numRuns: 100 });
-});
-
-test('the page loads the reader before renderer.js, and reads the five settings through it', () => {
-  const fs = require('fs');
-  const path = require('path');
-  const { rendererSource } = require('./renderer-source');
-  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
-  const at = (f) => html.indexOf(`<script src="./${f}"></script>`);
-  assert.ok(at('setting-reader.js') !== -1 && at('setting-reader.js') < at('renderer.js'));
-  const js = rendererSource();
-  for (const name of ['canvasMcpSetting', 'ccModSetting', 'traySetting', 'chromeSetting', 'fontSetting']) {
-    assert.match(js, new RegExp(`^const ${name} = window\\.settingReader\\.create\\(\\{`, 'm'), name);
-  }
-  const fonts = js.slice(js.indexOf('const fontSetting = '), js.indexOf('\n});', js.indexOf('const fontSetting = ')));
-  assert.match(fonts, /accept: \(r\) => !!r && \(r\.status === 'ok' \|\| r\.status === 'missing' \|\| r\.status === 'corrupt'\),/,
-    'unreadable (a transient lock) is no answer: ask again');
-  assert.match(fonts, /apply: \(r\) => takeFontSettings\(r\.settings\),/);
-  assert.match(js, /else fontSetting\.refresh\(\); \}\)\s*\.catch\(\(\) => fontSetting\.refresh\(\)\);/, 'a failed font save re-reads');
-});
-
-test('loaded as plain scripts in one scope, setting-reader.js and dock-probe.js publish their one name on window', () => {
-  // The renderer reaches both through `window.` (CLAUDE.md, "Traps", the first one): only a vm run sees the browser branch.
-  const fs = require('fs');
-  const path = require('path');
-  const vm = require('node:vm');
-  const ctx = vm.createContext({});
-  ctx.window = ctx;
-  for (const f of ['setting-reader.js', 'dock-probe.js']) {
-    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', f), 'utf8'), ctx, { filename: f });
-  }
-  assert.strictEqual(typeof ctx.settingReader.create, 'function');
-  assert.strictEqual(typeof ctx.dockProbe.install, 'function');
-  assert.strictEqual(ctx.__dockProbe, undefined, 'loading the driver installs nothing: renderer.js calls install() on a ?probe=1 page');
 });
