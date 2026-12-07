@@ -223,3 +223,15 @@ test('PR 3 step 9: onFocused is a required service, called with the window on fo
   const focus = src.slice(src.indexOf("win.on('focus', () => {"), src.indexOf("win.on('blur'"));
   assert.match(focus, /onFocused\(self\);/);
 });
+
+// PR #280 Miguel M1: the probe driver's api is built once, from probeView. A plain value where a getter belongs would freeze what the
+// api sees at build time (win and tabShell are null until start(); marks changes on every save).
+test('probeApi() builds without a started window and reads the window\'s state live through probeView', async () => {
+  const pw = make(tmpDir('pw-probe-'));
+  const api = pw.probeApi();
+  assert.strictEqual(pw.probeApi(), api, 'built once, on first use');
+  assert.deepStrictEqual(await api.hide(), { ok: false, error: 'no window' }, 'win is read (null before start), not missing');
+  assert.deepStrictEqual(await api.readerUnsaved('k', 'f'), { ok: false, error: 'no tab k' }, 'tabShell is read (null before start)');
+  // marks: 'missing' when the api was built; a saved mark makes it 'ok', and the api must answer the new state
+  assert.deepStrictEqual(await api.mark('feat/x', 'review'), { ok: true, state: 'ok' });
+});

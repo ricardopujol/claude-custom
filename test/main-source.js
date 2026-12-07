@@ -3,10 +3,10 @@
  * The main process's source as the wiring tests read it.
  *
  * Since the per-project state moved out of app/main.js into app/project-window.js, a test that pins a fact about "the main
- * process" has to read BOTH files, or it silently tests less. This is the one place that says which two. Flat in test/ (no
+ * process" has to read every file it lives in, or it silently tests less. This is the one place that says which. Flat in test/ (no
  * subfolders: test/renderer-scope.test.js walks it), and not a *.test.js file, so the runner doesn't run it.
  *
- *   mainProcessSource()              main.js + project-window.js, CRLF-normalised
+ *   mainProcessSource()              main.js + project-window.js + project-window-probe.js, CRLF-normalised
  *   mainProcessSource({ strip: 1 })  the same with block and whole-line comments removed (what main-shell-wiring reads)
  *   mainOnly() / windowOnly()        one file, for a fact that is about that file's own top level
  *   bodyAt(src, at)                  the braced body that starts at/after `at`, string-aware; a missing end FAILS
@@ -25,10 +25,11 @@ const stripComments = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s
 
 const mainOnly = ({ strip = false } = {}) => (strip ? stripComments(read('main.js')) : read('main.js'));
 const windowOnly = ({ strip = false } = {}) => (strip ? stripComments(read('project-window.js')) : read('project-window.js'));
+const windowProbeOnly = ({ strip = false } = {}) => (strip ? stripComments(read('project-window-probe.js')) : read('project-window-probe.js'));
 
-/** main.js then project-window.js, joined by a newline. */
+/** main.js, project-window.js, then project-window-probe.js (the window's probe-only half, Vladimir P2), joined by newlines. */
 function mainProcessSource({ strip = false } = {}) {
-  return `${mainOnly({ strip })}\n${windowOnly({ strip })}`;
+  return `${mainOnly({ strip })}\n${windowOnly({ strip })}\n${windowProbeOnly({ strip })}`;
 }
 
 /**
@@ -81,4 +82,4 @@ function uniqueMatch(src, regex) {
   return first.index;
 }
 
-module.exports = { mainProcessSource, mainOnly, windowOnly, bodyAt, stripComments, uniqueAt, uniqueMatch };
+module.exports = { mainProcessSource, mainOnly, windowOnly, windowProbeOnly, bodyAt, stripComments, uniqueAt, uniqueMatch };

@@ -804,3 +804,17 @@ test('Dexter 5: attachIfRunning checks `destroyed` again after its port walk, be
   const after = shell.slice(shell.indexOf('await hosts.choosePort(tab)', at));
   assert.match(after.slice(0, after.indexOf('present(tab')), /tab\.closed \|\| tab\.started \|\| tab\.starting \|\| destroyed\) return;/);
 });
+
+// PR #280 Miguel M1: the probe driver's view of a window reads its five `let`s through getters. test/project-window.test.js proves
+// marks live by behaviour; win, tabShell, focusMode and leanBridge only change after start(), which plain node can't run, so they
+// are pinned here: a plain `win,` would hand the api the null it was at construction.
+test('project-window.js: probeView hands win, tabShell, focusMode, leanBridge and marks as getters', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'project-window.js'), 'utf8').replace(/\r\n/g, '\n');
+  const at = src.indexOf('const probeView = {');
+  assert.ok(at !== -1, 'probeView is there');
+  const view = src.slice(at, src.indexOf('\n  };', at));
+  for (const name of ['win', 'tabShell', 'focusMode', 'leanBridge', 'marks']) {
+    assert.ok(view.includes(`get ${name}() { return ${name}; },`), `${name} is a getter`);
+    assert.doesNotMatch(view, new RegExp(`(^|[ ,])${name},`, 'm'), `${name} is not also a plain value`);
+  }
+});

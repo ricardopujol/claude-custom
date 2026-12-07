@@ -96,3 +96,49 @@ test('a poll tick that RETURNS a rejected promise is logged with the window\'s l
   assert.match(logs[0], /^\[Proj\] poll failed: .*poll rejected/);
   timers.dispose();
 });
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivors 7, 8, 9) ----------------------------------------------------------------------------
+
+function fakeClock() {
+  const fired = [];
+  const cleared = [];
+  let n = 0;
+  return {
+    fired, cleared,
+    setTimeoutFn: (fn) => { const t = { id: ++n, fn, unref() { this.unrefs = (this.unrefs || 0) + 1; } }; fired.push(t); return t; },
+    clearTimeoutFn: (t) => cleared.push(['timeout', t]),
+    setIntervalFn: () => ({ interval: true }),
+    clearIntervalFn: (t) => cleared.push(['interval', t]),
+  };
+}
+
+test('#231 survivor 7: a one-shot that fired leaves pending, so dispose() does not clear it', () => {
+  const c = fakeClock();
+  const timers = createWindowTimers({ label: 'P', ...c });
+  let ran = 0;
+  const t = timers.later('x', 5, () => { ran += 1; });
+  t.fn();
+  assert.strictEqual(ran, 1);
+  timers.dispose();
+  assert.deepStrictEqual(c.cleared, [], 'nothing to clear: the one-shot already fired and there is no poll');
+});
+
+test('#231 survivor 8: a one-shot is unref\'d once; a timer with no unref (a number) is fine', () => {
+  const c = fakeClock();
+  const t = createWindowTimers({ label: 'P', ...c }).later('x', 5, () => {});
+  assert.strictEqual(t.unrefs, 1);
+  const bare = createWindowTimers({ label: 'P', setTimeoutFn: () => 7, clearTimeoutFn: () => {} });
+  assert.doesNotThrow(() => bare.later('x', 5, () => {}));
+});
+
+test('#231 survivor 9: dispose() with no poll never calls clearInterval; with a poll it clears that one, once', () => {
+  const c = fakeClock();
+  createWindowTimers({ label: 'P', ...c }).dispose();
+  assert.deepStrictEqual(c.cleared, []);
+  const d = fakeClock();
+  const timers = createWindowTimers({ label: 'P', ...d });
+  timers.startPoll(1000, () => {});
+  timers.dispose();
+  timers.dispose();
+  assert.deepStrictEqual(d.cleared, [['interval', { interval: true }]]);
+});

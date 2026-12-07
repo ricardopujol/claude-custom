@@ -58,6 +58,12 @@
     .lane-form input { flex: 1 1 120px; min-width: 0; }
     .lane-form select:focus, .lane-form input:focus { outline: none; border-color: var(--accent); }
     .card-note { color: var(--dim); font-size: 12px; }
+    /* W-PR2: finished worktrees that left the disk, blocked ones with their reason, idle spikes with Remove / Keep */
+    .cleanup { display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+    .cleanup-line.removed { color: var(--ok); }
+    .cleanup-line.blocked { color: var(--accent); }
+    .spike { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .spike-question { flex: 1 1 100%; }
     .empty { color: var(--dim); padding: 40px 0; text-align: center; grid-column: 1 / -1; }
     footer { color: var(--dim); font-size: 11px; padding: 6px 16px; border-top: 1px solid var(--border); flex: 0 0 auto; }
   </style>

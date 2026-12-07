@@ -30,6 +30,7 @@
  *                   stop-sessions { key, token }: the token of that card's question, once; ends only the sessions it named
  *                                 (app/home-actions.js) -> a Promise of { ok, asked, stopped, kept, error? }. One stop per card at a
  *                                 time; the card offers no Stop while one runs.
+ *                   spike-remove, spike-keep { key, lane: the spike's path } (W-PR2): to deps.cleanup.spike -> a Promise of { ok, error? }
  *                   new-lane      { key, branch } (H-PR3): checkBranch first (no git call for a bad name), then the strip's + in
  *                                 the project's window -> a Promise of { ok: true, branch } | { ok: false, error }
  *                 -> { ok: true } | { ok: false, error }. A pin or remove the record refused (it answers null) is
@@ -59,6 +60,9 @@ const { checkBranch } = require('../host/worktree-ops');
 const { createLeaveHold } = require('./home-leave-hold');
 
 const RECENTS_MAX_AGE_MS = 60_000;
+// PR #270 Dexter N1 C: a recents list read longer ago than this is not "now" for the idle offer (every re-read since failed, or Home
+// was not shown): app/worktree-cleanup.js offers no spike on it
+const RECENTS_FOR_IDLE_MS = 15 * 60_000;
 // O1: a card whose window closed keeps its Open now slot while main reads whether its sessions run on. A host lists itself
 // windowless 3 to over 10 s after its window went (measured in a real window, verify/probe-home.js 4b and O1), so the sessions are
 // read every LEAVE_HOLD_MS while a card is held (never at once: each read costs two powershell.exe runs), at most LEAVE_HOLD_MAX_MS.
@@ -78,7 +82,7 @@ const EMPTY_RECORD = () => ({ projects: [], pins: [], removed: [] });
 
 const isObj = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
-function pagePayload(model, filter, now, stopping = new Set()) {
+function pagePayload(model, filter, now, stopping = new Set(), cleanupOf = () => null) {
   const all = model && Array.isArray(model.cards) ? model.cards : [];
   const shown = filterCards(all, filter);
   const summary = { ...(model && model.summary), shown: shown.length };
@@ -89,6 +93,8 @@ function pagePayload(model, filter, now, stopping = new Set()) {
   const cards = shown.map((c) => ({
     key: c.key, root: c.root, label: c.label, pinned: c.pinned, state: c.state, section: c.section, tabs: c.tabs, needs: c.needs, sessions: c.sessions,
     lastUsed: c.lastUsed, lanes: c.lanes,
+    // W-PR2: the card's cleanup lines (app/worktree-cleanup.js linesFor), or null
+    cleanup: (() => { try { return cleanupOf(c.key) || null; } catch { return null; } })(),
     // a card whose stop runs offers no second one (Dexter 6, Miguel Y3), and says it is stopping
     actions: c.actions.filter((a) => WIRED_ACTIONS.includes(a) && !(a === 'stop-sessions' && stopping.has(c.key))),
     ...(stopping.has(c.key) ? { stopping: true } : {}),
@@ -241,8 +247,10 @@ function createHomeController(deps) {
     try { build({ hold: false }); } catch (err) { log(`[main] home: a track failed: ${err && err.message}`); }
   }
 
+  const cleanupOf = (key) => (deps.cleanup && typeof deps.cleanup.linesFor === 'function' ? deps.cleanup.linesFor(key) : null);
+
   function publish() {
-    payload = pagePayload(built, filter, now(), stopping);
+    payload = pagePayload(built, filter, now(), stopping, cleanupOf);
     try { push(payload); } catch (err) { log(`[main] home: the push failed: ${err && err.message}`); }
     return payload;
   }
@@ -355,6 +363,7 @@ function createHomeController(deps) {
       if (!lane) return { ok: false, error: 'no such lane' };
       return run(() => { effects.open(lane.path); });
     }
+    if (action === 'spike-remove' || action === 'spike-keep') return spikeAct(card, msg, action === 'spike-remove' ? 'remove' : 'keep');
     if (action === 'stop-ask') {
       if (!card.actions.includes('stop-sessions')) return { ok: false, error: 'that card does not offer stop-sessions' };
       return askStop(card);
@@ -372,6 +381,16 @@ function createHomeController(deps) {
       case 'new-lane': return newLane(card, msg);
       default: return { ok: false, error: `that card does not offer ${action}` };
     }
+  }
+
+  // W-PR2: an idle spike's Remove / Keep, handed to the cleanup (app/worktree-cleanup.js spike validates the offer by its exact path
+  // and checks again before a removal); the card is drawn again with its answer
+  async function spikeAct(card, msg, action) {
+    if (!deps.cleanup || typeof deps.cleanup.spike !== 'function' || typeof msg.lane !== 'string' || !msg.lane) return { ok: false, error: 'no such spike offer' };
+    let r;
+    try { r = await deps.cleanup.spike(card.key, msg.lane, action); } catch (err) { r = { ok: false, error: errText(err) }; }
+    doSync();
+    return isObj(r) && r.ok === true ? { ok: true } : { ok: false, error: isObj(r) && typeof r.error === 'string' && r.error ? r.error : 'no answer' };
   }
 
   // H8, made in main (PR #265 Dexter 3, 5): the card's first click asks main, which reads the sessions now and answers how many with a
@@ -440,7 +459,7 @@ function createHomeController(deps) {
   function model() {
     if (payload) return payload;
     build();
-    return pagePayload(built, filter, now(), stopping);
+    return pagePayload(built, filter, now(), stopping, cleanupOf);
   }
 
   // Home closed: its filter goes (PR #263 Dexter 1), and the hold stops: no read, no push, no hold until main shows Home again
@@ -452,7 +471,11 @@ function createHomeController(deps) {
     leaveHold.stop();
   }
 
-  return { sync, syncSoon, track, refresh, act, model, closed };
+  // W-PR2: the last recents list read (app/worktree-cleanup.js: a Claude session in a spike is activity)
+  // PR #270 Miguel Y3: null while no read has landed (never [] : "no Claude session" is not "not known")
+  const recentsNow = () => (Array.isArray(recents) && recentsAt !== null && now() - recentsAt < RECENTS_FOR_IDLE_MS ? recents.slice() : null);
+
+  return { sync, syncSoon, track, refresh, act, model, closed, recentsNow };
 }
 
-module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS, MAX_FILTER, NOT_WRITTEN };
+module.exports = { createHomeController, pagePayload, windowFacts, sessionFacts, EMPTY_TEXT, WIRED_ACTIONS, RECENTS_MAX_AGE_MS, RECENTS_FOR_IDLE_MS, LEAVE_HOLD_MS, LEAVE_HOLD_MAX_MS, KEPT_FACTS_MAX_MS, MAX_FILTER, NOT_WRITTEN };

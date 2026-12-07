@@ -32,17 +32,19 @@ function fixture() {
   fs.writeFileSync(path.join(root, 'src', 'a.js'), 'x');
   fs.writeFileSync(path.join(outside, 'secret.txt'), 's');
   fs.symlinkSync(outside, path.join(root, 'jn'), 'junction');
-  return { root, outside };
+  // The guard hands on the REAL path (fs.realpath.native: 8.3 short names expanded, junctions followed), and a
+  // TEMP spelled C:\Users\RICARD~1\... is not it (#229). So the file a test expects is the real one, read the same way.
+  return { root, outside, realA: fs.realpathSync.native(path.join(root, 'src', 'a.js')) };
 }
 
 test('reveal shows the file in Explorer, by the path the guard resolved', async () => {
-  const { root } = fixture();
+  const { root, realA } = fixture();
   const { shell, shown } = strictShell();
   const a = createRepoActions({ shell, startDrag: () => {}, icon: () => 'icon' });
   const r = await a.reveal(root, 'src/a.js');
   assert.deepStrictEqual(r, { ok: true });
   assert.strictEqual(shown.length, 1);
-  assert.strictEqual(shown[0].toLowerCase(), path.join(root, 'src', 'a.js').toLowerCase());
+  assert.strictEqual(shown[0], realA);
 });
 
 test('reveal of a folder works too', async () => {
@@ -81,7 +83,7 @@ test('non-string input is refused, never thrown', async () => {
 });
 
 test('drag hands the OS the real file and an icon, and nothing else', async () => {
-  const { root } = fixture();
+  const { root, realA } = fixture();
   const dragged = [];
   const a = createRepoActions({ shell: strictShell().shell, startDrag: (o) => dragged.push(o), icon: () => 'THE-ICON' });
   const r = await a.drag(root, 'src/a.js');
@@ -89,7 +91,7 @@ test('drag hands the OS the real file and an icon, and nothing else', async () =
   assert.strictEqual(dragged.length, 1);
   assert.deepStrictEqual(Object.keys(dragged[0]).sort(), ['file', 'icon']);
   assert.strictEqual(dragged[0].icon, 'THE-ICON');
-  assert.strictEqual(dragged[0].file.toLowerCase(), path.join(root, 'src', 'a.js').toLowerCase());
+  assert.strictEqual(dragged[0].file, realA);
 });
 
 test('drag starts on the window that asked: the per-call start wins over the default', async () => {
@@ -132,7 +134,7 @@ test('a shell or startDrag that throws is a failure reply, not a crash in main',
 // ---- PR #95 Miguel M2: startDrag in the gesture, the validation before it ----
 
 test('M2: a prepared file starts its drag SYNCHRONOUSLY: dragNow returns a plain object, with startDrag already called', async () => {
-  const { root } = fixture();
+  const { root, realA } = fixture();
   const dragged = [];
   const a = createRepoActions({ shell: strictShell().shell, startDrag: (o) => dragged.push(o), icon: () => 'ICON' });
   assert.deepStrictEqual(await a.prepare(root, 'src/a.js'), { ok: true });
@@ -141,7 +143,7 @@ test('M2: a prepared file starts its drag SYNCHRONOUSLY: dragNow returns a plain
   assert.deepStrictEqual(r, { ok: true });
   assert.strictEqual(dragged.length, 1, 'startDrag was called before dragNow returned');
   assert.deepStrictEqual(Object.keys(dragged[0]).sort(), ['file', 'icon']);
-  assert.strictEqual(dragged[0].file.toLowerCase(), path.join(root, 'src', 'a.js').toLowerCase());
+  assert.strictEqual(dragged[0].file, realA);
 });
 
 test('M2: the per-call start (the asking page\'s own webContents) is used, and the default is not', async () => {

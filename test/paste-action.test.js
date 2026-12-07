@@ -335,3 +335,12 @@ test('the listener uses the decision (and says so when no file has a usable path
   assert.match(src, /pasteEventDecision\(\{/);
   assert.match(src, /flourish\(noUsablePathNote\(\)\)/);
 });
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivor A1) ----------------------------------------------------------------------------------
+
+test('#231 A1: a file paste outside the terminal, not armed, is ignored (inTerm defaults to false)', () => {
+  const { pasteEventDecision } = require('../app/paste-action');
+  assert.strictEqual(pasteEventDecision({ fileCount: 2 }).act, 'ignore');
+  assert.strictEqual(pasteEventDecision({ fileCount: 2, inTerm: true }).act, 'files');
+  assert.strictEqual(pasteEventDecision().act, 'ignore');
+});
