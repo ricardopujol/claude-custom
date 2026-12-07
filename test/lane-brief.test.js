@@ -92,6 +92,26 @@ test('PR #270 merge: listDirsWith follows a documentation LINK; a link that cann
   assert.strictEqual(hasLiveBrief({ ...args, listDirs: listDirsWith({ readdir, stat: () => { throw eacces(); } }) }), null);
 });
 
+test('PR #270 tail Dexter F1: an UNRELATED link in dev that cannot be followed (dev\\cache, EACCES) changes no answer', () => {
+  const eacces = () => Object.assign(new Error('EACCES'), { code: 'EACCES' });
+  const docs = { name: 'documentation', isDirectory: () => true, isSymbolicLink: () => false };
+  const cache = { name: 'cache', isDirectory: () => false, isSymbolicLink: () => true };
+  const listDirs = listDirsWith({ readdir: () => [docs, cache], stat: (p) => { if (p === path.join(DEV, 'cache')) throw eacces(); return { isDirectory: () => true }; } });
+  assert.deepStrictEqual(listDirs(DEV), ['documentation']);
+  const wtBrief = path.join(WT, 'documentation', 'handoffs', 'CURRENT-feat-x.md');
+  const args = { dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, listDirs };
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: (p) => p === wtBrief }), true, 'the worktree brief wins');
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: () => false }), false, 'no brief anywhere is still a confident no');
+});
+
+test('PR #270 tail Dexter F1: a brief in the worktree (or %TEMP%) still wins when dev cannot be read; none found is "not known"', () => {
+  const wtBrief = path.join(WT, 'documentation', 'handoffs', 'CURRENT-feat-x.md');
+  const args = { dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, listDirs: () => { throw new Error('EACCES'); } };
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: (p) => p === wtBrief }), true);
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: (p) => p.startsWith(TEMP) }), true);
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: () => false }), null);
+});
+
 test('PR #270 merge: isFileWith answers false only for "not there"; any other stat failure is null', () => {
   const code = (c) => () => { throw Object.assign(new Error(c), { code: c }); };
   assert.strictEqual(isFileWith(() => ({ isFile: () => true }))('x'), true);

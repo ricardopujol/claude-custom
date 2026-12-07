@@ -32,12 +32,14 @@ const isFileWith = (stat) => (p) => {
   try { return stat(p).isFile() === true; } catch (err) { return notThere(err) ? false : null; }
 };
 // A junction or a link to a folder is a folder, as Get-ChildItem -Directory lists it (Dirent.isDirectory() says "link"): stat it.
-// A dangling link is no folder; a link that cannot be followed for another reason (EACCES ...) throws, so the answer is "not
-// known" (PR #270 Dexter N2, kept when the cleanup's own brief check folded into this one).
+// A dangling link is no folder. A `documentation` link that cannot be followed for another reason (EACCES ...) throws, so the
+// answer is "not known" (PR #270 Dexter N2); any OTHER link that cannot be followed is skipped, since it cannot hold a brief
+// (PR #270 tail Dexter F1: an unrelated dev\cache junction must not change the answer).
+const isDocsName = (name) => typeof name === 'string' && name.toLowerCase() === 'documentation';
 const listDirsWith = ({ readdir, stat }) => (dir) => readdir(dir).filter((d) => {
   if (d.isDirectory()) return true;
   if (typeof d.isSymbolicLink !== 'function' || !d.isSymbolicLink()) return false;
-  try { return stat(path.join(dir, d.name)).isDirectory() === true; } catch (err) { if (notThere(err)) return false; throw err; }
+  try { return stat(path.join(dir, d.name)).isDirectory() === true; } catch (err) { if (notThere(err) || !isDocsName(d.name)) return false; throw err; }
 }).map(d => d.name);
 
 const realIsFile = isFileWith(fs.statSync);
@@ -58,10 +60,15 @@ function briefCandidates({ dev, branch, worktree = null, tempDir = os.tmpdir(), 
 function hasLiveBrief({ dev, branch, worktree = null, tempDir = os.tmpdir(), isFile = realIsFile, listDirs = realListDirs } = {}) {
   if (typeof dev !== 'string' || dev === '' || typeof branch !== 'string' || branch.trim() === '') return null;
   let candidates;
-  try { candidates = briefCandidates({ dev, branch, worktree, tempDir, listDirs }); } catch { return null; }
+  let devUnread = false;
+  try { candidates = briefCandidates({ dev, branch, worktree, tempDir, listDirs }); } catch {
+    // dev cannot be listed: its documentation place is not known, but a brief in another place still wins (PR #270 tail Dexter F1)
+    devUnread = true;
+    candidates = briefCandidates({ dev, branch, worktree, tempDir, listDirs: () => [] });
+  }
   const found = candidates.map(p => isFile(p));
   if (found.includes(true)) return true;
-  return found.every(x => x === false) ? false : null;
+  return !devUnread && found.every(x => x === false) ? false : null;
 }
 
 module.exports = { briefSlug, briefCandidates, hasLiveBrief, listDirsWith, isFileWith };
