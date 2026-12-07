@@ -1,0 +1,93 @@
+'use strict';
+/**
+ * host/lane-brief.js: does a lane's branch still have a handoff brief (BACKLOG #210 A)? The same places the worktree remover
+ * looks (~/.claude/skills/worktree/scripts/Worktree.ps1 Get-LiveBrief), so the Lanes menu hides exactly the merged lanes the
+ * remover would take, and keeps the ones it would keep.
+ */
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('path');
+const { briefCandidates, hasLiveBrief, briefSlug } = require('../host/lane-brief');
+const { tmpDir } = require('./tmp-dir');
+
+const DEV = path.join('C:', 'p', 'proj', 'dev');
+const WT = path.join('C:', 'p', 'proj', 'feat-x');
+const TEMP = path.join('C:', 'tmp');
+
+test('briefSlug: the remover\'s own rule, every run of \\ / : * ? " < > | or whitespace is one dash', () => {
+  assert.strictEqual(briefSlug('feat/pre-v2-small-picks'), 'feat-pre-v2-small-picks');
+  assert.strictEqual(briefSlug('fix/a//b c'), 'fix-a-b-c');
+  assert.strictEqual(briefSlug('a\\b:c*d?e"f<g>h|i'), 'a-b-c-d-e-f-g-h-i');
+});
+
+test('briefCandidates: the worktree\'s own handoffs, then dev\'s documentation\\handoffs when dev has documentation, then %TEMP% too', () => {
+  const dirs = (p) => p === DEV ? ['documentation', 'app'] : [];
+  // PR #276 Dexter F3: the remover's Get-ChildItem skips a HIDDEN documentation folder and then looks in %TEMP%; Node cannot see
+  // the hidden attribute, so both places are looked at. "No brief" then means no brief in either, which the remover agrees with.
+  assert.deepStrictEqual(briefCandidates({ dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, listDirs: dirs }), [
+    path.join(WT, 'documentation', 'handoffs', 'CURRENT-feat-x.md'),
+    path.join(DEV, 'documentation', 'handoffs', 'CURRENT-feat-x.md'),
+    path.join(TEMP, 'CURRENT-proj-feat-x.md'),
+  ]);
+});
+
+test('PR #276 Dexter F3: a brief file that cannot be checked (not "missing", e.g. EACCES) makes the answer "not known", not false', () => {
+  const args = { dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, listDirs: () => ['documentation'] };
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: (p) => (p.startsWith(TEMP) ? null : false) }), null);
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: (p) => (p.startsWith(TEMP) ? null : p.startsWith(WT)) }), true, 'a brief found elsewhere still wins');
+});
+
+test('PR #276 Dexter F3 on the real disk: dev\\documentation as a JUNCTION is followed (the remover finds the brief there)', () => {
+  const fs = require('fs');
+  const root = tmpDir('cc-lane-brief-');
+  const dev = path.join(root, 'proj', 'dev');
+  const target = path.join(root, 'synced-docs');
+  fs.mkdirSync(path.join(target, 'handoffs'), { recursive: true });
+  fs.mkdirSync(dev, { recursive: true });
+  fs.symlinkSync(target, path.join(dev, 'documentation'), 'junction');
+  fs.writeFileSync(path.join(target, 'handoffs', 'CURRENT-feat-j.md'), '# brief');
+  assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/j', tempDir: path.join(root, 'temp') }), true);
+  assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/none', tempDir: path.join(root, 'temp') }), false);
+});
+
+test('briefCandidates: the documentation folder is matched case-insensitively and spelled as it is on disk', () => {
+  const dirs = () => ['Documentation'];
+  assert.strictEqual(briefCandidates({ dev: DEV, branch: 'feat/x', tempDir: TEMP, listDirs: dirs })[0],
+    path.join(DEV, 'Documentation', 'handoffs', 'CURRENT-feat-x.md'));
+});
+
+test('briefCandidates: a project without documentation looks in %TEMP% as CURRENT-<project>-<slug>.md', () => {
+  assert.deepStrictEqual(briefCandidates({ dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, listDirs: () => [] }), [
+    path.join(WT, 'documentation', 'handoffs', 'CURRENT-feat-x.md'),
+    path.join(TEMP, 'CURRENT-proj-feat-x.md'),
+  ]);
+});
+
+test('hasLiveBrief: true when any candidate is a file, false when none is', () => {
+  const dirs = () => ['documentation'];
+  const at = (hit) => (p) => p === hit;
+  const args = { dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, listDirs: dirs };
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: at(path.join(DEV, 'documentation', 'handoffs', 'CURRENT-feat-x.md')) }), true);
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: at(path.join(WT, 'documentation', 'handoffs', 'CURRENT-feat-x.md')) }), true);
+  assert.strictEqual(hasLiveBrief({ ...args, isFile: () => false }), false);
+});
+
+test('hasLiveBrief: no dev or no branch is "not known" (null), never a confident "no brief"', () => {
+  assert.strictEqual(hasLiveBrief({ dev: '', branch: 'feat/x', isFile: () => false, listDirs: () => [] }), null);
+  assert.strictEqual(hasLiveBrief({ dev: DEV, branch: null, isFile: () => false, listDirs: () => [] }), null);
+  assert.strictEqual(hasLiveBrief({ dev: DEV, branch: '   ', isFile: () => false, listDirs: () => [] }), null);
+});
+
+test('hasLiveBrief: a dev folder that cannot be listed is "not known" (null), so the lane stays listed', () => {
+  assert.strictEqual(hasLiveBrief({ dev: DEV, branch: 'feat/x', isFile: () => false, listDirs: () => { throw new Error('EACCES'); } }), null);
+});
+
+test('hasLiveBrief on the real disk: a temp project with and without a brief', () => {
+  const fs = require('fs');
+  const root = tmpDir('cc-lane-brief-');                  // cleans itself up (test/tmp-dir.js)
+  const dev = path.join(root, 'proj', 'dev');
+  fs.mkdirSync(path.join(dev, 'documentation', 'handoffs'), { recursive: true });
+  assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/y', tempDir: root }), false);
+  fs.writeFileSync(path.join(dev, 'documentation', 'handoffs', 'CURRENT-feat-y.md'), '# brief');
+  assert.strictEqual(hasLiveBrief({ dev, branch: 'feat/y', tempDir: root }), true);
+});

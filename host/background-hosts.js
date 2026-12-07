@@ -34,12 +34,14 @@
  * offered on a guess.
  *
  * `verified: false` means some host may be missing: the OS couldn't be asked,
- * a live pid's start time couldn't be read, or an install couldn't be listed.
+ * a live pid's start time couldn't be read (unless it runs in another Windows
+ * session: a reused pid, #240), or an install couldn't be listed.
  * `windows` is the OS's count (host/window-count.js), null when it couldn't
  * tell -- NEVER 0 for "unknown".
  *
  * deps: installs() -> [path], identities(install) -> [{ port, parsed }],
- *       startTimes(pids) -> Map|null, windowCounts([{pid, port}]) -> Map|null
+ *       startTimes(pids) -> Map|null, windowCounts([{pid, port}]) -> Map|null,
+ *       sessions(pids) -> { own, of: Map }|null (optional; without it, every unreadable start stays a doubt)
  */
 
 const fs = require('fs');
@@ -73,6 +75,49 @@ function claimOf(install, port, parsed) {
   if (parsed.side === true) claim.side = true;
   if (parsed.kind === 'shell') claim.kind = 'shell';
   return claim;
+}
+
+/**
+ * The image names (lower case, no `.exe`) a host of ours can run as: it is spawned with the window process's own
+ * `process.execPath` (app/project-window.js spawnHost), so node, electron, that exe's own name, and the names a packaged
+ * build would take from package.json (`productName`, `name`).
+ */
+function hostImageNames({ execPath = process.execPath, pkg = {} } = {}) {
+  const names = new Set(['node', 'electron']);
+  const add = (s) => { if (typeof s === 'string' && s.trim()) names.add(s.trim().toLowerCase()); };
+  if (typeof execPath === 'string') add(path.win32.basename(execPath).replace(/\.exe$/i, ''));
+  if (pkg && typeof pkg === 'object') { add(pkg.productName); add(pkg.name); }
+  return names;
+}
+
+/**
+ * The claims whose live pid had an unreadable start that are STILL doubts (#240). Measured 2026-12-06: a dead dev host's
+ * pid 2552, now a svchost in session 0 with an unreadable start, kept every read unverified for the whole boot.
+ * A drop needs TWO facts (PR #272 Dexter M1): the pid runs in another Windows session than ours, AND its image is one a
+ * host of ours can never be. Another session alone is not enough: a host started elevated or as SYSTEM (a scheduled task)
+ * runs in session 0 with an unreadable start, and dropping it made `--stop` say nobody serves while it ran.
+ * Anything it can't tell (no `deps.sessions` or `deps.hostImages`, a failed or thrown query, a session that isn't an
+ * integer, an image that isn't a non-empty string) keeps the doubt. A pid ABSENT from `of` stays a doubt on purpose
+ * (PR #272 Miguel G2): it exited between the two queries, or the query missed it; "not running" is startTimes' word only.
+ * GAP LEFT (Miguel Y3): an elevated host of ours in another session whose image name can't be read stays a doubt, which
+ * is safe; one named outside the set (a renamed exe not in package.json) would be dropped.
+ *   deps.sessions(pids) -> { own: int, of: Map pid -> int, names: Map pid -> string } | null   (proc-start sessionIds)
+ *   deps.hostImages     -> Set of lower-case image names (hostImageNames)
+ */
+async function notReusedElsewhere(unreadable, deps) {
+  if (unreadable.length === 0 || typeof deps.sessions !== 'function') return unreadable;
+  const ours = deps.hostImages;
+  if (!(ours instanceof Set) || ours.size === 0) return unreadable;
+  let s;
+  try { s = await deps.sessions([...new Set(unreadable.map(c => c.pid))]); } catch { return unreadable; }
+  if (!s || !Number.isInteger(s.own) || !(s.of instanceof Map) || !(s.names instanceof Map)) return unreadable;
+  return unreadable.filter((c) => {
+    const sid = s.of.get(c.pid);
+    const name = s.names.get(c.pid);
+    const otherSession = Number.isInteger(sid) && sid !== s.own;
+    const neverOurs = typeof name === 'string' && name.trim() !== '' && !ours.has(name.trim().toLowerCase());
+    return !(otherSession && neverOurs);
+  });
 }
 
 async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
@@ -119,11 +164,12 @@ async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
   }
 
   const byPid = new Map();
+  const unreadableStart = [];
   for (const c of claims) {
     if (!starts.has(c.pid)) continue;                  // not running
     const os = starts.get(c.pid);
     const osMs = filetimeToMs(os);
-    if (osMs === null) { doubts.push({ install: c.install, cwd: c.cwd }); continue; } // running, start unreadable
+    if (osMs === null) { unreadableStart.push(c); continue; }    // running, start unreadable: settled below
     const exact = c.exactStart !== undefined;
     if (exact ? os !== c.exactStart : osMs > c.startedAt) continue;   // a reused pid
     const own = samePath(c.install, ownInstall);
@@ -134,9 +180,14 @@ async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
     byPid.set(c.pid, { ...keep, own: seen.own && own });
   }
   const proven = [...byPid.values()];
+  // Both are a powershell.exe run: in parallel (PR #272 Miguel Y1), and the window count only for proven hosts.
+  const [stillDoubts, counts] = await Promise.all([
+    notReusedElsewhere(unreadableStart, deps),
+    proven.length === 0 ? null : deps.windowCounts(proven.map(c => ({ pid: c.pid, port: c.port }))),
+  ]);
+  doubts.push(...stillDoubts.map(c => ({ install: c.install, cwd: c.cwd })));
   if (proven.length === 0) return { rows: [], verified: doubts.length === 0, doubts };
 
-  const counts = await deps.windowCounts(proven.map(c => ({ pid: c.pid, port: c.port })));
   const windowsOf = (pid) => {
     const n = counts ? counts.get(pid) : null;
     return Number.isInteger(n) && n >= 0 ? n : null;
@@ -163,22 +214,33 @@ async function listBackgroundHosts({ ownInstall } = {}, deps = {}) {
 }
 
 const hostsDir = install => path.join(install, '.harness', 'hosts');
-const isDir = p => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const isFile = p => { try { return fs.statSync(p).isFile(); } catch { return false; } };
+// true or false, or null when the stat failed for any reason but "not there" (#236: EBUSY while `git rebase` rewrites it).
+const NOT_THERE = new Set(['ENOENT', 'ENOTDIR']);
+const statIs = (stat, p, kind) => {
+  try { return stat(p)[kind](); } catch (err) { return err && NOT_THERE.has(err.code) ? false : null; }
+};
 
 /**
  * This build and every sibling build (the worktree layout puts each branch's
  * checkout beside `dev\`) that has ever run a host. A sibling counts only with
  * `host/host.js` too: a `.harness\hosts` dir alone is not a claude-custom build.
+ * A sibling it can't RULE OUT (a stat failed, not "not there": #236, PR #265 Dexter R3-1) is kept: its files are then
+ * read and proven like any other's, and a hosts dir that can't be listed is a doubt (identitiesIn throws). Dropping
+ * it made a verified list miss a running host. `opts.stat` is for tests.
+ * TRADE-OFF (PR #272 Dexter L2): a failure that never goes away (a sibling denied with EPERM, a delete-pending folder,
+ * a dangling junction) keeps that sibling, and its hosts dir then can't be listed, so every read stays unverified until
+ * someone clears the folder. Chosen on purpose: a permanent doubt is visible; a dropped live host is not.
  */
-function installsBeside(ownInstall) {
+function installsBeside(ownInstall, { stat = fs.statSync } = {}) {
   const parent = path.dirname(ownInstall);
   // A parent it can't read throws (Dexter, PR #83 F3): the list falls back to
   // this build AND says it couldn't check the rest, rather than look complete.
   const names = fs.readdirSync(parent);
   const found = names
     .map(n => path.join(parent, n))
-    .filter(dir => !samePath(dir, ownInstall) && isDir(hostsDir(dir)) && isFile(path.join(dir, 'host', 'host.js')));
+    .filter(dir => !samePath(dir, ownInstall)
+      && statIs(stat, hostsDir(dir), 'isDirectory') !== false
+      && statIs(stat, path.join(dir, 'host', 'host.js'), 'isFile') !== false);
   return [ownInstall, ...found];
 }
 
@@ -220,4 +282,4 @@ function withoutHost(list, row) {
   return { ...list, rows: list.rows.filter(r => !same(r)) };
 }
 
-module.exports = { listBackgroundHosts, filetimeToMs, installsBeside, identitiesIn, withoutHost };
+module.exports = { listBackgroundHosts, filetimeToMs, installsBeside, identitiesIn, withoutHost, hostImageNames };

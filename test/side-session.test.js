@@ -171,7 +171,8 @@ test('a side host\'s producer writes its subagents\' claims as a reader', () => 
   assert.strictEqual(written[0].role, 'reader');
 });
 
-const claim = (over = {}) => ({ agentId: 'ag-1', agent: 'Miguel', worktree: 'c:\\w\\feat-a', fromBranch: 'feat/b', firstAt: T0, lastAt: T0, ...over });
+// A writer by default (wroteAt): the strip counts only an agent that wrote in the lane (PR #275 Dexter F4/F7); a reader's role wins.
+const claim = (over = {}) => ({ agentId: 'ag-1', agent: 'Miguel', worktree: 'c:\\w\\feat-a', fromBranch: 'feat/b', firstAt: T0, lastAt: T0, wroteAt: T0, ...over });
 
 test('occupancy: a reader is shown, marked "reading only", and is not a writer: no warning, not counted', () => {
   const reader = claim({ role: 'reader' });

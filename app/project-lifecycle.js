@@ -6,7 +6,8 @@
  * close drops), so it lives apart from main.js, where only a regex could pin it, and the regex had already missed a leaked playback watch.
  * No Electron: main hands in the registry and the effects.
  *
- *   startProject(cwd, { launch, show })  ->   (show: how a NEW window starts, 'setting' | 'shown' | 'hidden', app/project-window.js start) { pw, existing, first } | { pw: null, existing: false, first: null, elsewhere: true }
+ *   startProject(cwd, { launch, show, port })  ->   (show: how a NEW window starts, 'setting' | 'shown' | 'hidden', app/project-window.js start;
+ *       port: the ▾ Open's host, which a NEW window's tab attaches to (#239)) { pw, existing, first } | { pw: null, existing: false, first: null, elsewhere: true }
  *                                     | { pw: null, existing: false, first: null, error }
  *       The project's open window is brought forward and shows the cwd's lane (`existing: true`; NO window is built for it). Otherwise a window
  *       is made (`launch`: the process's own launch window, the only one an explicit port goes to) and its ONE-WINDOW CLAIM runs BEFORE it is
@@ -21,7 +22,8 @@
  *       the LAST window is left for `window-all-closed` and the quit handlers) and everything main holds for it goes. Always tells
  *       `onChanged` (the tray's count, the Resources sampler's "who is looking").
  *
- * deps: registry, rootOf(cwd) (the project root a cwd belongs to), makeWindow(cwd, { launch }), makeRecord(pw), stopRecord(pw),
+ * deps: registry, rootOf(cwd) (the project root a cwd belongs to), makeWindow(cwd, { launch, attachPort? }) (a window offers focusWindow, showLane
+ *   and hintAttach(cwd, port): an Open on an open or opening window hints its folder there, #239 Dexter F1), makeRecord(pw), stopRecord(pw),
  * makeUnits(pw), dropUnits(pw), dropWatch(pw), dropExit(pw) (main's exit hooks for it), getAppStart(), afterStart(pw), onChanged(), log(...),
  * othersStay() (Jiandu Home is open: the last project window is dropped too, since no window-all-closed comes for it).
  */
@@ -34,8 +36,10 @@ function createProjectLifecycle({
 }) {
   const inFlight = new Map();          // normPath(root) -> the open in progress for that project
 
-  function bringForward(open, cwd) {
+  function bringForward(open, cwd, port) {
     open.focusWindow();
+    // #239 (PR #273 Dexter F1): the Open's host, hinted for its folder BEFORE showLane starts that tab (app/attach-hint.js)
+    if (Number.isInteger(port) && typeof open.hintAttach === 'function') open.hintAttach(cwd, port);
     if (typeof open.showLane === 'function') open.showLane(cwd);
     return { pw: open, existing: true, first: null };
   }
@@ -47,8 +51,9 @@ function createProjectLifecycle({
     dropExit(pw);
   }
 
-  async function openNew(cwd, launch, show) {
-    const pw = makeWindow(cwd, { launch });
+  async function openNew(cwd, launch, show, port) {
+    // #239: the ▾ menu's Open names its host's port; the new window's tab attaches there (attachPort) rather than deriving its own
+    const pw = makeWindow(cwd, Number.isInteger(port) ? { launch, attachPort: port } : { launch });
     // The claim is asked before anything is made for the window: a project another process owns gets its launch handed there.
     if (await pw.claim.run() === 'exit') {
       pw.dispose();
@@ -80,18 +85,18 @@ function createProjectLifecycle({
     return { pw, existing: false, first };
   }
 
-  async function startProject(cwd, { launch = false, show = 'setting' } = {}) {
+  async function startProject(cwd, { launch = false, show = 'setting', port } = {}) {
     // Checked BEFORE a window is built: the project may already have one, and building a window to throw it away costs a whole object graph.
     const root = rootOf(cwd);
     const open = registry.get(root);
-    if (open !== null) return bringForward(open, cwd);
+    if (open !== null) return bringForward(open, cwd, port);
     const key = normPath(root) || root;
     const pending = inFlight.get(key);
     if (pending) {
       const r = await pending;
-      return r.pw ? bringForward(r.pw, cwd) : r;
+      return r.pw ? bringForward(r.pw, cwd, port) : r;
     }
-    const p = openNew(cwd, launch, show);
+    const p = openNew(cwd, launch, show, port);
     inFlight.set(key, p);
     try { return await p; } finally { if (inFlight.get(key) === p) inFlight.delete(key); }
   }

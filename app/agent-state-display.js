@@ -145,7 +145,21 @@ function rosterPatch(old, fresh) {
   return { full: false, replace };
 }
 
-const agentStateDisplay = { describeState, badgeHtml, stateWords, sortRows, waitNote, waitNoteHtml, causeTitle, instanceRows, rosterPatch, anyWaiting, FINER_STATES: Object.keys(FINER) };
+/**
+ * The key rosterPatch compares for one node of the roster (renderer.js setRosterHtml): an own card by its name and instance, a
+ * visitor card (#205, another session's agent working here) by its agent id, the one lead line (`.empty`: no agents, no match,
+ * asleep, the hidden-match note) by one fixed key. Every node the roster paints has a key, so a repaint patches in place and
+ * never swaps the whole roster under a focused button (PR #275 Miguel Y1). Anything else: null (a swap, as before).
+ */
+function rosterKeyOf(n) {
+  if (!n || n.nodeType !== 1 || !n.dataset) return null;
+  if (n.dataset.agent) return n.dataset.agent + '|' + (n.dataset.instance || '');
+  if (n.dataset.visitor) return 'visitor|' + n.dataset.visitor;
+  if (n.classList && n.classList.contains('empty')) return 'lead|';
+  return null;
+}
+
+const agentStateDisplay = { describeState, badgeHtml, stateWords, sortRows, waitNote, waitNoteHtml, causeTitle, instanceRows, rosterPatch, rosterKeyOf, anyWaiting, FINER_STATES: Object.keys(FINER) };
 
 // Loaded two ways: require() from tests, and a plain <script> tag in the renderer, which has no module system.
 if (typeof module !== 'undefined' && module.exports) {

@@ -18,13 +18,14 @@
  *      reached the server; Deny keeps it out (still nothing), a denied host is not asked about again, and the badge says "1 host
  *      denied"; removing it from the list and reloading asks again; Allow reaches the server (the fetch answers 200), the badge
  *      says "1 host allowed", the answer is on disk in hosts.json
- *   6  a new CLI session is an empty panel (the empty state, no view); the first session's page comes back on resume without
- *      re-docking the panel
+ *   6  #175: the page is the PROJECT's, so a new CLI session shows it at once (the view stays, no empty state); resuming the
+ *      first session keeps it, and its allowed host is still allowed; the new session had none (host answers are the session's, PR #276 H1)
  *
  * SAFE. The host's `claude` is cmd.exe (CLAUDE_CUSTOM_BIN), so nothing bills and no prompt is ever sent; ELECTRON_RUN_AS_NODE and
  * every CLAUDE_CUSTOM_* variable of an enclosing tab are stripped; the project is a temp git repo, registry, portraits, uploads
  * and user data are temp folders. Files of THIS checkout touched, because host.js hardcodes its state dir: layout-global.json and
- * layout-tree.json (snapshotted and put back on every exit path) and .harness/state/canvas/probe-canvas-* (removed). Only PIDs this
+ * layout-tree.json (snapshotted and put back on every exit path), .harness/state/canvas/probe-canvas-* and the temp project's
+ * page folder .harness/state/canvas/_project-<hash> (removed). Only PIDs this
  * probe started are killed.
  */
 const { spawn, execFileSync } = require('child_process');
@@ -42,6 +43,8 @@ const TREE_FILE = path.join(STATE_DIR, 'layout-tree.json');
 const CANVAS_DIR = path.join(STATE_DIR, 'canvas');
 const SID1 = 'probe-canvas-one';
 const SID2 = 'probe-canvas-two';
+// #175: the page is the project's (the temp container below), in one folder keyed by it; host answers stay the session's (PR #276 H1).
+const { projectPageKey, pageSignature, WRITER_FILE } = require(path.join(ROOT, 'host', 'canvas-store'));
 const MCP_FILE = path.join(STATE_DIR, 'canvas-settings.json');
 const BROKER_NAME = 'probe-broker.invalid';
 const { createHygieneRegistry } = require('./lib/process-hygiene');
@@ -60,6 +63,7 @@ function fireHook(pid, event, payload) {
 }
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cc-probe-canvas-panel-'));
 const dev = path.join(tmp, 'proj', 'dev');
+const PAGE_DIR = path.join(CANVAS_DIR, projectPageKey(path.join(tmp, 'proj')));
 const userData = path.join(tmp, 'user-data');
 const shots = process.env.CANVAS_PROBE_SHOTS || path.join(ROOT, '.harness', 'probe-canvas-panel');
 fs.mkdirSync(shots, { recursive: true });
@@ -90,7 +94,7 @@ const freePort = () => new Promise((resolve, reject) => {
 const mcpSnap = snapshotFile(MCP_FILE);
 const layoutSnap = snapshotFile(LAYOUT_FILE);
 const treeSnap = snapshotFile(TREE_FILE);
-const removeCanvasDirs = () => { for (const sid of [SID1, SID2]) { try { fs.rmSync(path.join(CANVAS_DIR, sid), { recursive: true, force: true }); } catch { /* none */ } } };
+const removeCanvasDirs = () => { for (const d of [path.join(CANVAS_DIR, SID1), path.join(CANVAS_DIR, SID2), PAGE_DIR]) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* none */ } } };
 hygiene.addCleanup(() => { mcpSnap.restore(); layoutSnap.restore(); treeSnap.restore(); removeCanvasDirs(); });
 hygiene.install();
 
@@ -200,8 +204,10 @@ async function liveForeignHost() {
 }
 
 const writePage = (sid, html) => {
-  const dir = path.join(CANVAS_DIR, sid);
+  const dir = PAGE_DIR;                                   // #175: whichever session wrote it, the page is the project's
   fs.mkdirSync(dir, { recursive: true });
+  // The writer note first, as canvas_render writes it (PR #276 M1): only the writing session's tab docks the panel.
+  fs.writeFileSync(path.join(dir, WRITER_FILE), JSON.stringify({ sessionId: sid, signature: pageSignature(html) }));
   const temp = path.join(dir, `index.html.${process.pid}.tmp`);
   fs.writeFileSync(temp, html);
   fs.renameSync(temp, path.join(dir, 'index.html'));      // by rename, as the MCP tool writes it
@@ -252,7 +258,7 @@ async function main() {
   // 2 -----------------------------------------------------------------------------
   writePage(SID1, CLOCK);
   const docked = await waitFor(async () => { const s = await st(); return s.shown && s.slot && s.slot.width > 50 ? s : null; }, 20000, 200);
-  check('2: a page written to the session folder docks Claude\'s panel and shows it', !!docked, JSON.stringify(await st()).slice(0, 400));
+  check('2: a page written to the project\'s page folder (#175) docks Claude\'s panel and shows it', !!docked, JSON.stringify(await st()).slice(0, 400));
   const v1 = await waitFor(async () => { const i = await inspect(); return i.exists && i.visible && tickOf(i.title) !== null ? i : null; }, 15000, 200);
   check('2: a native view exists, is visible, and its page is RUNNING (the title ticks)', !!v1, JSON.stringify(await inspect()));
   if (!v1) { console.log(app.out.slice(-800)); return; }
@@ -303,7 +309,7 @@ async function main() {
 
   // 5 -----------------------------------------------------------------------------
   const reach = (n) => `<h1>reach ${n}</h1><script>fetch(${JSON.stringify(origin + '/ping')}).then(r => { document.title = "fetch " + r.status; }, () => { document.title = "fetch blocked"; });</script>`;
-  const hostsFile = path.join(CANVAS_DIR, SID1, 'hosts.json');
+  const hostsFile = path.join(CANVAS_DIR, SID1, 'hosts.json');       // PR #276 H1: host answers are the session's
   const hostsOnDisk = () => { try { return JSON.parse(fs.readFileSync(hostsFile, 'utf8')); } catch { return null; } };
   hits.n = 0;
   writePage(SID1, reach(1));
@@ -360,13 +366,16 @@ async function main() {
 
   // 6 -----------------------------------------------------------------------------
   await hook('SessionStart', { source: 'clear', session_id: SID2 });
-  const empty = await waitFor(async () => { const s = await st(); return s.empty ? s : null; }, 10000, 150);
-  check('6: a new CLI session is an empty panel: the invitation and its examples', !!empty && /Nothing here yet\. Ask Claude to build something in this panel, for example:/.test(empty.text) && /a clock with Santiago and UTC/.test(empty.text), JSON.stringify(empty && empty.text).slice(0, 200));
-  check('6: ...with no native view', (await inspect()).exists === false);
-  await command(app, { cmd: 'screenshot', file: path.join(shots, '6-empty.png') });
+  // PR #276 H1: host answers are the SESSION's, so the new session's badge is empty; that is also the sign the change reached the window.
+  const fresh = await waitFor(async () => { const s = await st(); return s.badge === null ? s : null; }, 15000, 150);
+  check('6: PR #276 H1: the new session starts with no host answers (no badge): the first session\'s allow is not carried over', !!fresh, JSON.stringify((await st()).badge));
+  const kept = await inspect();
+  check('6: #175: a new CLI session shows the project\'s page at once: the view stays, no empty state', kept.exists && kept.visible && !(await st()).empty,
+    JSON.stringify({ view: kept, empty: (await st()).empty }));
+  await command(app, { cmd: 'screenshot', file: path.join(shots, '6-new-session-keeps-page.png') });
   await hook('SessionStart', { source: 'resume', session_id: SID1 });
   const resumed = await waitFor(async () => { const i = await inspect(); return i.exists && i.visible ? i : null; }, 15000, 200);
-  check('6: resuming the first session brings its page back', !!resumed, JSON.stringify(await inspect()));
+  check('6: resuming the first session keeps the page', !!resumed, JSON.stringify(await inspect()));
   check('6: ...and its allowed host is still allowed', (await st()).badge === '1 host allowed', JSON.stringify((await st()).badge));
 
   // 7 -----------------------------------------------------------------------------

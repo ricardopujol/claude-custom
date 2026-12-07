@@ -219,6 +219,14 @@ function buildClaim({ agentId, agent, fromBranch, fromRoot, sessionId, hostPid, 
   // The tool of the latest touch and when this worktree was last WRITTEN to (an Edit, Write or NotebookEdit there). Present only when known.
   if (isStr(t.tool)) claim.tool = t.tool;
   if (finite(t.wroteAt)) claim.wroteAt = t.wroteAt;
+  // PR #275 Dexter F4: the lane the agent last WROTE in, whatever it read since (`worktree` follows every touch, a Read too). Only
+  // a writer counts for a lane's strip tab and roster; present only when one of its touches is a proven write.
+  const wrote = Array.isArray(touches) ? touches.filter(x => validTouch(x) && finite(x.wroteAt)) : [];
+  if (wrote.length) {
+    const w = wrote.reduce((a, b) => (b.wroteAt >= a.wroteAt ? b : a));
+    claim.wroteIn = w.worktree;
+    claim.wroteInAt = w.wroteAt;
+  }
   // #81: a read-only side session's agents are readers. Only a reader is marked; a writer's claim is what it always was.
   if (role === READER) claim.role = READER;
   return claim;
@@ -230,6 +238,8 @@ function serializeClaim(c) {
     fromRoot: c.fromRoot, sessionId: c.sessionId, hostPid: c.hostPid, hostStartedAt: c.hostStartedAt,
     firstAt: c.firstAt, lastAt: c.lastAt, count: c.count, role: c.role === READER ? READER : undefined,
     tool: isStr(c.tool) ? c.tool : undefined, wroteAt: finite(c.wroteAt) ? c.wroteAt : undefined,
+    wroteIn: absStr(c.wroteIn) && finite(c.wroteInAt) ? c.wroteIn : undefined,
+    wroteInAt: absStr(c.wroteIn) && finite(c.wroteInAt) ? c.wroteInAt : undefined,
   }, null, 2) + '\n';
 }
 
@@ -261,6 +271,7 @@ function parseClaim(text) {
   if (d.role === READER) parsed.role = READER;
   if (isStr(d.tool)) parsed.tool = d.tool.slice(0, 40);
   if (finite(d.wroteAt)) parsed.wroteAt = d.wroteAt;
+  if (absStr(d.wroteIn) && finite(d.wroteInAt)) { parsed.wroteIn = d.wroteIn; parsed.wroteInAt = d.wroteInAt; }
   return { ok: true, claim: parsed };
 }
 

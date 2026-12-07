@@ -558,10 +558,12 @@ watchLoadout({
   },
 });
 // Claude's panel (BACKLOG #71): the page the running Claude builds for it, and the hosts the person approved for it, live in
-// .harness/state/canvas/<cli-session-id>/ (host/canvas-store.js). The session id arrives with the SessionStart hook, which
-// re-points the watch (sessionChanged); the page itself is only sent to a window that asks for it (host/canvas-control.js).
+// .harness/state/canvas/_project-<hash>/, one per PROJECT (BACKLOG #175: develop and every lane share it; a single-folder window's
+// project is its folder, host/project-roots.js). The artifact shelf is the session's, .harness/state/canvas/<cli-session-id>/; the
+// session id arrives with the SessionStart hook (sessionChanged). The page itself is only sent to a window that asks for it.
 const canvasControl = createCanvasControl({
   stateDir: path.join(HARNESS_DIR, 'state'),
+  projectRoot: PROJECT_ROOT,
   getSessionId: () => sessionId,
   emit: (frame) => { if (frame && frame.type === 'canvas' && frame.changed === true) usageCounters.bump('canvas:render'); broadcastControl(frame); },
   watch: watchDir,

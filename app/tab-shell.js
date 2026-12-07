@@ -276,6 +276,9 @@ function createShell(deps) {
     // BACKLOG #141: what the strip keeps between runs (host/strip-layout.js): `load()` -> { order, closed } and
     // `save({ order, closed })`. Optional; either may throw, and neither ever takes the strip down.
     layout = null,
+    // BACKLOG #210 A: `has(branch, folder)` -> true | false, whether a merged lane's branch still has a handoff brief (more work
+    // on it). A merged lane with none is not listed in the Lanes menu. Optional; absent, throwing or junk is "not known": listed.
+    briefs = null,
   } = deps;
   for (const k of HOST_DEPS) {
     if (!hosts || typeof hosts[k] !== 'function') throw new TypeError(`createShell: hosts.${k} is required`);
@@ -391,6 +394,28 @@ function createShell(deps) {
       log('[shell] marks.markFor threw:', err && err.message);
       return null;
     }
+  }
+
+  // #210 A: does a MERGED lane still have a brief? Only merged lanes are asked (the menu's only use of it); true / false, or null for
+  // "not known" (no reader, a throw, a junk answer), which keeps the lane listed. The phases are tab-lanes' own list (PR #276 L2).
+  // The reader touches the disk, and model() runs on every publish, so an answer is kept until git's next answer (reconcileWith clears
+  // it): a brief written or removed is seen on the next refresh, never by a snapshot or a menu (PR #276 Miguel L3).
+  const briefCache = new Map();          // lane key -> true | false | null
+  function readBrief(e) {
+    if (!briefs || typeof briefs.has !== 'function' || isCompanionEntry(e) || e.isDev || !tabLanes.MERGED_PHASES.includes(e.phase)) return null;
+    if (briefCache.has(e.key)) return briefCache.get(e.key);
+    const branch = branchOf(e.key);
+    const t = state.tabs.find(x => keyOf(x.path) === e.key);
+    if (!branch || !t) return null;
+    let answer = null;
+    try {
+      const has = briefs.has(branch, t.path);
+      answer = typeof has === 'boolean' ? has : null;
+    } catch (err) {
+      log('[shell] briefs.has threw:', err && err.message);
+    }
+    briefCache.set(e.key, answer);
+    return answer;
   }
 
   // The CPU warning chip is decoration too: a reader that fails or answers oddly draws none.
@@ -531,6 +556,8 @@ function createShell(deps) {
           : t && t.ended === true && e.side === true ? SIDE_ENDED_TEXT
           : t && t.ended === true && e.shell === true ? SHELL_ENDED_TEXT : tabModel.phaseText(e),
         mark: readMark(branchOf(e.key)),
+        // #210 A: a merged lane's brief (true / false / null for not known); app/tab-lanes.js placeLanes hides one with none.
+        brief: readBrief(e),
         // #119 A6: the GitHub issue this lane was started from ({ number, title, url } or null).
         issue: isCompanionEntry(e) ? null : issueOf(e.key),
         // #119 A6: this tab's lane brief is being written, and its session waits for it.
@@ -549,12 +576,17 @@ function createShell(deps) {
 
   // What one tab's page is told: the claims that sit in its folder (its banner and keystroke confirm) and the
   // ones its own session launched (its hub cards). Only what changed is sent.
-  const EMPTY_OCCUPANCY = JSON.stringify({ here: [], launched: [] });
+  const EMPTY_OCCUPANCY = JSON.stringify({ here: [], launched: [], writing: [] });
+  // #151 for the roster too (PR #275 Dexter F2): develop's page, and its side and shell tabs, list no visitor.
+  const payloadFor = (tab, claims) => {
+    const folder = tab.folderKey || tab.key;
+    return occupancyDisplay.viewPayload(claims, folder, { keyOf, develop: state.tabs.some(t => t.isDev && keyOf(t.path) === folder) });
+  };
   function pushOccupancy() {
     const claims = readClaims();
     for (const tab of tabs.values()) {
       if (!tab.view) continue;
-      const payload = occupancyDisplay.viewPayload(claims, tab.folderKey || tab.key, { keyOf });
+      const payload = payloadFor(tab, claims);
       const text = JSON.stringify(payload);
       if (text === tab.occupancySent) continue;
       tab.occupancySent = text;
@@ -566,7 +598,7 @@ function createShell(deps) {
   function occupancyFor(sender) {
     const tab = tabForSender(sender);
     if (!tab) return null;
-    const payload = occupancyDisplay.viewPayload(readClaims(), tab.folderKey || tab.key, { keyOf });
+    const payload = payloadFor(tab, readClaims());
     tab.occupancySent = JSON.stringify(payload);
     return payload;
   }
@@ -586,7 +618,10 @@ function createShell(deps) {
   }
 
   /** The tabs you can see (1B), in strip order, from a model. Ctrl+Tab and a close's neighbour only ever land here. */
-  const visibleOf = (m) => tabLanes.placeLanes(m, []).strip;
+  // Not a lane that is on the strip only by an agent's claim (#223): the shell never picks one by itself (a close, Ctrl+Tab, the
+  // first running tab), or it would start a session in the worktree a builder writes in (PR #275 Dexter F1). A click on its tab
+  // still selects it, as a click on its Lanes row did.
+  const visibleOf = (m) => tabLanes.placeLanes(m.map(e => (e.occupancy ? { ...e, occupancy: null } : e)), []).strip;
 
   // Lanes reopened since git last listed the worktrees: state.tabs lags them, so a prune must not take their slot (PR #227 Dexter r2 A).
   const reopenedUnlisted = new Set();
@@ -1108,6 +1143,7 @@ function createShell(deps) {
   const usableAnswer = (o) => !!o && Array.isArray(o.worktrees) && o.worktrees.some(w => w && w.isDev === true);
 
   function reconcileWith(observation) {
+    briefCache.clear();           // git has answered: ask the brief reader again (PR #276 L3)
     const before = model();
     const usable = usableAnswer(observation);
     if (usable) listedKeys = new Set(observation.worktrees.map(w => keyOf(w.path)));

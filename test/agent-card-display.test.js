@@ -82,16 +82,19 @@ test('modelLine: never renders an empty string, even for a malformed entry', () 
   }
 });
 
-test('modelLine: a real model is shown verbatim', () => {
+test('modelLine: a real model is named by family and version (#214), with the raw id on hover', () => {
   const m = modelLine({ model: 'claude-fable-5-1', at: '2026-01-01T00:00:00.000Z' });
-  assert.strictEqual(m.text, 'claude-fable-5-1');
+  assert.strictEqual(m.text, 'Fable 5.1');
   assert.strictEqual(m.title, 'claude-fable-5-1');
   assert.strictEqual(m.unresolved, false);
+  assert.strictEqual(modelLine({ model: 'claude-opus-5-5[1m]' }).text, 'Opus 5.5 · 1M');
+  assert.strictEqual(modelLine({ model: 'gpt-5' }).text, 'gpt-5', 'an id with no claude-<family> pattern is shown as it is');
 });
 
 test('modelLine: an unresolved identity says so in the title, not just the display module', () => {
   const m = modelLine({ model: 'claude-opus-5', at: null, unresolved: true });
-  assert.strictEqual(m.text, 'claude-opus-5');
+  assert.strictEqual(m.text, 'Opus 5');
+  assert.match(m.title, /^claude-opus-5 /);
   assert.strictEqual(m.unresolved, true);
   assert.match(m.title, /identity unresolved/i);
 });
@@ -118,7 +121,7 @@ test('modelLine: failed reads are SAID, not hidden (S1)', () => {
   assert.strictEqual(missing.text, UNKNOWN);
   assert.match(missing.title, /2 transcripts? unreadable/);
   const known = modelLine({ model: 'claude-opus-5' }, 1);
-  assert.strictEqual(known.text, 'claude-opus-5');
+  assert.strictEqual(known.text, 'Opus 5');
   assert.match(known.title, /1 transcript unreadable/);
 });
 

@@ -211,13 +211,21 @@
        stripRoom) reads this computed min-width, so the refit agrees. These rules must stay AFTER the base rule above. */
     #index { min-width: clamp(24px, calc(100vw - 641px), 150px); }
     body.frameless #index { min-width: clamp(24px, calc(100vw - 729px), 150px); }
+    /* Ricardo, 2026-12-01: "get rid of" the ☾ Lean button and STOP ALL on the strip ("just keep the 0 of filed": the "N filed"
+       counter stays). Hidden, not deleted: their code and IPC stay, so the change is one rule to undo. The lean chip (Back to
+       normal) still shows when a /bedtime night turns lean on, because it is the only way out. The budget above still counts the
+       gone buttons' 127 px (Lean 52 + Stop all 75), so on a narrow window the note form can shrink further than it must; nothing
+       overlaps. */
+    #lean-btn, #stop-all { display: none; }
     #index-note { flex: 1 1 auto; min-width: 0; height: 100%; border: 0; outline: none; background: transparent;
       color: var(--text); font: inherit; font-size: 12px; padding: 0; user-select: text; }
     #index-note::placeholder { color: var(--dim); }
-    #index-chip { flex: 0 1 auto; min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      border: 1px solid var(--border); background: transparent; color: var(--dim); border-radius: 4px; cursor: pointer;
+    /* #201 A (Ricardo, 2026-12-06): "→ <project> ▾" with the accent as its edge, so it reads as a choice. */
+    #index-chip { flex: 0 1 auto; min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+      background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text); border-radius: 4px; cursor: pointer;
       font: 11px/16px Consolas, "Cascadia Mono", monospace; padding: 0 6px; }
-    #index-chip:hover { color: var(--text); border-color: var(--dim); }
+    #index-chip:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
     #index-count { flex: 0 0 auto; align-self: center; margin-right: 6px; height: 20px; border: 1px solid var(--border);
       background: color-mix(in srgb, var(--accent) 6%, var(--chrome)); color: var(--text); border-radius: 4px; cursor: pointer;
       font: 11px/18px Consolas, "Cascadia Mono", monospace; padding: 0 6px; white-space: nowrap; }
@@ -287,7 +295,7 @@
       id="strip-alert" hidden></div><form id="index" autocomplete="off"><input id="index-note"
       placeholder="Note an idea, a bug, a fix…" spellcheck="false" maxlength="10000"
       aria-label="Note for the indexing assistant (Ctrl+Alt+N)" /><button type="button" id="index-chip"
-      title="Adds to this project's backlog inbox. Click to switch project.">…</button></form><button type="button" id="index-count"
+      title="Adds to this project's backlog inbox. Click to choose another project.">…</button></form><button type="button" id="index-count"
       aria-expanded="false" title="Today's notes: Undo, or Copy one that wasn't filed">0 filed</button><button type="button" id="lean-btn"
       title="Lean mode: just the terminal. Panels, pollers and animations stop; the look stays. A /bedtime night turns it on by itself.">☾ Lean</button><span id="lean-faces" hidden></span><span
       id="lean-chip" hidden><span id="lean-chip-label"></span><span id="lean-chip-night" hidden></span><button type="button"

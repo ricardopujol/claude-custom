@@ -227,3 +227,31 @@ test('the driver\'s state reads the strip\'s occupancy as painted', () => {
   assert.match(MAIN, /stripOccupancy/);
   assert.match(MAIN, /classList\.contains\('occupied'\)/);
 });
+
+// --- #205: another session's agents working in this lane are on this lane's roster ----------------------------
+// The behaviour is tested where it lives: test/occupancy-display.test.js (visitorCards, rosterLead), test/roster-visitors.test.js
+// (jsdom: the markup, the keys, focus across a repaint) and verify/probe-worktree-occupancy.js (a real window). This pins only
+// that the page calls those pieces, and not a hand-rolled copy of them.
+
+test('#205: the page builds the visitors, the lead line and the roster keys from the display modules', () => {
+  // the writers counted for this lane (viewPayload `writing`, PR #275 Dexter F4/F7), not every claim in the folder
+  assert.match(RENDERER, /window\.occupancyDisplay\.visitorCards\(occupancy\.writing, /);
+  assert.match(RENDERER, /occupancy\.writing = Array\.isArray\(p\.writing\) \? p\.writing : \[\];/);
+  assert.match(RENDERER, /query: rosterQuery, matches: rosterMatches/);
+  assert.match(RENDERER, /window\.occupancyDisplay\.visitorsHtml\(visitorsShown, escapeHtml\)/);
+  assert.match(RENDERER, /window\.occupancyDisplay\.rosterLead\(/);
+  assert.match(RENDERER, /const keyOf = window\.agentStateDisplay\.rosterKeyOf;/);
+  assert.match(RENDERER, /closest\('\.agent-where, \.agent-visitor-jump'\)/);
+  assert.match(HTML, /\.agent-visitor \{/);
+});
+
+// PR #275 Dexter F6: a visitor's "N min" moves on while the lane's own session is idle: the roster repaints every 60 s while a
+// visitor is listed (the per-card keys keep a focused Jump in place, test/roster-visitors.test.js).
+test('#205: a 60 s roster repaint runs while visitors are listed, and only then', () => {
+  assert.match(RENDERER, /setInterval\(\(\) => \{ if \(occupancy\.writing\.length > 0\) renderRoster\(\); \}, 60_000\);/);
+});
+
+test('#205: the probe reads the visitor cards as painted, and can press a visitor\'s Jump', () => {
+  assert.match(RENDERER, /visitors: occStateVisitors\(\)/);
+  assert.match(RENDERER, /visitorJump: document\.querySelector\('\.agent-visitor-jump'\)/);
+});

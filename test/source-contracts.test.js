@@ -54,6 +54,12 @@ test('loaded as a plain script before tab-lanes.js, tab-model.js says so at load
   assert.doesNotThrow(() => vm.runInContext(src, page));
 });
 
+test('PR #276 Miguel L2: tab-shell asks the brief reader about tab-lanes\' own MERGED_PHASES and keeps no copy of the list', () => {
+  const src = read('app/tab-shell.js');
+  assert.doesNotMatch(src, /BRIEF_PHASES|\['finishing', 'kept'\]/, 'tab-shell keeps no copy of its own');
+  assert.match(src, /tabLanes\.MERGED_PHASES\.includes\(e\.phase\)/);
+});
+
 test('the strip page wires its accent: the bridge listens, the page paints (#64)', () => {
   // Read as text here, not in tab-strip.test.js: tab-strip.js is a mutated module.
   assert.match(read('app/tab-strip.js'), /root\.strip\.onAccent\(\(hex\) => paintAccent\(root\.document, hex\)\)/);

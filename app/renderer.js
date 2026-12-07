@@ -343,7 +343,7 @@ document.getElementById('terminal-banner-dismiss').addEventListener('click', () 
 // makes anything read-only, and nothing animates.
 // `session` is this tab's session id, from the host (`hello`, then `session` on every SessionStart): a card's line is
 // only a claim of THIS session's run, never another session's agent of the same name in the same folder (backlog #57).
-const occupancy = { here: [], launched: [], confirm: null, jumpNote: '', session: null };
+const occupancy = { here: [], launched: [], writing: [], confirm: null, jumpNote: '', session: null };
 const sessionIdOf = id => (typeof id === 'string' && id !== '' ? id : null);
 const occupancyEls = { confirm: document.getElementById('occupancy-confirm'), confirmText: document.getElementById('occupancy-confirm-text') };
 const barEls = {
@@ -524,6 +524,8 @@ function applyOccupancy(payload) {
   const p = payload && typeof payload === 'object' ? payload : {};
   occupancy.here = Array.isArray(p.here) ? p.here : [];
   occupancy.launched = Array.isArray(p.launched) ? p.launched : [];
+  // #205: the writers counted for this lane (its roster's visitor cards); develop's page always gets none (#151)
+  occupancy.writing = Array.isArray(p.writing) ? p.writing : [];
   occupancy.jumpNote = '';
   if (occupancy.confirm) occupancy.confirm.setClaims(confirmClaims());
   paintBar();
@@ -4311,6 +4313,7 @@ if (new URLSearchParams(location.search).get('probe') === '1') {
         },
         here: occupancy.here.length, launched: occupancy.launched.length,
         where: [...document.querySelectorAll('.agent-where')].map(b => ({ agent: b.closest('.agent').dataset.agent, text: b.textContent, title: b.title })),
+        visitors: occStateVisitors(),
       });
       case 'occKey':
         if (typeof a.data !== 'string' || !a.data || a.data.length > 200) return JSON.stringify({ ok: false, error: 'occKey needs text' });
@@ -4318,7 +4321,8 @@ if (new URLSearchParams(location.search).get('probe') === '1') {
         return JSON.stringify({ ok: true });
       case 'occClick': {
         const el = { type: occupancyEls.confirm.querySelector('#occupancy-type'), wait: occupancyEls.confirm.querySelector('#occupancy-wait'),
-          jump: barEls.chips.querySelector('button.bar-chip'), where: document.querySelector('.agent-where') }[a.target];
+          jump: barEls.chips.querySelector('button.bar-chip'), where: document.querySelector('.agent-where'),
+          visitorJump: document.querySelector('.agent-visitor-jump') }[a.target];
         const hiddenAnswer = (a.target === 'type' || a.target === 'wait') && occupancyEls.confirm.hidden;
         if (!el || el.hidden || hiddenAnswer) return JSON.stringify({ ok: false, error: `nothing to click for ${a.target}` });
         el.click();
@@ -5923,7 +5927,8 @@ function setRosterHtml(html) {
   const freshNodes = [...stage.childNodes];
   const freshHtml = freshNodes.map(n => (n.nodeType === 1 ? n.outerHTML : n.textContent));
   const oldNodes = [...agentsEl.childNodes];
-  const keyOf = n => (n.nodeType === 1 && n.dataset && n.dataset.agent ? n.dataset.agent + '|' + (n.dataset.instance || '') : null);
+  // Own cards, #205's visitor cards and the lead line each have a key (app/agent-state-display.js rosterKeyOf, PR #275 Miguel Y1).
+  const keyOf = window.agentStateDisplay.rosterKeyOf;
   const patch = window.agentStateDisplay.rosterPatch(oldNodes.map(n => ({ key: keyOf(n), html: paintedCardHtml.get(n) })),
     freshNodes.map((n, i) => ({ key: keyOf(n), html: freshHtml[i] })));
   if (!patch.full) { patchRosterCards(oldNodes, freshNodes, freshHtml, patch.replace); return; }
@@ -6064,11 +6069,31 @@ function occupancyWhereHtml(agent) {
     `${escapeHtml(line.text)}${line.plus > 0 ? `<span class="agent-where-plus">+${line.plus}</span>` : ''}</button>`;
 }
 // Delegated on the document, not added to the roster's one card-click handler (which is pinned as the ONLY
-// handler that opens a log); a button inside a card is never a card click anyway.
+// handler that opens a log); a button inside a card is never a card click anyway. The hub card's `-> worktree` line and a
+// visitor card's Jump (#205) go the same way. They keep two classes: the probe's read of `.agent-where` asks for its `.agent`.
 document.addEventListener('click', (e) => {
-  const b = e.target.closest && e.target.closest('.agent-where');
+  const b = e.target.closest && e.target.closest('.agent-where, .agent-visitor-jump');
   if (b && b.dataset.whereRoot) jumpToFolder(b.dataset.whereRoot).then(() => {}, () => {});
 });
+
+// #205: the agents ANOTHER session launched that are in this folder (the hub's builders, sent from develop into this lane), as
+// cards after this session's own, filtered by the roster's search like its own cards. Every decision and the markup are in
+// app/occupancy-display.js (visitorCards, visitorsHtml, rosterLead); this only reads the page's state.
+function rosterVisitorCards({ all = false } = {}) {
+  if (!window.occupancyDisplay) return [];
+  return window.occupancyDisplay.visitorCards(occupancy.writing, all ? { session: occupancy.session, now: Date.now() }
+    : { session: occupancy.session, now: Date.now(), query: rosterQuery, matches: rosterMatches });
+}
+// A visitor's "N min" moves on while this lane's own session is idle (PR #275 Dexter F6): a repaint a minute, only while one is
+// listed. Each card is patched in place (agent-state-display.js rosterKeyOf), so a focused Jump keeps its focus.
+setInterval(() => { if (occupancy.writing.length > 0) renderRoster(); }, 60_000);
+// The probe's read of the visitor cards as painted (verify/probe-worktree-occupancy.js).
+function occStateVisitors() {
+  return [...document.querySelectorAll('.agent-visitor')].map(v => ({
+    id: v.dataset.visitor, name: v.querySelector('.name-big').textContent, line: v.querySelector('.state').textContent,
+    jump: v.querySelector('.agent-visitor-jump') ? v.querySelector('.agent-visitor-jump').textContent : null,
+  }));
+}
 
 // An agent card's Pause / Resume (BACKLOG #19). The state machine and the markup live in app/agent-pause-display.js; the typing goes through
 // typeCommand, so the box, the submit gate and its refusals apply as they do for the wand.
@@ -6408,10 +6433,20 @@ function renderRoster() {
     return;
   }
 
+  // #205: another session's agents in this folder, and which line leads them (app/occupancy-display.js rosterLead, PR #275
+  // Miguel Y1-Y3): never "No agents yet" or "every agent here is asleep" over a visitor, and the hide toggle never hides one.
+  const visitorsShown = rosterVisitorCards();
+  const visitorsAll = searching ? rosterVisitorCards({ all: true }).length : visitorsShown.length;
+  const visitorsTail = window.occupancyDisplay ? window.occupancyDisplay.visitorsHtml(visitorsShown, escapeHtml) : '';
+  const leadOf = (counts) => window.occupancyDisplay.rosterLead({ ...counts, searching, visitorsShown: visitorsShown.length, visitorsAll });
+  const noMatchHtml = () => `<div class="empty">${escapeHtml(window.rosterSearchDisplay.emptyMessage(activeRosterTab, rosterQuery))}</div>`;
+
   if (roster.size === 0 && !exRow) {
     // Three different situations, not one sentence. "No agents yet" is a
     // positive claim about history and must not be made on a read that failed.
-    paintAgents(`<div class="empty">${escapeHtml(rosterEmptyState(roster.size, agentStats, lastAgentStatsPayload))}</div>`);
+    const lead = leadOf({ ownCount: 0 });
+    paintAgents((lead === 'empty' ? `<div class="empty">${escapeHtml(rosterEmptyState(roster.size, agentStats, lastAgentStatsPayload))}</div>`
+      : lead === 'noMatch' ? noMatchHtml() : '') + visitorsTail);
     return;
   }
   // Active agents first, then alphabetical, so the thing you care about is at
@@ -6438,21 +6473,19 @@ function renderRoster() {
   showBtnEl.hidden = nHidden === 0;
   showBtnEl.textContent = showHiddenAgents ? `hide hidden (${nHidden})`
     : `show hidden (${nHidden}${hiddenMatches.length ? `, ${hiddenMatches.length} match` : ''})`;
-  if (searching && shown.length === 0) {
-    if (hiddenMatches.length > 0) paintAgents(hiddenNote); else noMatch();
-    return;
-  }
-  if (shown.length === 0) {
-    // True only because awake rows are always in `shown`: what is left is
-    // sleeping AND hidden.
-    paintAgents('<div class="empty">Every agent here is asleep and hidden.</div>');
+  const lead = leadOf({ ownCount: rows.length, shownCount: shown.length, hiddenMatches: hiddenMatches.length });
+  if (lead !== 'cards') {
+    // True only because awake rows are always in `shown`: an 'asleep' lead means what is left is sleeping AND hidden.
+    paintAgents((lead === 'hiddenNote' ? hiddenNote : lead === 'noMatch' ? noMatchHtml()
+      : lead === 'asleep' ? '<div class="empty">Every agent here is asleep and hidden.</div>' : '') + visitorsTail);
     return;
   }
 
   // BACKLOG #142 b: two or more instances of one agent are one card each (app/agent-state-display.js instanceRows), after the hide
   // and search filters, which stay per agent name: every card of a name carries the same data-agent, so a medal, a hide or a pause
   // on one card is the name's (the open question's default).
-  paintAgents(shown.flatMap((r) => window.agentStateDisplay.instanceRows(r)).map((r) => (r.explainer ? explainerCardHtml(false) : activeCardHtml(r, counts))).join(''));
+  paintAgents(shown.flatMap((r) => window.agentStateDisplay.instanceRows(r)).map((r) => (r.explainer ? explainerCardHtml(false) : activeCardHtml(r, counts))).join('') +
+    visitorsTail);
 }
 
 // One card on the Active tab: a name's, or one instance's (#142 b). Out of renderRoster, which was long past readable (PR #239

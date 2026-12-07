@@ -236,6 +236,12 @@ function createJobGuard({ spawnFn = spawn, platform = process.platform, powershe
     s.outcome = o;
     if (s !== cur) return;
     try { onOutcome(o); } catch { /* the guard never breaks the host */ }
+    // An arm is never the answer to a stop (BACKLOG #230). A waiter exists only while a stop is 'held' or 'sent'; a sent stop is
+    // never followed by an arm, and a held one is sent in the same tick as its arm, so the wait goes on for the KILL's own answer
+    // (KILLED, KILL-FAILED, the helper leaving) or the waiter's bound. Not `&& s.pendingKill`: it adds nothing in the ordinary order
+    // (PR #274 Miguel G1), and it is wrong when onOutcome('armed') calls kill(): that sends the KILL and clears pendingKill inside the
+    // callback above, so the check would wake leave() with the KILL still unanswered (PR #274 Dexter F3).
+    if (o === 'armed') return;
     if (!WAITING.has(o)) for (const w of [...waiters]) w(o);
   }
   const running = (s) => !!s && !!s.child && s.child.exitCode === null && s.child.signalCode === null;
@@ -390,7 +396,8 @@ function createJobGuard({ spawnFn = spawn, platform = process.platform, powershe
 
   function disarm() { if (cur) release(cur, 'disarmed'); }
 
-  // Resolves with the outcome once no stop is waiting for an answer, or after ms, whichever is first.
+  // Resolves with the outcome once no stop is waiting for an answer, or after ms, whichever is first. A stop held before the arm is
+  // waited for through the arm until the KILL it becomes is answered, all inside the same ms (BACKLOG #230).
   function settled(ms) {
     const s = cur;
     if (!s || !WAITING.has(s.outcome)) return Promise.resolve(s ? s.outcome : null);

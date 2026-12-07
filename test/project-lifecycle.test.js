@@ -27,6 +27,7 @@ function fakeWindow(root, { startThrows = false, claimSays = 'proceed', registry
     dispose() { log.push(['dispose']); },
     focusWindow() { log.push(['focus']); },
     showLane(cwd) { log.push(['showLane', cwd]); },
+    hintAttach(cwd, port) { log.push(['hintAttach', cwd, port]); },
   };
 }
 
@@ -34,7 +35,7 @@ function rig({ failing = [], elsewhere = [] } = {}) {
   const registry = createProjectRegistry();
   const events = [];
   const made = [];
-  const rootOf = (cwd) => cwd.replace(/\/dev$/, '');
+  const rootOf = (cwd) => cwd.replace(/\/(dev|wt-\w+)$/, '');
   const lc = createProjectLifecycle({
     registry,
     rootOf,
@@ -172,4 +173,40 @@ test('Jiandu Home: projectClosed asks othersStay(): with Home open the last proj
   const second = await lc.startProject('B');
   lc.projectClosed(second.pw);
   assert.strictEqual(registry.size(), 1, 'no Home: the last window is left for window-all-closed, as before');
+});
+
+// #239: the ▾ menu's Open names its host's port; a NEW window is made with it (attachPort), so its tab attaches there. No port, no key.
+test('#239: a port given to startProject reaches makeWindow as attachPort; none, and the window is made as before', async () => {
+  const t = rig();
+  await t.lc.startProject('Q/dev', { show: 'shown', port: 65059 });
+  assert.deepStrictEqual(t.made[0].madeWith, { launch: false, attachPort: 65059 });
+  await t.lc.startProject('R/dev', { show: 'shown' });
+  assert.deepStrictEqual(t.made[1].madeWith, { launch: false });
+});
+
+// PR #273 Dexter F1: an Open whose project already has a window (or one still opening) must hint THAT window for the Open's folder,
+// before showLane starts the tab, or the tab walks the derived range and spawns a duplicate of a host outside it.
+test('#239 (Dexter F1): a port given for a project whose window exists hints that window for the cwd, before showLane', async () => {
+  const t = rig();
+  await t.lc.startProject('P/dev', { port: 51000 });
+  const r = await t.lc.startProject('P/wt-a', { port: 51001 });
+  assert.strictEqual(r.existing, true);
+  assert.strictEqual(t.made.length, 1, 'no second window');
+  const log = t.made[0].log.filter(([k]) => k === 'hintAttach' || k === 'showLane');
+  assert.deepStrictEqual(log, [['hintAttach', 'P/wt-a', 51001], ['showLane', 'P/wt-a']]);
+  // no port: no hint, as before
+  await t.lc.startProject('P/wt-b');
+  assert.ok(!t.made[0].log.some(([k, c]) => k === 'hintAttach' && c === 'P/wt-b'));
+});
+
+test('#239 (Dexter F1): a second Open while the window is still opening hints it too, before showLane', async () => {
+  const t = rig();
+  const first = t.lc.startProject('P/dev', { port: 51000 });
+  const second = t.lc.startProject('P/wt-a', { port: 51001 });
+  await first;
+  const r = await second;
+  assert.strictEqual(r.existing, true);
+  assert.strictEqual(t.made.length, 1);
+  const log = t.made[0].log.filter(([k]) => k === 'hintAttach' || k === 'showLane');
+  assert.deepStrictEqual(log, [['hintAttach', 'P/wt-a', 51001], ['showLane', 'P/wt-a']]);
 });

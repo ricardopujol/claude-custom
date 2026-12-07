@@ -312,3 +312,75 @@ test('REAL powershell: a killed process whose handle is still HELD (a corpse Win
     try { holder.kill(); } catch { /* gone */ }
   }
 });
+
+// --- #240: Windows session ids, to tell a reused pid in another session (a service) from a host of ours ------------------
+const { sessionIds } = require('../host/proc-start');
+
+test('sessionIds parses "<pid> <session>" lines and the query\'s own session ("SELF <session>")', async () => {
+  const { exec } = fakeExec({ stdout: '2552 0\r\n101 2\r\nSELF 2\r\nEND\r\n' });
+  const s = await sessionIds([2552, 101], opts({ exec }));
+  assert.strictEqual(s.own, 2);
+  assert.deepStrictEqual([...s.of], [[2552, 0], [101, 2]]);
+});
+
+test('sessionIds: a pid not running is absent; junk, a BOM and pids nobody asked about are ignored', async () => {
+  const bom = String.fromCharCode(0xfeff);
+  const { exec } = fakeExec({ stdout: `${bom}WARNING: x\n77 1\n12 x\n12 3\nSELF 3\nEND\n` });
+  const s = await sessionIds([12, 99], opts({ exec }));
+  assert.deepStrictEqual([...s.of], [[12, 3]]);
+  assert.strictEqual(s.own, 3);
+});
+
+test('sessionIds is null when it could not ask: no END, no SELF, a failed exec, off Windows', async () => {
+  assert.strictEqual(await sessionIds([12], opts(fakeExec({ stdout: '12 0\nSELF 2\n' }))), null);
+  assert.strictEqual(await sessionIds([12], opts(fakeExec({ stdout: '12 0\nEND\n' }))), null);
+  assert.strictEqual(await sessionIds([12], opts(fakeExec({ reject: new Error('timeout') }))), null);
+  const off = fakeExec({ stdout: 'SELF 1\nEND\n' });
+  assert.strictEqual(await sessionIds([12], { platform: 'linux', exec: off.exec }), null);
+  assert.strictEqual(off.calls.length, 0);
+});
+
+test('sessionIds: only positive integer pids reach the command line, by powershell.exe\'s absolute path; none valid spawns nothing', async () => {
+  const { exec, calls } = fakeExec({ stdout: 'SELF 1\nEND\n' });
+  await sessionIds([12, 0, -1, 1.5, '7', null, 34], opts({ exec }));
+  assert.strictEqual(calls.length, 1);
+  assert.ok(require('path').isAbsolute(calls[0].file));
+  assert.ok(calls[0].args.includes('-NoProfile') && calls[0].args.includes('-NonInteractive'));
+  const script = calls[0].args[calls[0].args.length - 1];
+  assert.match(script, /Get-Process -Id 12,34 /);
+  assert.doesNotMatch(script, /-1|1\.5|,7|,0/);
+  const none = fakeExec({ stdout: 'SELF 1\nEND\n' });
+  assert.strictEqual(await sessionIds([0, 'x'], opts({ exec: none.exec })), null);
+  assert.strictEqual(none.calls.length, 0);
+});
+
+test('sessionIds also returns each pid\'s image name (PR #272 Dexter M1); a line with no name gives none', async () => {
+  const { exec, calls } = fakeExec({ stdout: '2552 0 svchost\r\n101 2 electron\r\n77 0 Some App\r\n12 1\r\nSELF 2\r\nEND\r\n' });
+  const s = await sessionIds([2552, 101, 77, 12], opts({ exec }));
+  assert.deepStrictEqual([...s.of], [[2552, 0], [101, 2], [77, 0], [12, 1]]);
+  assert.deepStrictEqual([...s.names], [[2552, 'svchost'], [101, 'electron'], [77, 'Some App']]);
+  assert.match(calls[0].args[calls[0].args.length - 1], /\$_\.ProcessName/);
+});
+
+// PR #272 Miguel Y2: the #240 rule rests on three OS facts; this asks the REAL powershell.exe for them, on pid 4 (System:
+// session 0, a start this user can't read) and on this process. MEASURED 2026-12-06 (Raider): 4 -> session 0, name
+// 'System'; this node -> our session, name 'node'; startTimes([4]) -> Map{4 => null}. Asked again on a null (full-suite load).
+// KEEP IT IN THIS FILE, after the selfStartTime timing tests: top-level tests in one file run one after another, so its
+// powershell.exe load can never overlap their 80 ms bound. In a file of its own, --test-concurrency=2 could run it beside them.
+test('REAL powershell: pid 4 is session 0, named System, start unreadable; this process is in our session', { skip: process.platform !== 'win32', timeout: 120000 }, async () => {
+  const { createExec } = require('../host/proc-start');
+  const exec = createExec(30000);
+  let s = null;
+  for (let i = 0; i < 3 && s === null; i++) s = await sessionIds([4, process.pid], { exec });
+  assert.ok(s, 'the session query ran');
+  assert.ok(Number.isInteger(s.own), 'the query knows its own session');
+  assert.strictEqual(s.of.get(4), 0, 'System runs in session 0');
+  assert.strictEqual(s.of.get(process.pid), s.own, 'this process is in our session');
+  assert.strictEqual(s.names.get(4), 'System', 'the image name of a process whose start is unreadable is still read');
+  assert.match(s.names.get(process.pid), /^(node|electron)$/i);
+  let m = null;
+  for (let i = 0; i < 3 && m === null; i++) m = await startTimes([4], { exec });
+  assert.ok(m instanceof Map, 'the start query ran');
+  assert.strictEqual(m.has(4), true);
+  assert.strictEqual(m.get(4), null, 'running, start unreadable: the case the session rule settles');
+});

@@ -419,7 +419,8 @@ function listBackground() {
 // ONE tray for the process (single-instance PR 3, design §6 option A): it sums and lists every window. The rules are app/tray-model.js,
 // the pixels app/tray-icon.js, the effects app/tray-controller.js; this hands them the real Electron, the registry and the shell.
 // The sessions with no window: ONE list for the process, with the tab ports of every window (a tab of any window is not "windowless").
-// fix/tray-menu-speed: the list costs two powershell.exe runs (7.7-9.2 s measured on Raider, 2026-11-28), so it is read ONCE for the
+// fix/tray-menu-speed: the list costs two powershell.exe runs in sequence (7.7-9.2 s measured on Raider, 2026-11-28; #240 adds a third, in
+// parallel with the second, only while a live pid's start is unreadable), so it is read ONCE for the
 // process (app/shared-read.js): the tray and Home's cards share a read in flight, and the tray's menu opens from the last one that landed.
 const sharedBackground = createSharedRead({ read: () => listBackground() });
 // `opts`: { fresh: true } for an ask made after a Stop, so it never gets a read that started before it (PR #267 Dexter 1, Miguel Y1).
@@ -1573,11 +1574,13 @@ const windowServices = {
 // The project window (app/project-window.js): everything that is one project's. Made by startProject, after every app-wide constant it is
 // handed (a const read before its line is a TDZ error). Construction has no side effects: the claim hooks `exit` inside run(), and the
 // window itself is made by start(). `launch` is this process's own launch window: an explicit port is its alone (§3.1).
-function makeWindow(cwd, { launch }) {
+// `attachPort` (#239): the ▾ menu's Open names its host; the window's tab attaches there (a hint, never an explicit port).
+function makeWindow(cwd, { launch, attachPort }) {
   return createProjectWindow({
     launchCwd: cwd,
     electron: { app, BrowserWindow, WebContentsView, Menu, dialog, session },
-    config: { EXPLICIT_PORT: launch ? EXPLICIT_PORT : null, STRIP_HEIGHT, POLL_MS, PROBE_PORT, TRAY_ON, ONE_WINDOW_ON },
+    config: { EXPLICIT_PORT: launch ? EXPLICIT_PORT : null, ATTACH_PORT: Number.isInteger(attachPort) ? attachPort : null,
+      STRIP_HEIGHT, POLL_MS, PROBE_PORT, TRAY_ON, ONE_WINDOW_ON },
     services: windowServices,
   });
 }

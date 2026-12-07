@@ -286,7 +286,7 @@ async function main() {
   // 1 -------------------------------------------------------------------------------------------
   const n0 = await leanPage(app);
   const s0 = await stripLean(app);
-  check('1: normal: the Lean button shows, there is no chip, and the strip is not lean', !!s0 && s0.btnHidden === false && s0.chipHidden === true && s0.bodyLean === false, JSON.stringify(s0));
+  check('1: normal: the Lean button is not marked hidden (CSS hides it since PR #271), there is no chip, and the strip is not lean', !!s0 && s0.btnHidden === false && s0.chipHidden === true && s0.bodyLean === false, JSON.stringify(s0));
   check('1: normal: the dock shows panels, the header shows, the page is not lean', !!n0 && n0.leanOn === false && n0.bodyLean === false && n0.shown.length > 0 && n0.headerVisible === true, n0 ? JSON.stringify({ shown: n0.shown, header: n0.headerVisible }) : 'no state');
   console.log(`      (info) the terminal's WebGL renderer in normal mode: ${n0 && n0.webgl}`);
   if (!n0) return;
@@ -335,7 +335,7 @@ async function main() {
     back ? JSON.stringify({ shown: back.shown, was: n0.shown }) : 'still lean');
   check('3: ...and the terminal has its renderer back', !!back && back.webgl === n0.webgl, `normal ${n0.webgl} -> back ${back && back.webgl}`);
   const sBack = await stripLean(app);
-  check('3: ...and the strip is normal again', !!sBack && sBack.btnHidden === false && sBack.chipHidden === true && sBack.bodyLean === false, JSON.stringify(sBack));
+  check('3: ...and the strip is normal again (Lean button not marked hidden, no chip)', !!sBack && sBack.btnHidden === false && sBack.chipHidden === true && sBack.bodyLean === false, JSON.stringify(sBack));
   await shoot(app, '4-back-to-normal');
 
   // 3b: the vault in the layout must not take the keyboard when lean ends (PR #140 Dexter F1) ---------------------------

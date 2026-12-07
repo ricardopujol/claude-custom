@@ -45,7 +45,17 @@ test('an agent\'s Edit in another worktree writes its claim, with the host\'s fa
   assert.deepStrictEqual(r.writes[0], {
     agentId: 'ag1', agent: 'electron-pro', worktree: FEAT, also: [], fromBranch: 'develop', fromRoot: DEV,
     sessionId: 'sess-1', hostPid: 4242, hostStartedAt: '1000', firstAt: 1000, lastAt: 1000, count: 1, tool: 'Edit', wroteAt: 1000,
+    wroteIn: FEAT, wroteInAt: 1000,     // PR #275 Dexter F4: the lane it last wrote in
   });
+});
+
+test('PR #275 Dexter F4: an Edit in feat-x then a Read in feat-y: the claim moves to feat-y, and wroteIn stays feat-x', () => {
+  const r = rig();
+  r.p.handle(edit(path.join(FEAT, 'a.js')));
+  r.p.handle(ev('PreToolUse', { tool_name: 'Read', tool_input: { file_path: path.join(FEAT2, 'b.js') }, agent_id: 'ag1', agent_type: 'electron-pro', session_id: 'sess-1' }));
+  const last = r.writes[r.writes.length - 1];
+  assert.strictEqual(last.worktree, FEAT2);
+  assert.strictEqual(last.wroteIn, FEAT);
 });
 
 test('R1: a Read stamps no wroteAt; an Edit does; a Read after an Edit keeps the time of the write', () => {

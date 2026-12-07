@@ -1297,3 +1297,16 @@ test('a seam that throws or answers with something else is "no side sessions": t
     assert.ok(r.claim('aoops-1') && !('role' in r.claim('aoops-1')));
   }
 });
+
+// PR #275 Dexter F4/F7: only an agent that WROTE in a lane counts for its strip tab and roster, so the transcript fallback must
+// know a write from a read, as the hook producer does (host/occupancy-producer.js wroteAt).
+test('fold: an Edit, Write or NotebookEdit stamps the touch with wroteAt; a Read after it keeps it; a read-only touch has none', () => {
+  const s = T.newState();
+  T.foldLines(s, line('a1', [use('Edit', { file_path: path.join(FEAT, 'a.py') })], { at: T0 + 1000 })
+    + line('a1', [read(path.join(FEAT, 'b.py'))], { at: T0 + 2000 })
+    + line('a1', [read(path.join(FEAT2, 'c.py'))], { at: T0 + 3000 }), ROOTS, T0, DEV);
+  assert.deepStrictEqual(T.touchesOf(s), [
+    { worktree: FEAT, firstAt: T0 + 1000, lastAt: T0 + 2000, count: 2, wroteAt: T0 + 1000 },
+    { worktree: FEAT2, firstAt: T0 + 3000, lastAt: T0 + 3000, count: 1 },
+  ]);
+});
