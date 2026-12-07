@@ -4859,8 +4859,10 @@ if (agentLogEl) {
 // nothing. The host and main also refuse a probe's or a test's counts (host/usage-counters.js countingOff); this is the page's half.
 const usageOff = new URLSearchParams(location.search).get('probe') === '1';
 function usage(key) { if (usageOff) return; sendJson({ type: 'usage', key }); }
-// The one way this page sends a JSON frame to its host. True when it went: false when the socket is not open (a send while
-// CONNECTING throws; one on a CLOSED socket goes nowhere) or the send threw. Not attached: the next hello brings the truth.
+// The way this page sends a fire-and-forget JSON frame to its host. True when it went: false when the socket is not open (a
+// send while CONNECTING throws; one on a CLOSED socket goes nowhere) or the send threw. Not attached: the next hello brings the
+// truth. A few sends stay raw `ws.send`: a frame that is already a string, a send that tells the user or the log when the
+// socket is closed, one whose throw reaches its caller, and the portrait pick, which counts a send to a CLOSED socket as sent.
 // Ask frames never come here raw: they go through askRequester, which gates them on the host's hello.
 function sendJson(obj) {
   if (!ws || ws.readyState !== WebSocket.OPEN) return false;
@@ -5293,11 +5295,9 @@ function wireModelPanel() {
       // Clicking a seated model unseats it, so one control does both and the
       // list needs no second affordance.
       const isSeated = councilSeats.some(st => st.id === m.id);
-      try {
-        ws.send(JSON.stringify(isSeated
-          ? { type: 'seat', action: 'remove', id: m.id }
-          : { type: 'seat', action: 'add', model: m }));
-      } catch (err) {}
+      sendJson(isSeated
+        ? { type: 'seat', action: 'remove', id: m.id }
+        : { type: 'seat', action: 'add', model: m });
     });
   }
   const seats = document.getElementById('seat-list');
