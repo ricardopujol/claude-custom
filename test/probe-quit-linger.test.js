@@ -185,6 +185,19 @@ test('Dexter 1: after the root exited, a host whose start is AFTER that exit is 
   assert.deepStrictEqual(adopt(), [{ pid: 7700, start: String(EXIT_FT - 50000000n) }]);
 });
 
+// #197 (PR #242 r2, Dexter T1/T2): the two edges no test fed.
+test('#197 T1: a process row with no start (or a start that is not a FILETIME) is skipped, never adopted on a guess', () => {
+  assert.deepStrictEqual(adopt({ row: { start: undefined } }), []);
+  assert.deepStrictEqual(adopt({ row: { start: null } }), []);
+  assert.deepStrictEqual(adopt({ row: { start: '' } }), []);
+  assert.deepStrictEqual(adopt({ row: { start: '12ab' } }), []);
+});
+
+test('#197 T2: a host whose start EQUALS the root\'s start is adopted (the bound is inclusive: same tick, not before)', () => {
+  assert.deepStrictEqual(adopt({ row: { start: ROOT_START } }), [{ pid: 7700, start: ROOT_START }]);
+  assert.deepStrictEqual(adopt({ row: { start: String(BigInt(ROOT_START) - 1n) } }), [], 'one tick before the root: not its child');
+});
+
 test('Dexter 1: another worktree\'s host.js is never adopted, whatever its parent and start', () => {
   assert.deepStrictEqual(adopt({ row: { cmd: 'electron.exe C:\\Users\\ricar\\VibeCode\\claude-custom\\dev\\host\\host.js' } }), []);
 });
@@ -233,6 +246,9 @@ test('Miguel B1: the layout files are put back from process exit (Ctrl+C include
   assert.ok(at("process.on('exit', restoreState)") < unlink, 'the exit handler is armed before any file is removed');
   assert.ok(at('installSweep();') < unlink, 'the signal sweep (which exits, which restores) is armed before any file is removed');
   assert.match(PROBE, /const restoreState = \(\) => \{ for \(const s of snaps\) s\.restore\(\); \};/);
+  // #197 G1: the snapshot is taken before the first removal, and a killed run's leftover is put back before the snapshot (Y1).
+  assert.ok(at('durableSnapshot(f)') < unlink, 'the layout files are snapshotted before any is removed');
+  assert.ok(at('recoverLeftover(f)') < at('durableSnapshot(f)'), 'a killed run\'s leftover is recovered before the new snapshot');
   assert.match(PROBE, /finally \{[\s\S]*restoreState\(\);/);
 });
 

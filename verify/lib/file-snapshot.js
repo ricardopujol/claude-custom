@@ -39,4 +39,62 @@ function snapshotFile(file) {
   };
 }
 
-module.exports = { snapshotFile };
+/*
+ * The DURABLE form (#197, PR #242 r2 Miguel Y1). A hard kill of the probe (TerminateProcess, the Bash tool's timeout, TaskStop) runs
+ * no exit handler, so snapshotFile's in-memory copy is lost with it and the checkout's real file stays removed; the next run would
+ * then snapshot the clobbered state as "original". durableSnapshot also keeps the original ON DISK beside the file
+ * (`<file>.probe-orig`, or an empty `<file>.probe-absent` when there was none) until restore() succeeds, and recoverLeftover(file),
+ * called at the next start BEFORE the snapshot, puts a leftover back.
+ */
+const asideOf = (file) => `${file}.probe-orig`;
+const absentOf = (file) => `${file}.probe-absent`;
+
+function writeAtomic(file, bytes) {
+  const tmp = `${file}.restore${process.pid}`;
+  fs.writeFileSync(tmp, bytes);
+  fs.renameSync(tmp, file);
+}
+function rmIfThere(file) {
+  try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+}
+
+/** 'restored' (the original's bytes are back), 'removed' (there was no original: the file a killed run wrote is gone), or 'none'. */
+function recoverLeftover(file) {
+  if (fs.existsSync(asideOf(file))) {
+    writeAtomic(file, fs.readFileSync(asideOf(file)));
+    rmIfThere(asideOf(file));
+    rmIfThere(absentOf(file));
+    return 'restored';
+  }
+  if (fs.existsSync(absentOf(file))) {
+    rmIfThere(file);
+    rmIfThere(absentOf(file));
+    return 'removed';
+  }
+  return 'none';
+}
+
+function durableSnapshot(file) {
+  let original = null;
+  try { original = fs.readFileSync(file); } catch { original = null; }
+  if (original === null) fs.writeFileSync(absentOf(file), '');
+  else writeAtomic(asideOf(file), original);
+  let restored = false;
+  return {
+    existed: original !== null,
+    restore() {
+      if (restored) return true;
+      try {
+        if (original === null) rmIfThere(file); else writeAtomic(file, original);
+        rmIfThere(asideOf(file));
+        rmIfThere(absentOf(file));
+        restored = true;
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
+}
+
+module.exports = { snapshotFile, durableSnapshot, recoverLeftover, asideOf, absentOf };

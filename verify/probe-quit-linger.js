@@ -39,7 +39,12 @@
  *
  * THE CHECKOUT'S STATE. Each cycle removes this checkout's .harness/state/layout-global.json and layout-tree.json (the host reads them
  * from a fixed path), so the probe REFUSES to run while a live host is open on this checkout, and puts both files back on every way
- * out: the end of the run, process exit, and Ctrl+C (the launcher's signal sweep exits, which runs the exit handler).
+ * out: the end of the run, process exit, and Ctrl+C (the launcher's signal sweep exits, which runs the exit handler). A HARD kill
+ * (TerminateProcess, a tool timeout) runs none of those: the originals wait on disk beside the files (`<file>.probe-orig`, or
+ * `.probe-absent`) and the next run puts them back before it starts (#197 Y1, verify/lib/file-snapshot.js durableSnapshot).
+ * Limits of the refusal (#197 G2/G3): it sees live HOSTS only, not a hostless app window (no tab) on this checkout, the same rule as
+ * verify/probe-dock-autohide.js; and it is checked once, at the start: an app opened on this checkout mid-run gets its layout files
+ * overwritten by the final restore. Run it with no window of this checkout open.
  *
  * RESULTS 2026-11-07 (Katana, i7-13620H: logical processors 0-11 P-cores, 12-15 E-cores; other lanes busy all afternoon). The
  * medians below are recomputed with the cycles that never finished counted as ">60" (PR #242 Dexter 3):
@@ -105,7 +110,7 @@ const net = require('net');
 const os = require('os');
 const census = require('./lib/proc-census');
 const { createSeenPids } = require('./lib/seen-pids');
-const { snapshotFile } = require('./lib/file-snapshot');
+const { durableSnapshot, recoverLeftover } = require('./lib/file-snapshot');
 const { isLiveHost } = require('./lib/live-host');
 const { mark: PROBE_MARK } = require('./lib/mark-probe');
 const { killProven, killPidTree } = require('../host/kill-tree');
@@ -604,7 +609,13 @@ async function main() {
   }
   // The files are put back on EVERY way out: Ctrl+C goes through the launcher's signal sweep, which exits, which runs this.
   installSweep();
-  const snaps = LAYOUT_FILES.map(f => snapshotFile(f));
+  // #197 Y1: a run killed HARD (no exit handler ran) left its copy on disk beside the file; put it back before the snapshot, or
+  // the clobbered state would be snapshotted as "original". The durable snapshot keeps the copy on disk until it restores.
+  for (const f of LAYOUT_FILES) {
+    const r = recoverLeftover(f);
+    if (r !== 'none') console.log(`recovered ${path.basename(f)} from a killed run's leftover (${r})`);
+  }
+  const snaps = LAYOUT_FILES.map(f => durableSnapshot(f));
   const restoreState = () => { for (const s of snaps) s.restore(); };
   process.on('exit', restoreState);
 
