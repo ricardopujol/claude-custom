@@ -2055,17 +2055,15 @@ function canvasOnFrame(frame) {
   renderCanvas();
 }
 
-function canvasHostsSend(message) { sendJson(message); }
-
 function canvasAct(a) {
   if (a.act === 'allow' || a.act === 'deny') {
     const ask = canvasState.asks.find(x => x.id === a.id);
     if (!ask) return;
     canvasBridge.answerHost(a.id, a.act);
-    canvasHostsSend({ type: 'canvas-hosts', action: a.act, origin: ask.origin });
+    sendJson({ type: 'canvas-hosts', action: a.act, origin: ask.origin });
     canvasState = window.canvasDisplay.answered(canvasState, a.id);
   } else if (a.act === 'remove') {
-    canvasHostsSend({ type: 'canvas-hosts', action: 'remove', origin: a.origin });
+    sendJson({ type: 'canvas-hosts', action: 'remove', origin: a.origin });
   } else if (a.act === 'hosts') {
     canvasState = window.canvasDisplay.toggleHosts(canvasState);
   } else if (a.act === 'close-hosts') {

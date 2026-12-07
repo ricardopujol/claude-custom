@@ -99,7 +99,7 @@ test('the shelf follows the page: given with it, and sent again only when it cha
 });
 
 test('the "already asked" memo is cleared whenever there is nothing to fetch, so the same page written again is fetched again', () => {
-  const fn = BLOCK.slice(BLOCK.indexOf('function canvasOnFrame('), BLOCK.indexOf('function canvasHostsSend('));
+  const fn = BLOCK.slice(BLOCK.indexOf('function canvasOnFrame('), BLOCK.indexOf('function canvasAct('));
   assert.match(fn, /if \(!window\.canvasDisplay\.needsFetch\(canvasState\)\) canvasFetchSig = null;/);
   assert.ok(fn.indexOf('canvasFetchSig = null') < fn.indexOf('canvasFetchIfNeeded();'), 'cleared BEFORE the next fetch decision');
 });
