@@ -39,6 +39,7 @@ const { spawn } = require('child_process');
 const { spawnElectron, noteChild } = require('./lib/launch-electron');
 const { createSettingsGuard, openDurableSettingsGuard } = require('./lib/settings-guard');
 const { durableSnapshot, recoverLeftover } = require('./lib/file-snapshot');
+const { settleAfterChild } = require('./lib/guarded-parent');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -69,18 +70,9 @@ if (!process.versions.electron) {
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawnElectron(require('electron'), [__filename, ...process.argv.slice(2)],
     { stdio: 'inherit', windowsHide: true, env }, { keepEnv: ['CLAUDE_CUSTOM_CWD', 'CLAUDE_CUSTOM_HELPER', 'CLAUDE_CUSTOM_PORT', 'CLAUDE_CUSTOM_TOKEN'] });
-  child.on('exit', (code) => {
-    let changed = [];
-    try { changed = opened.guard.restore(); } catch (err) { console.log(`settings restore FAILED in the parent: ${err.message}`); }
-    if (changed.length) console.log(`parent restored (the child had not): ${changed.join(', ')}`);
-    const user = guarded[0];
-    if (fs.existsSync(user)) {
-      try { JSON.parse(fs.readFileSync(user, 'utf8')); console.log(`${user} parses after the run`); } catch (err) {
-        console.log(`FAIL  ${user} does NOT parse after the run: ${err.message}`);
-        process.exit(1);
-      }
-    }
-    process.exit(code ?? 0);
+  // A signal death or a failed restore is never exit 0 (PR #284 r1 Y3; verify/lib/guarded-parent.js).
+  child.on('exit', (code, signal) => {
+    process.exit(settleAfterChild({ code, signal, guard: opened.guard, userSettings: guarded[0] }));
   });
   return;
 }
