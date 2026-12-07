@@ -27,7 +27,9 @@
  */
 const { spawn } = require('child_process');
 const { killPidTree } = require('../../host/kill-tree');
-const { startTimes: realStartTimes, createSelfStartTime } = require('../../host/proc-start');
+// The owner proof reads a launch's start with the PATIENT reader (one retry on the longer budget, BACKLOG #234): under load one
+// plain 5 s query came back empty and the proof killed a healthy Electron mid hand-over. The app's own proof does the same (PR #261).
+const { patientStartTimes: realStartTimes, createSelfStartTime, retryExec: procRetryExec } = require('../../host/proc-start');
 const ledger = require('../../host/pid-ledger');
 const { VISIBLE_VAR } = require('../../host/probe-window');
 const path = require('path');
@@ -64,7 +66,10 @@ function probeEnv(childEnv, parentEnv = process.env, keep = []) {
   return out;
 }
 
-const defaultSelfStart = createSelfStartTime();
+// The launcher's own start (the ledger's `launcher.start`) gets the same one retry on the longer budget, as app/main.js asks its
+// own: a first query that timed out under load is cached for a minute, and every launch in it would record a null start
+// (PR #277 Dexter 1).
+const defaultSelfStart = createSelfStartTime({ retryExec: procRetryExec });
 // The machine-wide heavy-work lock (BACKLOG #100 d; the rules are in host/heavy-lock.js). A probe is a process whose script
 // lives under verify/. It takes the lock the moment this module is first required (probes require this before they start
 // a host or anything else heavy; test/probe-lock-order.test.js pins that), and releases it when it ends, after its
