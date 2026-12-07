@@ -1282,8 +1282,11 @@ test('#115 S1: queryStarts passes only whole positive pids, once each, into the 
   const out = queryStarts(['1; calc', 2.5, -3, 0, 4, 4, '5', null, NaN], fakeSpawn);
   assert.strictEqual(scripts.length, 1);
   const s = scripts[0];
-  assert.ok(s.includes('Get-Process -Id 4 |'), s);
-  for (const bad of ['calc', '2.5', '-3', ',0', '0,', '5', 'null', 'NaN', '4,4']) assert.ok(!s.includes(bad), `"${bad}" must not reach the script`);
+  // The id list exactly (PR #278 Miguel L1): judged inside `-Id ... |` only, so other text in the script can't trip it.
+  const ids = /Get-Process -Id (.*?) \|/.exec(s);
+  assert.ok(ids, s);
+  assert.strictEqual(ids[1], '4');
+  assert.ok(!s.includes('calc'), 'the injected command never reaches the script');
   assert.deepStrictEqual([...out], [[4, '133']]);
 });
 

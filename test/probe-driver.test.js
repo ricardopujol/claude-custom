@@ -255,7 +255,8 @@ test('startProbeServer on a busy port logs the error and does not throw (#231 P1
   const log = quietLog();
   const server = track(startProbeServer({ port: busy.address().port, token: TOKEN, lineMax: 4096, windowApi: () => null, appApi: {}, log }));
   t.after(() => closeServer(server));
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  // The event, not a sleep: the module's own 'error' listener was added first, so it has run when this one fires.
+  await new Promise((resolve) => server.once('error', resolve));
   assert.strictEqual(log.errors.length, 1);
   assert.match(log.errors[0], /probe driver/);
 });
@@ -285,7 +286,10 @@ test('routeProbeLine refuses non-JSON and a missing cmd exactly, and picks no wi
 // P4: isInside's edges: a missing drive returns, empty sides are false, case is folded on Windows; webContents with no counter.
 test('isInside: an unmapped drive returns false, empty or missing sides are false, case is folded on win32 (#231 P4)', () => {
   const tmp = os.tmpdir();
-  assert.strictEqual(isInside(tmp, 'Q:\\nope\\x'), false);
+  // A drive that is not mapped HERE, found by asking (no letter is assumed): the parent climb must stop at its missing root.
+  const fs = require('fs');
+  const free = 'ZYXWVUTSRQPONMLKJIHGFED'.split('').find((l) => !fs.existsSync(l + ':\\'));
+  if (process.platform === 'win32' && free) assert.strictEqual(isInside(tmp, free + ':\\nope\\x'), false);
   assert.strictEqual(isInside(tmp, ''), false);
   assert.strictEqual(isInside('', tmp), false);
   assert.strictEqual(isInside(undefined, tmp), false);

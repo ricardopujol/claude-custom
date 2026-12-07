@@ -31,7 +31,7 @@ function fakeWindow(root, { startThrows = false, claimSays = 'proceed', registry
   };
 }
 
-function rig({ failing = [], elsewhere = [] } = {}) {
+function rig({ failing = [], elsewhere = [], destroyedWin = false } = {}) {
   const registry = createProjectRegistry();
   const events = [];
   const made = [];
@@ -42,6 +42,7 @@ function rig({ failing = [], elsewhere = [] } = {}) {
     makeWindow: (cwd, opts) => {
       const pw = fakeWindow(rootOf(cwd), { startThrows: failing.includes(cwd), claimSays: elsewhere.includes(cwd) ? 'exit' : 'proceed', registry });
       pw.madeWith = opts;
+      if (destroyedWin) pw.win = { destroys: 0, isDestroyed: () => true, destroy() { this.destroys += 1; } };
       made.push(pw);
       return pw;
     },
@@ -235,12 +236,10 @@ test('#231 survivor 5: an open window with no showLane is focused, not thrown at
 });
 
 test('#231 survivor 6: a failed start never destroys a window that is already destroyed', async () => {
-  const { lc, made } = rig({ failing: ['/p/gone/dev'] });
-  const orig = lc.startProject;
-  const p = orig('/p/gone/dev');
-  // the window was made synchronously; mark it destroyed before the start fails
-  let destroys = 0;
-  made[0].win = { isDestroyed: () => true, destroy: () => { destroys += 1; } };
-  await p;
-  assert.strictEqual(destroys, 0);
+  // The window is built destroyed (PR #278 Miguel L3): no swap after the start begins, so the test can't depend on where pw.win is read.
+  const { lc, made } = rig({ failing: ['/p/gone/dev'], destroyedWin: true });
+  await lc.startProject('/p/gone/dev');
+  assert.strictEqual(made.length, 1);
+  assert.strictEqual(made[0].win.isDestroyed(), true, 'the window was destroyed before the start');
+  assert.strictEqual(made[0].win.destroys, 0);
 });

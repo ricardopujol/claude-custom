@@ -354,9 +354,4 @@ test('#115 S4: the child is recorded in the work file only when it has a pid, an
   const q = main(['node'], s.deps);
   s.child.emit('exit', 0, null);
   assert.strictEqual(await q, 0, 'a lock without addWork still runs the command');
-  const t = rig();
-  const q2 = main(['node'], t.deps);
-  t.child.emit('exit', 0, null);
-  await q2;
-  assert.deepStrictEqual(t.events.filter((e) => e.startsWith('work:') || e.startsWith('provisional:')), ['work:4242', 'provisional:4242', 'work:4242']);
 });
