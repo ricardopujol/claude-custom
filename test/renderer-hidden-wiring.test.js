@@ -41,7 +41,7 @@ test('the hide button is its own element, never inside .face and never a card cl
 });
 
 test('a click sends a roster control frame and the type is on the allow-list', () => {
-  assert.match(SRC, /JSON\.stringify\(\{ type: 'roster', action, agent \}\)/);
+  assert.match(SRC, /sendJson\(\{ type: 'roster', action, agent \}\)/);
   assert.ok(require('../host/control').CONTROL_TYPES.has('roster'));
 });
 

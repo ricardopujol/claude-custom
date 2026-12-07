@@ -77,5 +77,5 @@ test('the page draws it in the git panel and sends only a dismiss', () => {
   assert.match(HTML, /<script src="\.\/docs-drift-display\.js"><\/script>/);
   assert.match(RENDERER, /applyDocsDrift\(msg\.docsDrift\);/);
   assert.match(RENDERER, /if \(msg\.type === 'docs-drift'\) \{\s*applyDocsDrift\(msg\);/);
-  assert.match(RENDERER, /JSON\.stringify\(\{ type: 'docs-drift', action: 'dismiss', id \}\)/);
+  assert.match(RENDERER, /sendJson\(\{ type: 'docs-drift', action: 'dismiss', id \}\)/);
 });

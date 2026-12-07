@@ -170,7 +170,7 @@ test('renderer.js wires the tool belt: hello seeds it, loadout frames update it,
   assert.match(r, /beltHtml\(row\.agent, \{ resolved: entry \? entry\.resolved : undefined \}\)/,
     'an Inactive label row (resolved:false) must be handed to the belt as such (Dexter F2)');
   assert.match(r, /hooksOn = msg\.hooks;/, 'hello.hooks must reach the belt (Dexter F3)');
-  assert.match(r, /loadoutState = loadoutDisplay\.ask\(loadoutState, action\);\s*try \{ ws\.send/,
+  assert.match(r, /loadoutState = loadoutDisplay\.ask\(loadoutState, action\);\s*sendJson\(/,
     'a window remembers what it asked before sending (Dexter F6)');
   // The belt rides in the ONE delegated card-click handler (the #66 contract),
   // asked after hide/unhide and before the log: a belt click is handled and

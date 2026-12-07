@@ -60,7 +60,8 @@ test('M3: the Match button is re-enabled whatever happens to the request, even w
   const click = RENDERER.slice(RENDERER.indexOf("getElementById('style-match')"), RENDERER.indexOf("getElementById('style-bg-reset')"));
   assert.match(click, /match\.disabled = true;/);
   assert.match(click, /\} finally \{[\s\S]*?match\.disabled = false;[\s\S]*?\}/);
-  assert.match(RENDERER, /function sendStyle\(section, payload\) \{\s*try \{ ws\.send\([^\n]*\} catch \{/, 'sendStyle swallows a dead socket -- which is why the finally is needed');
+  assert.match(RENDERER, /function sendStyle\(section, payload\) \{\s*sendJson\(/, 'sendStyle swallows a dead socket -- which is why the finally is needed');
+  assert.match(RENDERER, /function sendJson\(obj\) \{\s*if \(!ws \|\| ws\.readyState !== WebSocket\.OPEN\) return false;\s*try \{ ws\.send\(JSON\.stringify\(obj\)\); return true; \} catch \{ return false; \}/);
 });
 
 test('M2: the Background section has a paused note, kept current by every playback change', () => {

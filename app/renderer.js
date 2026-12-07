@@ -944,10 +944,7 @@ document.addEventListener('keydown', (e) => {
 // into the CLI's box (typeCommand, below: never Enter), and where to put the keyboard back.
 const repoBrowser = window.repoBrowser.create({
   doc: document,
-  send: (obj) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    try { ws.send(JSON.stringify(obj)); return true; } catch { return false; }
-  },
+  send: sendJson,
   harness: window.harness,
   storage: (() => { try { return localStorage; } catch { return null; } })(),
   // the reader's width is kept per tab: every tab's page shares one localStorage, so the key names this one
@@ -978,7 +975,7 @@ function paintDocsDrift() {
   const el = document.getElementById('drift-list');
   if (!el || !window.docsDriftDisplay) return;
   docsDriftDisplay.render(el, docsDrift, Date.now(), {
-    onDismiss: (id) => { try { ws.send(JSON.stringify({ type: 'docs-drift', action: 'dismiss', id })); } catch {} },
+    onDismiss: (id) => { sendJson({ type: 'docs-drift', action: 'dismiss', id }); },
   });
 }
 function applyDocsDrift(p) {
@@ -992,10 +989,7 @@ setInterval(() => { if (docsDrift) paintDocsDrift(); }, 60 * 1000);
 // branches and spend move while you work. The host shares one read between
 // overlapping asks, so a re-ask during a slow first read costs nothing.
 const GIT_TREE_EVERY_MS = 30 * 1000;
-function requestGitTree() {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
-  try { ws.send(JSON.stringify({ type: 'git-tree' })); } catch {}
-}
+function requestGitTree() { sendJson({ type: 'git-tree' }); }
 setInterval(() => {
   if (shownModules.has('git') && document.visibilityState === 'visible') {
     requestGitTree();
@@ -1171,7 +1165,7 @@ document.getElementById('projects-list').addEventListener('click', (e) => {
   const row = e.target.closest('[data-open]');
   if (!row || !ws || ws.readyState !== WebSocket.OPEN) return;
   usage('projects:switch');
-  try { ws.send(JSON.stringify({ type: 'open', path: row.dataset.open })); } catch {}
+  sendJson({ type: 'open', path: row.dataset.open });
   // Said out loud: the new window is a separate process that takes a moment to
   // appear, and a click with no feedback reads as a dead button.
   document.getElementById('projects-note').textContent = 'opening a window…';
@@ -1282,7 +1276,7 @@ document.addEventListener('click', (e) => {
   const id = row && row.dataset.id;
   if (!id || !ws || ws.readyState !== WebSocket.OPEN) return;
   const fixed = button.dataset.fixed !== '1';   // toggling TO the opposite state
-  try { ws.send(JSON.stringify({ type: 'bugvault', action: 'setFixed', id, fixed })); } catch {}
+  sendJson({ type: 'bugvault', action: 'setFixed', id, fixed });
 });
 
 document.getElementById('bugvault-add').addEventListener('submit', (e) => {
@@ -1296,9 +1290,7 @@ document.getElementById('bugvault-add').addEventListener('submit', (e) => {
     survived: val('bugvault-survived'),
     wouldHaveCaught: val('bugvault-caught'),
   };
-  if (ws && ws.readyState === WebSocket.OPEN) {
-    try { ws.send(JSON.stringify({ type: 'bugvault', action: 'add', record })); } catch {}
-  }
+  sendJson({ type: 'bugvault', action: 'add', record });
   e.target.reset();
 });
 
@@ -1552,8 +1544,8 @@ let mapTicks = 0;
 function mapWanted() { return !!mapPanel && shownModules.has('map') && !leanOn && windowFocused === true && document.visibilityState === 'visible'; }
 function mapAsk() {
   // ONLY to a host that lists it: an older host would type the frame into the session as JSON
-  if (!hostControls || !hostControls.includes('map') || !ws || ws.readyState !== WebSocket.OPEN) return;
-  try { ws.send(JSON.stringify({ type: 'map' })); } catch { /* not attached: the next poll asks again */ }
+  if (!hostControls || !hostControls.includes('map')) return;
+  sendJson({ type: 'map' });   // not attached: the next poll asks again
 }
 function mapPoll() {
   if (!mapWanted()) return;
@@ -1630,8 +1622,7 @@ function renderSchedules() {
 // (the PR #140 rule; PR #200 Dexter 1). The panel says "predates Schedules" for such a host instead.
 function requestSchedules() {
   const msg = window.schedulesDisplay.requestMsg(hostControls);
-  if (!msg || !ws || ws.readyState !== WebSocket.OPEN) return;
-  try { ws.send(JSON.stringify(msg)); } catch { /* not attached */ }
+  if (msg) sendJson(msg);
 }
 
 if (schedRoot) {
@@ -1653,12 +1644,7 @@ if (schedRoot) {
 // the host owns the index and the models. What is here is what only this page knows: the socket, the reader (a card or a citation opens a
 // file at a line; What's this? on the reader sends its selection here) and whether the panel is on screen.
 const askRoot = document.getElementById('ask-root');
-const askRequester = window.askRequester.createRequester({
-  send: (obj) => {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-    try { ws.send(JSON.stringify(obj)); return true; } catch { return false; }
-  },
-});
+const askRequester = window.askRequester.createRequester({ send: sendJson });
 // The explainer's picture goes through the AGENTS' picker: the OS file dialog (avatar:pick), then the same `portrait set` the roster's pencil
 // sends, under the agent name the host keeps for it (host/ask-service.js EXPLAINER_AGENT). True when a file was chosen and sent.
 // the ONE id the explainer's medals, counts and picture are kept under (app/ask-explainer-display.js; host/ask-service.js reads it from there too)
@@ -2069,9 +2055,7 @@ function canvasOnFrame(frame) {
   renderCanvas();
 }
 
-function canvasHostsSend(message) {
-  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(message));
-}
+function canvasHostsSend(message) { sendJson(message); }
 
 function canvasAct(a) {
   if (a.act === 'allow' || a.act === 'deny') {
@@ -2408,7 +2392,7 @@ function commitSelection(next) {
 // hello carrying the host's old value (PR #82 Dexter F8).
 function sendOverride(layout) {
   pendingOverride = { layout };
-  try { ws.send(JSON.stringify({ type: 'layout-override', layout })); } catch { /* not attached: hello resends */ }
+  sendJson({ type: 'layout-override', layout });   // not attached: hello resends
 }
 
 const placementOf = l => JSON.stringify(l);
@@ -3596,9 +3580,7 @@ function applyLayoutOverride(incoming) {
   const r = window.dockEffects.overrideOnHello(pendingOverride, incoming);
   if (r.settled) pendingOverride = null;
   ownLayout = r.apply && typeof r.apply === 'object' ? DTm.readStored(r.apply, MODULE_IDS) : null;
-  if (r.resend && pendingOverride) {
-    try { ws.send(JSON.stringify({ type: 'layout-override', layout: pendingOverride.layout })); } catch { /* next hello */ }
-  }
+  if (r.resend && pendingOverride) sendJson({ type: 'layout-override', layout: pendingOverride.layout });   // not attached: next hello
   renderLayout();
 }
 
@@ -4369,7 +4351,7 @@ function beltClick(target) {
   }
   // Remember what THIS window asked, so only its own refusal is shown (Dexter F6).
   loadoutState = loadoutDisplay.ask(loadoutState, action);
-  try { ws.send(JSON.stringify(loadoutDisplay.controlMessage(action))); } catch { /* not attached */ }
+  sendJson(loadoutDisplay.controlMessage(action));
   return true;
 }
 
@@ -4648,10 +4630,7 @@ const bubbleBoard = window.bubbleDisplay.createBoard();
 let bubbleTimer = null;
 let showHiddenAgents = false;
 
-function sendRosterAction(action, agent) {
-  try { ws.send(JSON.stringify({ type: 'roster', action, agent })); }
-  catch { /* not attached */ }
-}
+function sendRosterAction(action, agent) { sendJson({ type: 'roster', action, agent }); }
 
 // Its own element with a data attribute, never on `.face` (a portrait drop
 // target) and never a bare card click. Only a sleeping row is offered "hide";
@@ -4876,8 +4855,7 @@ function renderAgentLogPanel() {
 }
 
 function sendAgentLog(action, agent) {
-  try { ws.send(JSON.stringify({ type: 'agent-log', action, agent })); }
-  catch { /* not attached: the reattach in ws.onopen asks again */ }
+  sendJson({ type: 'agent-log', action, agent });   // not attached: the reattach in ws.onopen asks again
 }
 
 function openAgentLog(agent) {
@@ -4918,8 +4896,12 @@ if (agentLogEl) {
 // nothing. The host and main also refuse a probe's or a test's counts (host/usage-counters.js countingOff); this is the page's half.
 const usageOff = new URLSearchParams(location.search).get('probe') === '1';
 function usage(key) { if (usageOff) return; sendJson({ type: 'usage', key }); }
+// The one way this page sends a JSON frame to its host. True when it went: false when the socket is not open (a send while
+// CONNECTING throws; one on a CLOSED socket goes nowhere) or the send threw. Not attached: the next hello brings the truth.
+// Ask frames never come here raw: they go through askRequester, which gates them on the host's hello.
 function sendJson(obj) {
-  try { ws.send(JSON.stringify(obj)); } catch { /* not attached: the next hello brings the truth */ }
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try { ws.send(JSON.stringify(obj)); return true; } catch { return false; }
 }
 
 function bubblesAllowed() {
@@ -5298,7 +5280,7 @@ function renderModels() {
 // resume path re-requests with a fresh seq of its own, superseding this one).
 function requestModels(force) {
   const seq = ++modelsRequestSeq;
-  try { ws.send(JSON.stringify({ type: 'models', force: !!force, seq })); } catch (e) {}
+  sendJson({ type: 'models', force: !!force, seq });
   return seq;
 }
 
@@ -5360,7 +5342,7 @@ function wireModelPanel() {
     seats.addEventListener('click', (e) => {
       const b = e.target.closest('[data-unseat]');
       if (!b) return;
-      try { ws.send(JSON.stringify({ type: 'seat', action: 'remove', id: b.dataset.unseat })); } catch (err) {}
+      sendJson({ type: 'seat', action: 'remove', id: b.dataset.unseat });
     });
   }
   // BACKLOG E #5, step 2: the Refresh button. Guarded against a second click
@@ -5933,7 +5915,7 @@ function setTerminalRenderer() {
 function tellHostLean() {
   // ONLY to a host that lists it: an older host (they outlive app updates) would type the frame into the session as JSON (PR #140 Dexter N1)
   if (!leanDisplay.hostListsLean(hostControls)) return;
-  if (ws && ws.readyState === WebSocket.OPEN) { try { ws.send(JSON.stringify({ type: 'lean', on: leanOn })); } catch { /* not attached: the hello says it again */ } }
+  sendJson({ type: 'lean', on: leanOn });   // not attached: the hello says it again
 }
 leanSuspender.register('summary-job', { suspend: tellHostLean, resume: tellHostLean });
 leanSuspender.register('terminal-renderer', { suspend: setTerminalRenderer, resume: setTerminalRenderer });
@@ -6657,8 +6639,7 @@ function renderWand() {
 }
 
 function requestWandSkills() {
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;   // the hello carries them; ws.onopen follows
-  try { ws.send(JSON.stringify(wandDisplay.skillsRequest())); } catch { /* not attached */ }
+  sendJson(wandDisplay.skillsRequest());   // not open: the hello carries them; ws.onopen follows
 }
 
 // Every edit goes through here: a send with no socket is SHOWN, never silently dropped (no answer is coming).
@@ -6970,7 +6951,7 @@ async function sampleBackgroundFrame() {
 // `ask` names the section asking; the host echoes it on the reply, so a
 // refusal is shown where it belongs even with another request in flight.
 function sendStyle(section, payload) {
-  try { ws.send(JSON.stringify({ type: 'style', ask: section, ...payload })); } catch { /* not attached */ }
+  sendJson({ type: 'style', ask: section, ...payload });
   usage('style:changed');
 }
 
@@ -7314,10 +7295,7 @@ function bindStyleSections() {
 // the drop zone with stopPropagation for the same reason as the background
 // zone above: the window-wide drop handler would otherwise type the path into
 // the terminal as well.
-function sendGlobalPortrait(action, path) {
-  try { ws.send(JSON.stringify({ type: 'portrait', action, ...(path ? { path } : {}) })); }
-  catch { /* not attached */ }
-}
+function sendGlobalPortrait(action, path) { sendJson({ type: 'portrait', action, ...(path ? { path } : {}) }); }
 
 function bindAvatarSection() {
   const zone = document.getElementById('style-avatar-drop');
@@ -8563,8 +8541,7 @@ dropZone.addEventListener('drop', (e) => {
     const p = file && window.harness && window.harness.pathForFile
       ? window.harness.pathForFile(file) : '';
     if (p && agent && state) {
-      try { ws.send(JSON.stringify({ type: 'portrait', action: 'set', agent, state, path: p })); }
-      catch { /* not attached */ }
+      sendJson({ type: 'portrait', action: 'set', agent, state, path: p });
     }
     return;
   }

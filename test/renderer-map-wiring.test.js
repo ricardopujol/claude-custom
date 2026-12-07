@@ -78,7 +78,7 @@ test('the animation runs at 20 frames a second by default (the probe measured th
 });
 
 test('the host is asked only if it lists the control (an older host would type the frame into the session)', () => {
-  assert.match(BLOCK, /if \(!hostControls \|\| !hostControls\.includes\('map'\) \|\| !ws \|\| ws\.readyState !== WebSocket\.OPEN\) return;/);
+  assert.match(BLOCK, /if \(!hostControls \|\| !hostControls\.includes\('map'\)\) return;\s*sendJson\(\{ type: 'map' \}\);/);
 });
 
 test('the page reads nothing until the first hello (the consts it reads are not yet initialised before it)', () => {

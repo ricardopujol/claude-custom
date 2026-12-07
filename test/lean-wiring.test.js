@@ -75,7 +75,7 @@ test('the cooldown countdown runs on resume, through the shared step (Dexter F7)
 
 test('the host is told when the window is lean, and again after a reattach, so its summary job can wait (Dexter F5)', () => {
   assert.match(RENDERER, /leanSuspender\.register\('summary-job', \{ suspend: tellHostLean, resume: tellHostLean \}\)/);
-  assert.match(RENDERER, /JSON\.stringify\(\{ type: 'lean', on: leanOn \}\)/);
+  assert.match(RENDERER, /sendJson\(\{ type: 'lean', on: leanOn \}\)/);
   assert.match(RENDERER, /applyBedtime\(msg\.bedtime\);\s*if \(leanOn\) tellHostLean\(\);/);
 });
 
@@ -142,7 +142,8 @@ test('Dexter N1: the host is told about lean ONLY when its hello lists the type 
   assert.match(RENDERER, /hostControls = Array\.isArray\(msg\.controls\) \? msg\.controls : \[\]/);
   const lf = RENDERER.replace(/\r\n/g, '\n');
   const at = lf.indexOf('function tellHostLean()');
-  const fn = lf.slice(at, lf.indexOf('\n}\n', at) + 2);
+  const fnOf = (from) => lf.slice(from, lf.indexOf('\n}\n', from) + 2);
+  const fn = fnOf(at) + fnOf(lf.indexOf('function sendJson(obj) {'));   // it sends through the page's one sendJson
   const send = (hostControls, open) => {
     const sent = [];
     const ws = { readyState: 1, send: (d) => sent.push(d) };
