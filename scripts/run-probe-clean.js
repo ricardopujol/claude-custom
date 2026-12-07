@@ -22,7 +22,10 @@
 const { spawn } = require('child_process');
 const path = require('path');
 
-const { PER_TAB_KEYS } = require('../host/tab-env');
+// host/tab-env.js PER_TAB_KEYS, named here rather than required: requiring it would pull this runner's slow, process-spawning tests
+// into the Stryker command (test/stryker-config.test.js). test/tab-env.test.js fails if the two lists drift apart.
+const SESSION_IDENTITY_KEYS = Object.freeze(['CLAUDE_CUSTOM_CWD', 'CLAUDE_CUSTOM_PORT', 'CLAUDE_CUSTOM_TOKEN', 'CLAUDE_CUSTOM_SESSION_ID',
+  'CLAUDE_CUSTOM_SIDE_TAB', 'CLAUDE_CUSTOM_SIDE_SESSION', 'CLAUDE_CUSTOM_SHELL_HOST', 'CLAUDE_CUSTOM_PROJECT_ROOT', 'CLAUDE_CUSTOM_PROJECT_STATE']);
 
 /*
  * WHAT goes (PR #284 r1, Dexter 6 = Miguel Y6): a DENY-list of what a claude-custom session hands its shells, never a CLAUDE_CUSTOM_*
@@ -32,7 +35,7 @@ const { PER_TAB_KEYS } = require('../host/tab-env');
  * session, project), the session mark (host/pty-env.js), the mod server's port and token (host/host.js), and the probe/launcher
  * markers a probe window's tabs inherit (_TABS_PROBE, _TABS_PROBE_TOKEN, _ATTACH_ONLY). The names dropped are printed.
  */
-const DROP = new Set(['ELECTRON_RUN_AS_NODE', ...PER_TAB_KEYS, 'CLAUDE_CUSTOM_SESSION', 'CLAUDE_CUSTOM_MOD_PORT', 'CLAUDE_CUSTOM_MOD_TOKEN',
+const DROP = new Set(['ELECTRON_RUN_AS_NODE', ...SESSION_IDENTITY_KEYS,'CLAUDE_CUSTOM_SESSION', 'CLAUDE_CUSTOM_MOD_PORT', 'CLAUDE_CUSTOM_MOD_TOKEN',
   'CLAUDE_CUSTOM_TABS_PROBE', 'CLAUDE_CUSTOM_TABS_PROBE_TOKEN', 'CLAUDE_CUSTOM_ATTACH_ONLY']);
 
 function cleanEnv(env = process.env) {
@@ -82,4 +85,4 @@ function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main();
 
-module.exports = { cleanEnv, droppedNames, installSignalPolicy, WAIT_MS };
+module.exports = { cleanEnv, droppedNames, installSignalPolicy, WAIT_MS, SESSION_IDENTITY_KEYS };

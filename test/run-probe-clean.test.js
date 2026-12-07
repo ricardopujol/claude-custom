@@ -92,16 +92,17 @@ test('Dexter 2: on POSIX, SIGTERM/SIGHUP are forwarded (they reach only the runn
 
 // ---- PR #284 r1 (Dexter 6 = Miguel Y6): keep the switches a person sets ON PURPOSE; drop only what a session hands down ----
 test('Dexter 6: the deliberate opt-in switches are kept', () => {
-  const opt = { CLAUDE_CUSTOM_PROBE_REAL_CLAUDE: '1', CLAUDE_CUSTOM_CONPTY: 'builtin', CLAUDE_CUSTOM_BIN: 'C:\stub.cmd',
-    CLAUDE_CUSTOM_HELPER: 'C:\h.exe', CLAUDE_CUSTOM_PROBE_DEBUG: '1', CLAUDE_CUSTOM_PROBE_VISIBLE: '1', CLAUDE_CUSTOM_QUOTA_DIR: 'C:\q' };
+  const opt = { CLAUDE_CUSTOM_PROBE_REAL_CLAUDE: '1', CLAUDE_CUSTOM_CONPTY: 'builtin', CLAUDE_CUSTOM_BIN: 'C:/stub.cmd',
+    CLAUDE_CUSTOM_HELPER: 'C:/h.exe', CLAUDE_CUSTOM_PROBE_DEBUG: '1', CLAUDE_CUSTOM_PROBE_VISIBLE: '1', CLAUDE_CUSTOM_QUOTA_DIR: 'C:/q' };
   assert.deepStrictEqual(cleanEnv({ PATH: 'p', ...opt }), { PATH: 'p', ...opt });
 });
 
 test('Dexter 6: every variable a claude-custom session hands its shells is dropped (tab identity, session mark, mod, probe port)', () => {
-  const { PER_TAB_KEYS } = require('../host/tab-env');
+  // The tab identity keys are host/tab-env.js PER_TAB_KEYS; test/tab-env.test.js pins that the runner's copy matches them.
   const session = { ELECTRON_RUN_AS_NODE: '1', CLAUDE_CUSTOM_SESSION: '1', CLAUDE_CUSTOM_MOD_PORT: '9', CLAUDE_CUSTOM_MOD_TOKEN: 't',
-    CLAUDE_CUSTOM_TABS_PROBE: '7790', CLAUDE_CUSTOM_TABS_PROBE_TOKEN: 'x', CLAUDE_CUSTOM_ATTACH_ONLY: '1' };
-  for (const k of PER_TAB_KEYS) session[k] = 'v';
+    CLAUDE_CUSTOM_TABS_PROBE: '7790', CLAUDE_CUSTOM_TABS_PROBE_TOKEN: 'x', CLAUDE_CUSTOM_ATTACH_ONLY: '1',
+    CLAUDE_CUSTOM_CWD: 'v', CLAUDE_CUSTOM_PORT: 'v', CLAUDE_CUSTOM_TOKEN: 'v', CLAUDE_CUSTOM_SESSION_ID: 'v', CLAUDE_CUSTOM_SIDE_TAB: 'v',
+    CLAUDE_CUSTOM_SIDE_SESSION: 'v', CLAUDE_CUSTOM_SHELL_HOST: 'v', CLAUDE_CUSTOM_PROJECT_ROOT: 'v', CLAUDE_CUSTOM_PROJECT_STATE: 'v' };
   assert.deepStrictEqual(cleanEnv({ PATH: 'p', ...session }), { PATH: 'p' });
 });
 
