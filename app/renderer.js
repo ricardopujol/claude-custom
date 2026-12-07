@@ -3672,7 +3672,8 @@ const escapeHtml = s => String(s).replace(/[&<>"']/g, c =>
 // so an armed confirmation cannot survive a lock, an unlock or a background
 // re-render and fire against a vault the user is no longer looking at. The input
 // path (`renderVault()` on typing) re-renders too, so the reset must live here,
-// not only in the click handler.
+// not only in the click handler. The flag is read AFTER the awaits below, so a
+// late `melt-cancel` still wins.
 let confirmingMelt = false;
 let lastLockState = null;
 

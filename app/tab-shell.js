@@ -2961,7 +2961,7 @@ async function handleProbeCommand(line, api, expectedToken) {
       case 'windowBlur': return await api.windowBlur();
       case 'view':
         // Layout pass L1: one of the selected view's NAMED probe actions
-        // (renderer.js window.__dockProbe), never a string of code.
+        // (app/dock-probe.js window.__dockProbe), never a string of code.
         if (typeof cmd.action !== 'string' || !VIEW_PROBE_ACTIONS.has(cmd.action)) {
           return { ok: false, error: 'view needs a known action' };
         }
