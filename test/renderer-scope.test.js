@@ -47,6 +47,8 @@ const ALLOWED_GLOBALS = new Set([
   // renderer.js calls it as a bare global inside the xterm key handler,
   // which is the only place that can stop the terminal eating Ctrl+B.
   'nextTab', 'TABS', 'DEFAULT_TAB', 'isKnownTab', 'isPanelToggle',
+  // app/council-display.js (#225 part 2): the Models tab's council section, one namespace, reached through `window.`.
+  'councilDisplay',
   // app/rail-icons.js (#85 follow-up): the rail tabs' vendored line icons, one namespace.
   'railIcons',
   // app/rail-groups.js (chrome grammar): the rail's Work / Repo / Me grouping, one namespace.

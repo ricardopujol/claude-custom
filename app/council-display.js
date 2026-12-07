@@ -17,8 +17,10 @@
 (function (root) {
 
 const OVERHEAD_TOKENS = 64;
-const ASK_MAX = 4000;
-const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/;
+// The typed line stays inside the lengths the read-back is proven on (a panel line is at most 2000 characters).
+const ASK_MAX = 1990;
+// What app/top-bar-display.js's SLASH_COMMAND refuses: C0, DEL and C1. (Line breaks are turned into spaces first.)
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
 
@@ -58,7 +60,7 @@ function usd(n) {
 function askLine(text) {
   const no = (why) => ({ line: null, why });
   if (typeof text !== 'string') return no('the question was not text');
-  const t = text.replace(/[\r\n\t]+/g, ' ').replace(/ {2,}/g, ' ').trim();
+  const t = text.replace(/[\r\n\t\u2028\u2029]+/g, ' ').replace(/ {2,}/g, ' ').trim();
   if (!t) return no('the question is empty');
   if (t.length > ASK_MAX) return no(`the question is longer than ${ASK_MAX} characters`);
   if (CONTROL.test(t)) return no('the question has a control character, and only plain text can be typed');

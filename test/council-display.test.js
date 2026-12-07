@@ -42,6 +42,14 @@ test('askLine: one line "/council <text>"; line breaks become spaces; empty or b
   assert.match(D.askLine('   ').why, /empty/);
   assert.match(D.askLine('trailing \\').why, /backslash/);
   assert.match(D.askLine('a\u0007b').why, /control/);
+  assert.match(D.askLine('a\u0085b').why, /control/, 'C1 too: the slash-command shape refuses it');
+  // whatever askLine accepts, the typing path's slash-command shape accepts too
+  const { planTyping } = require('../app/top-bar-display');
+  for (const q of ['x', 'Postgres or\r\nSQLite?', 'é ü 漢字', 'a\u2028b', 'y'.repeat(D.ASK_MAX)]) {
+    const line = D.askLine(q).line;
+    assert.ok(line, q);
+    assert.strictEqual(planTyping({ command: line, screen: 'ready', connected: true }).ok, true, q);
+  }
   assert.match(D.askLine('x'.repeat(D.ASK_MAX + 1)).why, /longer/);
   assert.strictEqual(D.askLine(42).line, null);
 });
@@ -76,8 +84,6 @@ test('seatDot: error beats everything, then a cut answer, then ok; anything else
   assert.strictEqual(D.seatDot({ status: null }), 'unknown');
   assert.strictEqual(D.seatDot(null), 'unknown');
 });
-
-const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
 test('seatsHtml: one row per real seat, escaped; an error is shown with the file path', () => {
   const html = D.seatsHtml({ seats: [{ ...SEATS[0], label: '<b>x</b>' }], error: null, path: 'C:/s.toml' });
@@ -130,14 +136,5 @@ test('runsHtml: keeps open the runs the caller says are open (a re-read must not
   assert.match(html, /<details class="c-run" data-run="C:\/runs\/r1\.json" open>/);
 });
 
-test('the module is an IIFE that leaks only `councilDisplay` into a shared scope', () => {
-  const vm = require('vm');
-  const fs = require('fs');
-  const src = fs.readFileSync(require.resolve('../app/council-display.js'), 'utf8');
-  const ctx = { window: {} };
-  vm.createContext(ctx);
-  vm.runInContext(src, ctx);
-  assert.deepStrictEqual(Object.keys(ctx.window), ['councilDisplay']);
-  assert.strictEqual(typeof ctx.window.councilDisplay.runsHtml, 'function');
-  void esc;
-});
+// The shared-scope check (only `councilDisplay` leaks) lives in test/source-contracts.test.js and test/renderer-scope.test.js:
+// it reads the module as text, which the mutation command must not do.

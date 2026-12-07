@@ -88,6 +88,8 @@ const { watchLoadout } = require('./loadout-watch');
 const { createWandControl } = require('./wand-control');
 const { discoverSkills, claudeHomeOf, isSkillEvent } = require('./wand-skills');
 const { watchDir } = require('./wand-watch');
+const { runsDir, councilFrame } = require('./council-runs');
+const { seatsFile, readCouncilSeats } = require('./council-seats');
 const { createCanvasControl } = require('./canvas-control');
 const { canvasMcpEnabled } = require('./canvas-settings');
 const { validResizeDims, handleFrame, validAgentLogRequest, raiseTargets, idleStopVerdict, leftAsWindow,
@@ -1525,6 +1527,26 @@ watchDir({
     const frame = schedulesControl.changed();
     if (frame) broadcastControl(frame);
   },
+});
+// #225 part 2: the Models tab's council. The REAL seats (council-mcp's config/seats.toml) and the /council skill's saved runs
+// (~/.claude/council/runs/*.json), each overridable by env (CLAUDE_CUSTOM_COUNCIL_SEATS / _RUNS). Read only: nothing here calls
+// OpenRouter or spends. Both are re-read on change and sent to every window; the runs folder belongs to the skill, so it is
+// watched without being created (watchDir retries until it appears).
+const COUNCIL_RUNS_DIR = runsDir(process.env, os.homedir());
+const COUNCIL_SEATS_FILE = seatsFile(process.env, os.homedir());
+if (process.env.CLAUDE_CUSTOM_COUNCIL_RUNS || process.env.CLAUDE_CUSTOM_COUNCIL_SEATS) {
+  console.log(`[council] overrides active: runs ${COUNCIL_RUNS_DIR}, seats ${COUNCIL_SEATS_FILE}`);
+}
+const councilNow = () => councilFrame({ dir: COUNCIL_RUNS_DIR, seats: readCouncilSeats(COUNCIL_SEATS_FILE) });
+watchDir({
+  dir: COUNCIL_RUNS_DIR,
+  match: (f) => f === null || f === undefined || /\.json$/i.test(String(f)),
+  onChange: () => broadcastControl(councilNow()),
+});
+watchDir({
+  dir: path.dirname(COUNCIL_SEATS_FILE),
+  match: (f) => f === null || f === undefined || String(f) === path.basename(COUNCIL_SEATS_FILE),
+  onChange: () => broadcastControl(councilNow()),
 });
 // ...and a host with rows says it is still alive (a neighbour reads three silent minutes as "session ended"); the clock text moves along.
 setInterval(() => { schedulesControl.beat(); }, 30_000);
@@ -3058,6 +3080,11 @@ wss.on('connection', (ws, req) => {
           }));
         } catch { /* the socket went away */ }
       });
+      return;
+    }
+    if (msg.type === 'council') {
+      // #225 part 2: the real seats and the saved runs, answered to the asking window only (a change is broadcast by the watchers).
+      sendControl(ws, councilNow());
       return;
     }
     if (msg.type === 'seat') {
