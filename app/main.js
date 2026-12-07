@@ -319,6 +319,8 @@ function viewOwner(sender) { return registry.viewOwner(sender); }
 function forEachProject(fn) { registry.forEach(fn); }
 const fromStrip = (event) => stripOwner(event) !== null;
 const isTabView = (sender) => viewOwner(sender) !== null;
+// Which tab sent this, or null. The isTabView gate comes first and stays: it is the trust boundary (test/tab-ipc-trust.test.js).
+const tabOf = (sender) => (isTabView(sender) ? viewOwner(sender).tabShell.tabForSender(sender) : null);
 // Holds each OS toast until it's clicked or closed, so its click can't be lost to garbage collection (#145).
 const toasts = createToastHolder({
   Notification,
@@ -792,9 +794,9 @@ function registerIpc() {
     viewOwner(e.sender).pushStripAccent();
   });
   ipcMain.on('tab:close', (e) => {
-    const owner = isTabView(e.sender) ? viewOwner(e.sender) : null;
-    const tab = owner ? owner.tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     if (!tab) return;
+    const owner = viewOwner(e.sender);
     if (owner.mode === 'single') { if (owner.win && !owner.win.isDestroyed()) owner.win.close(); return; }
     if (!tab.isDev) owner.closeTabFlow(tab.key);
   });
@@ -828,7 +830,7 @@ function registerIpc() {
   // default browser, no prompt -- only what openInBrowser accepts.
   ipcMain.handle('tab:openExternal', (e, url) => {
     if (!isTabView(e.sender)) return false;
-    const tab = viewOwner(e.sender).tabShell.tabForSender(e.sender);
+    const tab = tabOf(e.sender);
     return openInBrowser(url, tab ? tab.key : 'a tab');
   });
   // A local path in a tab's terminal (#37). Main resolves it against THAT
@@ -836,13 +838,11 @@ function registerIpc() {
   // (app/file-link.js); the page only asks. The click asks again, and main
   // decides again: the file can change between hover and click.
   ipcMain.handle('tab:checkPaths', (e, lists) => {
-    if (!isTabView(e.sender)) return [];
-    const tab = viewOwner(e.sender).tabShell.tabForSender(e.sender);
+    const tab = tabOf(e.sender);
     return tab ? fileLink.check(lists, tab.cwd, fileFs) : [];
   });
   ipcMain.handle('tab:openPath', (e, p) => {
-    if (!isTabView(e.sender)) return { ok: false, why: 'refused' };
-    const tab = viewOwner(e.sender).tabShell.tabForSender(e.sender);
+    const tab = tabOf(e.sender);
     if (!tab) return { ok: false, why: 'refused' };
     // Quoted: a path with a newline in it can't forge a log line (PR #92 Miguel S3).
     console.log(`[main] ${tab.key}: file link ${JSON.stringify(String(p).slice(0, 200))}`);
@@ -851,14 +851,13 @@ function registerIpc() {
   // The code reader's unsaved file, or null (#50): kept per tab for the close questions (app/reader-unsaved.js).
   // Only a tab view reports (a single-session window has none, so its reader isn't tracked).
   ipcMain.on('tab:readerDirty', (e, p) => {
-    const owner = isTabView(e.sender) ? viewOwner(e.sender) : null;
-    const tab = owner ? owner.tabShell.tabForSender(e.sender) : null;
-    if (tab) owner.readerUnsaved.report(tab.key, p);
+    const tab = tabOf(e.sender);
+    if (tab) viewOwner(e.sender).readerUnsaved.report(tab.key, p);
   });
   // The Files tab (#45): Show in Explorer and drag-out. Main resolves the path against THAT tab's own
   // worktree and re-runs the realpath guard; the page only names a path relative to it.
   ipcMain.handle('tab:repoReveal', (e, rel) => {
-    const tab = isTabView(e.sender) ? viewOwner(e.sender).tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     return tab ? repoActions.reveal(tab.cwd, rel) : { ok: false, why: 'refused' };
   });
   // Drag-out is two steps (PR #95 Miguel M2): the page asks main to PREPARE a file when the pointer reaches its
@@ -866,16 +865,16 @@ function registerIpc() {
   // tick, with nothing awaited between the gesture and the OS drag. `sendSync`: the reply (and any refusal)
   // comes back in the gesture too.
   ipcMain.handle('tab:repoDragPrepare', (e, rel) => {
-    const tab = isTabView(e.sender) ? viewOwner(e.sender).tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     return tab ? repoActions.prepare(tab.cwd, rel) : { ok: false, why: 'refused' };
   });
   ipcMain.on('tab:repoDragStart', (e, rel) => {
-    const tab = isTabView(e.sender) ? viewOwner(e.sender).tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     e.returnValue = tab ? repoActions.dragNow(tab.cwd, rel, (o) => e.sender.startDrag(o)) : { ok: false, why: 'refused' };
   });
   // The async fallback for a file that was not prepared yet: it checks first, then starts.
   ipcMain.handle('tab:repoDrag', (e, rel) => {
-    const tab = isTabView(e.sender) ? viewOwner(e.sender).tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     return tab ? repoActions.drag(tab.cwd, rel, (o) => e.sender.startDrag(o)) : { ok: false, why: 'refused' };
   });
   // The receiving side of a host `raise`: select that tab and come forward.

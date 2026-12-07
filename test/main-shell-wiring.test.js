@@ -115,7 +115,10 @@ test('every strip channel is gated on the window\'s own page, and only they', ()
 test('every other channel is gated on "one of this window\'s tab views"', () => {
   // secretsFor(e) IS a gate: its definition below is `fromWindow(event) ? <that window's service> : null`, and every secrets:* handler answers a refusal on null
   assert.match(MAIN, /const secretsFor = \(event\) => \(fromWindow\(event\) \? projectRecords\.secretsOf\(viewOwner\(event\.sender\)\) : null\);/);
-  assert.deepStrictEqual(ungated(MAIN, /isTabView\(|fromWindow\(|secretsFor\(/, c => !c.name.startsWith('strip:') && !c.name.startsWith('home:')), []);
+  // tabOf(e.sender) IS a gate too (El Gordo 11): its definition is the isTabView check first, and null for any other sender; every site
+  // refuses on null (behaviour: test/tab-ipc-trust.test.js)
+  assert.match(MAIN, /const tabOf = \(sender\) => \(isTabView\(sender\) \? viewOwner\(sender\)\.tabShell\.tabForSender\(sender\) : null\);/);
+  assert.deepStrictEqual(ungated(MAIN, /isTabView\(|fromWindow\(|secretsFor\(|tabOf\(e\.sender\)/, c => !c.name.startsWith('strip:') && !c.name.startsWith('home:')), []);
   // Jiandu Home's two channels are its page's alone: gated on the Home window's own webContents (app/home-window.js isSender)
   assert.deepStrictEqual(ungated(MAIN, /homeWindow\.isSender\(/, c => c.name.startsWith('home:')), []);
 });
@@ -660,10 +663,11 @@ test('#37: tab:checkPaths and tab:openPath are gated FIRST and resolve against t
   const open = channels.find(x => x.name === 'tab:openPath');
   assert.ok(check && open, 'both channels are registered');
   const cb = callText(MAIN, check.at);
-  assert.match(cb, /^ipcMain\.handle\(\s*'tab:checkPaths',\s*\(e, lists\) => \{\s*if \(!isTabView\(e\.sender\)\) return \[\];/);
+  // the gate is tabOf (isTabView first, null for any other sender: pinned above), and its null is refused before anything else
+  assert.match(cb, /^ipcMain\.handle\(\s*'tab:checkPaths',\s*\(e, lists\) => \{\s*const tab = tabOf\(e\.sender\);\s*return tab \? /);
   assert.match(cb, /fileLink\.check\(lists, tab\.cwd, fileFs\)/);
   const ob = callText(MAIN, open.at);
-  assert.match(ob, /^ipcMain\.handle\(\s*'tab:openPath',\s*\(e, p\) => \{\s*if \(!isTabView\(e\.sender\)\) return \{ ok: false, why: 'refused' \};/);
+  assert.match(ob, /^ipcMain\.handle\(\s*'tab:openPath',\s*\(e, p\) => \{\s*const tab = tabOf\(e\.sender\);\s*if \(!tab\) return \{ ok: false, why: 'refused' \};/);
   assert.match(ob, /fileLink\.open\(p, tab\.cwd, fileFs, shell\)/);
 });
 

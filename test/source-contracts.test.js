@@ -359,8 +359,9 @@ test('main re-runs the guard against the asking tab\'s own folder for reveal and
     const at = Math.max(main.indexOf(`ipcMain.handle('${ch}'`), main.indexOf(`ipcMain.on('${ch}'`));
     assert.ok(at !== -1, ch);
     const body = main.slice(at, main.indexOf('\n  });', at));
-    assert.match(body, /isTabView\(e\.sender\)/, `${ch} answers only a tab view`);
-    assert.match(body, /tab\.cwd/, `${ch} resolves against the asking tab's folder`);
+    // tabOf is the isTabView gate written once (its definition: test/main-shell-wiring.test.js; behaviour: test/tab-ipc-trust.test.js)
+    assert.match(body, /const tab = tabOf\(e\.sender\);/, `${ch} answers only a tab view`);
+    assert.match(body, /tab \? repoActions\.\w+\(tab\.cwd, rel/, `${ch} resolves against the asking tab's folder, and refuses with no tab`);
   }
 });
 
@@ -369,7 +370,7 @@ test('#50: the reader\'s unsaved file reaches main only from a tab view, and the
   const at = main.indexOf("ipcMain.on('tab:readerDirty'");
   assert.ok(at !== -1, 'main takes the report');
   const body = main.slice(at, main.indexOf('\n  });', at));
-  assert.match(body, /isTabView\(e\.sender\)/, 'only a tab view may report');
+  assert.match(body, /const tab = tabOf\(e\.sender\);\s*if \(tab\) /, 'only a tab view may report (tabOf: the isTabView gate written once)');
   assert.match(body, /readerUnsaved\.report\(tab\.key, p\)/, 'keyed by the asking tab, never by a name the page sends');
   const preload = fs.readFileSync(path.join(__dirname, '..', 'app', 'preload.js'), 'utf8');
   assert.match(preload, /readerDirty: \(rel\) => ipcRenderer\.send\('tab:readerDirty'/);
