@@ -81,10 +81,7 @@ test('AGREES WITH THE REAL DIRECTORIES ON THIS MACHINE', () => {
   } catch {
     return;                       // another machine; the unit tests still hold
   }
-  // Katana holds folders like `C--Users-ricar-canada-sponsorship.8869ba92089f9d38`: the encoded name, a dot and 16 hex
-  // digits, which the encoder does not make (#227). Where they come from is an open question (BACKLOG #227); the part
-  // before the suffix must still be the encoder's shape, so that part is what is checked.
-  const bad = dirs.filter(d => !/^[A-Za-z0-9-]+(\.[0-9a-f]{16})?$/.test(d));
+  const bad = badProjectDirs(dirs);
   assert.deepStrictEqual(bad, [],
     'Claude Code used characters the encoder does not produce: ' + bad.join(', '));
 
@@ -100,16 +97,38 @@ test('AGREES WITH THE REAL DIRECTORIES ON THIS MACHINE', () => {
   } catch {
     return;                       // no git, or not a clone: same as no projects dir
   }
-  // The CLI names the folder from the cwd AS IT WAS SPELLED when the session started, and the host spawns it with
-  // its own CWD, so host and CLI always agree. git, though, reports the REAL path. The same checkout can be spelled
+  // The CLI names the folder from the cwd AS IT WAS SPELLED when the session started. For a session the host starts,
+  // the host spawns it with its own CWD, so the two agree; a session started in a terminal through another spelling
+  // is in a folder the host never looks in. git, though, reports the REAL path. The same checkout can be spelled
   // with another letter case (`vibecode`), or through a junction to the user folder (Raider: C:\Users\ricar ->
-  // C:\Users\Ricardo Pujol), and each spelling gives its own folder (#227). So: SOME spelling of the checkout has a
-  // folder. Letter case is folded only where the file system folds it, as host/recent.js does.
+  // C:\Users\Ricardo Pujol), and each spelling gives its own folder (#227). So this proves only that SOME spelling of
+  // the checkout has a folder, not the encoder's space rule (the junction spelling has no space; "a SPACE becomes a
+  // dash" above covers that). Letter case is folded only where the file system folds it, as host/recent.js does.
   const fold = process.platform === 'win32' ? (s) => s.toLowerCase() : (s) => s;
   const have = new Set(dirs.map(fold));
   const spellings = checkoutSpellings(path.dirname(commonDir));
   const names = spellings.map(projectDirName);
   assert.ok(names.some(n => have.has(fold(n))), `none of ${names.join(', ')} is among the real project dirs`);
+});
+
+// Names the encoder can't make. Katana holds `C--Users-ricar-canada-sponsorship.8869ba92089f9d38` and
+// `C--Users-ricar-vibecode-resume-adapter.e6218c61ce6743a1` (#227), and Raider (the projects folder syncs) holds the same
+// names in another letter case. So the suffix is most likely a sync tool's rename when two case twins met on a
+// case-insensitive file system, not a form the CLI writes (PR #277 Miguel M3; to be confirmed on Katana, BACKLOG #227).
+// A suffixed folder passes ONLY beside its case twin; alone it is a naming form this test must report.
+function badProjectDirs(dirs) {
+  return dirs.filter(d => {
+    const m = /^([A-Za-z0-9-]+)\.[0-9a-f]{16}$/.exec(d);
+    if (m) return !dirs.some(o => o !== d && o.toLowerCase() === m[1].toLowerCase());
+    return !/^[A-Za-z0-9-]+$/.test(d);
+  });
+}
+
+test('badProjectDirs: a `.<16 hex>` folder passes only beside its case twin (a sync collision), never alone', () => {
+  const twin = 'C--Users-ricar-canada-sponsorship.8869ba92089f9d38';
+  assert.deepStrictEqual(badProjectDirs(['C--Users-ricar-Canada-Sponsorship', twin]), []);
+  assert.deepStrictEqual(badProjectDirs([twin]), [twin], 'no twin: a naming form the encoder does not make');
+  assert.deepStrictEqual(badProjectDirs(['C--a', 'C--a.0123456789abcdeg', 'C--a b']), ['C--a.0123456789abcdeg', 'C--a b']);
 });
 
 // The main checkout's path, plus the same path reached through each junction or link that stands next to the
