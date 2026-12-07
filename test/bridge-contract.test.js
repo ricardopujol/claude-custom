@@ -155,23 +155,11 @@ test('main.js gives the secret service a project, or the whole scope reverts', (
   // vault where every secret is shared again -- and before that guard existed,
   // deleting it reverted the entire feature silently.
   //
-  // Asserted against source because main.js is not loadable in a test: it
-  // requires electron. Same instrument as the channel and bridge checks above.
-  const fs = require('fs');
-  const path = require('path');
-  const main = strip(fs.readFileSync(path.join(APP, 'main.js'), 'utf8'));
-
-  const call = main.slice(main.indexOf('createSecretService('));
-  assert.ok(call.length > 0, 'main.js must construct the secret service');
-  const head = call.slice(0, call.indexOf('});') + 3);
-  assert.match(head, /project:/,
-    'createSecretService must be given a project -- without it every secret is shared');
-  // PR 2: NEW entries go under the project's state root, and entries saved
-  // under the project root (before the layout move) stay visible via `scopes`.
-  assert.match(head, /project: STATE_ROOT/,
-    "and it must be the window's own project's state root, not a literal or a default");
-  assert.match(head, /scopes: \[PROJECT_ROOT, LAUNCH_CWD\]/,
-    'older entries stay visible: scoped to the project root or the launch folder');
+  // The call moved with main's factory into app/project-records.js (secretsMaker), where it loads under plain node: the project and
+  // the scopes are behaviour in test/project-records-makers.test.js, and the call's text is pinned in test/source-contracts.test.js
+  // (project-records.js is mutated, so no test in the mutation command may read it as text). Here: main still hands that factory in.
+  const { mainOnly } = require('./main-source');
+  assert.match(mainOnly({ strip: true }), /makeSecrets: secretsMaker\(\{/, 'main builds each window\'s secrets with secretsMaker');
 });
 
 test('every class the vault list renders is actually reachable by a rule', () => {
