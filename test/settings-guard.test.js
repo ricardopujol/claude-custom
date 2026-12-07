@@ -70,7 +70,7 @@ test('probe-context-window.js installs the exit restore BEFORE it types /model o
 });
 
 // ---- the durable guard (2026-12-06, probe-debt lane: probe-top-bar-live rewrites ~/.claude/settings.json) ----
-const { openDurableSettingsGuard, STASH_NAME } = require('../verify/lib/settings-guard');
+const { openDurableSettingsGuard, stashFileOf, STASH_NAME } = require('../verify/lib/settings-guard');
 
 test('durable: the originals are on disk while the run goes, and gone once restore put every file back', () => {
   const dir = tmpDir('cc-guard-');
@@ -79,11 +79,11 @@ test('durable: the originals are on disk while the run goes, and gone once resto
   fs.writeFileSync(file, '{"model":"opus"}');
   const opened = openDurableSettingsGuard([file], stash);
   assert.strictEqual(opened.refused, false);
-  assert.ok(fs.existsSync(path.join(stash, STASH_NAME)));
+  assert.ok(fs.existsSync(stashFileOf(stash)));
   fs.writeFileSync(file, '{"model":"sonnet[1m]"}');
   assert.deepStrictEqual(opened.guard.restore(), [file]);
   assert.strictEqual(fs.readFileSync(file, 'utf8'), '{"model":"opus"}');
-  assert.ok(!fs.existsSync(path.join(stash, STASH_NAME)), 'the stash goes once every file is back');
+  assert.ok(!fs.existsSync(stashFileOf(stash)), 'the stash goes once every file is back');
   assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['settings.json', 'stash'], 'no temp file is left beside the settings');
 });
 
@@ -97,7 +97,7 @@ test('durable: after a hard kill that left a file CHANGED, the next run is refus
   const next = openDurableSettingsGuard([file], stash);
   assert.strictEqual(next.refused, true);
   assert.match(next.why, /settings\.json/);
-  assert.ok(next.why.includes(STASH_NAME), next.why);
+  assert.match(next.why, /settings-stash-\d+\.json/);
   assert.strictEqual(fs.readFileSync(file, 'utf8'), '{"model":"sonnet"}', 'never written over: the user may have edited it since');
 });
 
@@ -111,7 +111,7 @@ test('durable: a leftover stash whose files all equal their originals is dropped
   const next = openDurableSettingsGuard([file, absent], stash);
   assert.strictEqual(next.refused, false);
   next.guard.restore();
-  assert.ok(!fs.existsSync(path.join(stash, STASH_NAME)));
+  assert.ok(!fs.existsSync(stashFileOf(stash)));
 });
 
 test('durable: a file that did not exist and was created by the run is removed by restore', () => {
@@ -218,4 +218,49 @@ test('Y1: the durable guard keeps its stash when any file failed, and drops it o
   guard.restore();
   assert.strictEqual(fs.readFileSync(a, 'utf8'), 'A0');
   assert.strictEqual(fs.readdirSync(stash).length, 0, 'dropped once every file is back');
+});
+
+// ---- PR #284 r1 (Miguel Y2 = Dexter 3): user-wide files get ONE user-wide stash place ----
+const { userStashDir } = require('../verify/lib/settings-guard');
+
+test('Y2: the default stash place is per user, not per checkout (LOCALAPPDATA, else the OS temp folder)', () => {
+  assert.strictEqual(userStashDir({ LOCALAPPDATA: 'C:\L' }), path.join('C:\L', 'claude-custom', 'probe-stash'));
+  assert.strictEqual(userStashDir({}), path.join(require('os').tmpdir(), 'claude-custom', 'probe-stash'));
+});
+
+test('Y2: probe-top-bar-live and probe-context-window use the user-wide stash, never a folder inside the checkout', () => {
+  for (const name of ['probe-top-bar-live.js', 'probe-context-window.js']) {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'verify', name), 'utf8');
+    assert.match(src, /openDurableSettingsGuard\(guarded\)/, `${name} opens the durable guard with the default (user-wide) stash`);
+    assert.doesNotMatch(src, /openDurableSettingsGuard\(guarded, /, `${name} passes no checkout folder`);
+  }
+});
+
+test('Y2: a run killed elsewhere (another checkout, another stash file in the shared place) is seen and refuses this run', () => {
+  const dir = tmpDir('cc-guard-');
+  const shared = path.join(dir, 'shared-stash');
+  const home = path.join(dir, 'settings.json');
+  fs.writeFileSync(home, '{"model":"opus"}');
+  // The killed run in "worktree A": its stash, under its own (dead) pid, in the shared place.
+  fs.mkdirSync(shared);
+  fs.writeFileSync(path.join(shared, 'settings-stash-999999991.json'),
+    JSON.stringify({ pid: 999999991, at: 'then', files: [{ file: home, b64: Buffer.from('{"model":"opus"}').toString('base64') }] }));
+  fs.writeFileSync(home, '{"model":"sonnet"}');                 // what its /model left
+  const fromB = openDurableSettingsGuard([home], shared);       // "worktree B"
+  assert.strictEqual(fromB.refused, true);
+  assert.match(fromB.why, /settings-stash-999999991\.json/);
+  assert.strictEqual(fs.readFileSync(home, 'utf8'), '{"model":"sonnet"}', 'nothing is written over');
+});
+
+test('Y2: a stash held by a LIVE other process refuses this run (two runs must not guard the same files at once)', () => {
+  const dir = tmpDir('cc-guard-');
+  const shared = path.join(dir, 'shared-stash');
+  const home = path.join(dir, 'settings.json');
+  fs.writeFileSync(home, '{"model":"opus"}');
+  fs.mkdirSync(shared);
+  fs.writeFileSync(path.join(shared, `settings-stash-${process.ppid}.json`),
+    JSON.stringify({ pid: process.ppid, at: 'now', files: [{ file: home, b64: Buffer.from('{"model":"opus"}').toString('base64') }] }));
+  const r = openDurableSettingsGuard([home], shared);
+  assert.strictEqual(r.refused, true);
+  assert.match(r.why, new RegExp(`pid ${process.ppid}`));
 });

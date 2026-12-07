@@ -16,8 +16,9 @@
  * DURABLE (`openDurableSettingsGuard`, 2026-12-06, the probe-debt lane): a HARD kill
  * (TerminateProcess, a tool timeout) runs no exit handler, so an in-memory snapshot
  * dies with the process and ~/.claude/settings.json keeps whatever /model wrote.
- * The durable guard also writes the originals to `<stashDir>/settings-stash.json`
- * and removes it only once every file is back. The next run looks first:
+ * The durable guard also writes the originals to `<stashDir>/settings-stash-<pid>.json`
+ * (stashDir: ONE per-user folder, see userStashDir) and removes it only once every
+ * file is back. The next run, from any checkout, looks at every stash there first:
  *   - a stash whose files all still equal their originals: the earlier run did
  *     restore (or touched nothing); the stash is dropped and the run goes on;
  *   - a stash with a file that differs: the run is REFUSED, naming the file and
@@ -25,6 +26,7 @@
  *     its own: the user may have edited them since.
  */
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { readOrAbsent, rmIfThere } = require('./safe-fs');
 
@@ -90,34 +92,71 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null 
   return { restore, installExitRestore, uninstallExitRestore, _snapshot: snapshot };
 }
 
-/** What a leftover stash says: { files: [{ file, original: Buffer|null }] }, or null when there is none (or it can't be read). */
-function readStash(stashDir) {
+/*
+ * WHERE the stash lives (PR #284 r1, Miguel Y2 = Dexter 3): the guarded files are user-wide (~/.claude/settings*.json), so their stash is
+ * too. It was `<checkout>\.harness\...`: a run killed in worktree A left its stash there, and a run from worktree B (or `dev`) never saw
+ * it, snapshotted the clobbered settings as "original", and `/merged` then removed A's .harness with the only copy. Now every run, from
+ * every checkout, writes `settings-stash-<pid>.json` in ONE per-user folder and reads every stash in it before it starts.
+ */
+function userStashDir(env = process.env) {
+  return path.join(env.LOCALAPPDATA || os.tmpdir(), 'claude-custom', 'probe-stash');
+}
+const stashFileOf = (stashDir, pid = process.pid) => path.join(stashDir, `settings-stash-${pid}.json`);
+const STASH_FILE_RE = /^settings-stash(-\d+)?\.json$/;   // the per-run name, and the one-file name of the first version
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (err) { return !!err && err.code === 'EPERM'; }
+}
+
+/** What a stash file says: { pid, at, files: [{ file, original: Buffer|null }] }, or null when it can't be read or parsed. */
+function readStashFile(stashFile) {
   let doc;
-  try { doc = JSON.parse(fs.readFileSync(path.join(stashDir, STASH_NAME), 'utf8')); } catch { return null; }
+  try { doc = JSON.parse(fs.readFileSync(stashFile, 'utf8')); } catch { return null; }
   if (!doc || !Array.isArray(doc.files)) return null;
   return { pid: doc.pid, at: doc.at, files: doc.files.filter((e) => e && typeof e.file === 'string')
     .map((e) => ({ file: e.file, original: typeof e.b64 === 'string' ? Buffer.from(e.b64, 'base64') : null })) };
 }
 
 /**
- * `{ refused: false, guard }` or `{ refused: true, why }`. The guard's restore() also drops the stash once every file is back.
+ * Judge every leftover stash in `stashDir`. A refusal's text, or null when the run may go on (leftovers whose files all equal their
+ * originals are dropped: the earlier run restored, or touched nothing).
  */
-function openDurableSettingsGuard(files, stashDir) {
-  const stashFile = path.join(stashDir, STASH_NAME);
-  const left = readStash(stashDir);
-  if (left) {
+function judgeLeftovers(stashDir) {
+  let names = [];
+  try { names = fs.readdirSync(stashDir).filter((n) => STASH_FILE_RE.test(n)); } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    return `the stash folder ${stashDir} cannot be read (${err.message}); nothing was changed.`;
+  }
+  for (const name of names) {
+    const stashFile = path.join(stashDir, name);
+    const left = readStashFile(stashFile);
+    if (!left) return `${stashFile} exists but cannot be read; look at it, then delete it.`;
+    if (left.pid !== process.pid && pidAlive(left.pid)) {
+      return `${stashFile} belongs to a run that is still alive (pid ${left.pid}): two runs must not guard the same settings at once. `
+        + 'Wait for it; if that pid is no probe, compare the stash with the files, then delete it.';
+    }
     let differs;
     try { differs = left.files.filter((e) => !sameBytes(e.original, readOrNull(e.file))); } catch (err) {
-      return { refused: true, why: `a guarded file could not be read to judge the leftover stash ${stashFile} (${err.message}); nothing was changed.` };
+      return `a guarded file could not be read to judge the leftover stash ${stashFile} (${err.message}); nothing was changed.`;
     }
     if (differs.length) {
-      return { refused: true, why: `a killed earlier run (pid ${left.pid}, ${left.at}) left ${differs.map((e) => e.file).join(', ')} `
-        + `different from the original it saved in ${stashFile}. Compare them and put back what you want, then delete that stash.` };
+      return `a killed earlier run (pid ${left.pid}, ${left.at}) left ${differs.map((e) => e.file).join(', ')} `
+        + `different from the original it saved in ${stashFile}. Compare them and put back what you want, then delete that stash.`;
     }
-    fs.rmSync(stashFile, { force: true });
-  } else if (fs.existsSync(stashFile)) {
-    return { refused: true, why: `${stashFile} exists but cannot be read; look at it, then delete it.` };
+    rmIfThere(stashFile);
   }
+  return null;
+}
+
+/**
+ * `{ refused: false, guard }` or `{ refused: true, why }`. The guard's restore() also drops the stash once every file is back.
+ * `stashDir` defaults to the per-user place (userStashDir); a test passes its own temp folder.
+ */
+function openDurableSettingsGuard(files, stashDir = userStashDir()) {
+  const stashFile = stashFileOf(stashDir);
+  const refusal = judgeLeftovers(stashDir);
+  if (refusal) return { refused: true, why: refusal };
   let snapshot;
   try { snapshot = new Map(files.map((f) => [f, readOrNull(f)])); } catch (err) {
     return { refused: true, why: `a guarded file could not be read (${err.message}), so its state is unknown; nothing was changed.` };
@@ -127,9 +166,11 @@ function openDurableSettingsGuard(files, stashDir) {
     files: [...snapshot].map(([file, b]) => ({ file, b64: b === null ? null : b.toString('base64') })) }));
   const dropStash = () => {
     // Only when every file is really back: a restore that failed half-way keeps the stash for the next run to judge.
-    if ([...snapshot].every(([f, b]) => sameBytes(b, readOrNull(f)))) fs.rmSync(stashFile, { force: true });
+    if ([...snapshot].every(([f, b]) => sameBytes(b, readOrNull(f)))) rmIfThere(stashFile);
   };
-  return { refused: false, guard: createSettingsGuard(files, { snapshot, onRestored: dropStash }) };
+  const guard = createSettingsGuard(files, { snapshot, onRestored: dropStash });
+  guard.stashFile = stashFile;
+  return { refused: false, guard };
 }
 
-module.exports = { createSettingsGuard, openDurableSettingsGuard, readStash, STASH_NAME };
+module.exports = { createSettingsGuard, openDurableSettingsGuard, userStashDir, stashFileOf, STASH_NAME };

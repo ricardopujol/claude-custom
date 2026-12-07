@@ -46,7 +46,7 @@ const os = require('os');
 
 const REPO = path.join(__dirname, '..');
 // Every settings file /model or /effort could rewrite. Guarded TWICE (2026-12-06, the probe-debt lane):
-//   - here, in the plain-node parent, durably: the originals go to .harness/probe-top-bar-live/settings-stash.json first, and the
+//   - here, in the plain-node parent, durably: the originals go to the per-user stash folder first, and the
 //     parent puts the files back when the Electron child ends in ANY way (a crash, a hard kill of the child, the 300 s bail);
 //     a hard kill of the parent itself leaves the stash, and the next run refuses to start until a person has looked
 //     (verify/lib/settings-guard.js openDurableSettingsGuard);
@@ -60,7 +60,9 @@ const guarded = [
 ];
 
 if (!process.versions.electron) {
-  const opened = openDurableSettingsGuard(guarded, path.join(REPO, '.harness', 'probe-top-bar-live'));
+  // The stash is in ONE per-user folder, not this checkout's .harness: the files are user-wide, so a run killed in another worktree
+  // must be seen from this one (PR #284 r1 Y2; verify/lib/settings-guard.js userStashDir).
+  const opened = openDurableSettingsGuard(guarded);
   if (opened.refused) {
     console.log(`REFUSED: ${opened.why}`);
     process.exit(2);
