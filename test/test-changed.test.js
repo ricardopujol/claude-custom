@@ -27,9 +27,93 @@ test('a test that was deleted is not run; duplicates collapse; the order is sort
 });
 
 test('changedFiles joins the branch diff, the work tree and untracked files, with forward slashes and no repeats', () => {
-  const answers = { diff: 'host\\a.js\nhost/b.js\n', ls: 'test/new.test.js\n' };
+  const g = fakeGit(okBase('main', 'host\\a.js\0host/b.js\0', 'host/b.js\0', 'test/new.test.js\0'));
+  assert.deepStrictEqual(changedFiles('main', g.run), ['host/a.js', 'host/b.js', 'test/new.test.js']);
+  assert.ok(g.calls.includes('diff --name-only -z main...HEAD'), g.calls.join(' | '));
+});
+
+// ---- PR #277 Miguel M1, L2-L5 ----
+const EventEmitter = require('node:events');
+const { main } = require('../scripts/test-changed');
+
+// A git that answers from a table: a key missing from it is a git failure (null), as the real one reports.
+function fakeGit(table) {
   const calls = [];
-  const run = (args) => { calls.push(args.join(' ')); return args[0] === 'ls-files' ? answers.ls : (args[2] === 'HEAD' ? 'host/b.js\n' : answers.diff); };
-  assert.deepStrictEqual(changedFiles('main', run), ['host/a.js', 'host/b.js', 'test/new.test.js']);
-  assert.ok(calls.includes('diff --name-only main...HEAD'), calls.join(' | '));
+  const run = (args) => { calls.push(args.join(' ')); const k = args.join(' '); return Object.prototype.hasOwnProperty.call(table, k) ? table[k] : null; };
+  return { run, calls };
+}
+const okBase = (base, diff = '', head = '', untracked = '') => ({
+  [`rev-parse --verify --quiet ${base}^{commit}`]: 'abc\n',
+  [`diff --name-only -z ${base}...HEAD`]: diff,
+  'diff --name-only -z HEAD': head,
+  'ls-files -z --others --exclude-standard': untracked,
+});
+
+function fakeSpawn(exitCode) {
+  const calls = [];
+  const spawn = (cmd, args, opts) => {
+    calls.push({ cmd, args, opts });
+    const child = new EventEmitter();
+    setImmediate(() => child.emit('exit', exitCode));
+    return child;
+  };
+  return { spawn, calls };
+}
+
+test('M1: a base git does not know is said, and exits 2: never "nothing to run"', async () => {
+  const g = fakeGit({});
+  const logs = [];
+  const code = await main(['origin/develp'], { git: g.run, spawn: fakeSpawn(0).spawn, log: (s) => logs.push(s), testNames: TESTS });
+  assert.strictEqual(code, 2);
+  assert.match(logs.join('\n'), /base 'origin\/develp' not found/);
+  assert.ok(!/nothing to run/.test(logs.join('\n')));
+});
+
+test('M1: a git failure after the base check is an error too (exit 2), not an empty change list', async () => {
+  const t = okBase('develop');
+  delete t['ls-files -z --others --exclude-standard'];
+  const logs = [];
+  const code = await main([], { git: fakeGit(t).run, spawn: fakeSpawn(0).spawn, log: (s) => logs.push(s), testNames: TESTS });
+  assert.strictEqual(code, 2);
+  assert.match(logs.join('\n'), /git failed/);
+});
+
+test('L4: paths are read NUL-separated (-z), so a name with spaces or non-ASCII letters comes back as it is', () => {
+  const g = fakeGit(okBase('develop', 'host/ä b.js\0test/proc-start.test.js\0', '', ''));
+  assert.deepStrictEqual(changedFiles('develop', g.run), ['host/ä b.js', 'test/proc-start.test.js']);
+  assert.ok(g.calls.every(c => c.startsWith('rev-parse') || c.includes('-z')), g.calls.join(' | '));
+});
+
+test('L2: a changed test helper selects the tests that require it', () => {
+  const sources = { 'proc-start.test.js': "const { tmpDir } = require('./tmp-dir');", 'repo-guard.test.js': 'nothing here', 'launch-electron.test.js': 'require("./tmp-dir.js")' };
+  assert.deepStrictEqual(selectTests(['test/tmp-dir.js'], TESTS, (n) => sources[n] || ''),
+    ['test/launch-electron.test.js', 'test/proc-start.test.js']);
+});
+
+test('L3: test:file with no files prints a usage line and exits 2', async () => {
+  const logs = [];
+  const s = fakeSpawn(0);
+  const code = await main(['--files'], { git: fakeGit({}).run, spawn: s.spawn, log: (x) => logs.push(x), testNames: TESTS });
+  assert.strictEqual(code, 2);
+  assert.match(logs.join('\n'), /usage/i);
+  assert.strictEqual(s.calls.length, 0);
+});
+
+test('L5: --files runs exactly the named files under the heavy lock, and the run\'s exit code passes through (75 stays 75, null is 1)', async () => {
+  for (const [exit, want] of [[0, 0], [1, 1], [75, 75], [null, 1]]) {
+    const s = fakeSpawn(exit);
+    const code = await main(['--files', 'test/a.test.js', 'test/b.test.js'], { git: fakeGit({}).run, spawn: s.spawn, log: () => {}, testNames: TESTS });
+    assert.strictEqual(code, want, `exit ${exit}`);
+    const [call] = s.calls;
+    assert.strictEqual(call.cmd, process.execPath);
+    assert.match(call.args[0], /with-heavy-lock\.js$/);
+    assert.deepStrictEqual(call.args.slice(-4), ['--test', '--test-concurrency=2', 'test/a.test.js', 'test/b.test.js']);
+  }
+});
+
+test('L5: with a good base, the changed files pick the tests and nothing else runs', async () => {
+  const s = fakeSpawn(0);
+  const code = await main([], { git: fakeGit(okBase('develop', 'host/proc-start.js\0')).run, spawn: s.spawn, log: () => {}, testNames: TESTS });
+  assert.strictEqual(code, 0);
+  assert.deepStrictEqual(s.calls[0].args.slice(-2), ['test/proc-start-kills.test.js', 'test/proc-start.test.js']);
 });
