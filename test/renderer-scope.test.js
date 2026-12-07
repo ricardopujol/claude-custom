@@ -206,6 +206,8 @@ const ALLOWED_GLOBALS = new Set([
   'refreshButtonState',
   // app/models-catalogue.js (BACKLOG E #5, PR #60 review: Dexter F1/F4)
   'mergeCatalogueReply', 'shouldClearPending',
+  // app/dock-probe.js: the ?probe=1 dock driver, installed by renderer.js. ONE name leaves its IIFE.
+  'dockProbe',
 ]);
 
 // The scripts renderer.html loads from ./, in document order. node_modules

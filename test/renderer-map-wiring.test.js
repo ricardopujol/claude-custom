@@ -10,7 +10,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
-const { rendererSource } = require('./renderer-source');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -74,7 +74,7 @@ test('the animation runs at 20 frames a second by default (the probe measured th
   assert.match(BLOCK, /frameMs: MAP_FRAME_MS,/);
   assert.match(BLOCK, /const mapMountPanel = \(extra\) => window\.mapDisplay\.mount\(\{ \.\.\.mapMountOptions, \.\.\.extra \}\);/);
   assert.match(BLOCK, /let mapPanel = mapRoot \? mapMountPanel\(\{\}\) : null;/);
-  assert.match(RENDERER, /a\.op === 'remount'\) \{ mapPanel\.destroy\(\);/, 'the old panel is stopped before the new one is built');
+  assert.match(strip(dockProbeSource()), /a\.op === 'remount'\) \{ mapPanel\.destroy\(\);/, 'the old panel is stopped before the new one is built');
 });
 
 test('the host is asked only if it lists the control (an older host would type the frame into the session)', () => {
@@ -110,8 +110,8 @@ test('opening the panel, or the window coming back to the front, asks at once', 
 });
 
 test('the probe can read and drive the panel (and the shell lets those two controls through)', () => {
-  assert.match(RENDERER, /case 'mapState': \{/);
-  assert.match(RENDERER, /case 'mapDo': \{/);
+  assert.match(strip(dockProbeSource()), /case 'mapState': \{/);
+  assert.match(strip(dockProbeSource()), /case 'mapDo': \{/);
   assert.match(SHELL, /'mapState', 'mapDo'/);
 });
 

@@ -7,7 +7,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
-const { rendererSource } = require('./renderer-source');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -72,7 +72,7 @@ test('the rail badge is repainted after every layout (the rail rebuilds its butt
 test('the probe page answers every schedules action the shell lets through, and the shell lets exactly those through', () => {
   const SHELL = fs.readFileSync(path.join(APP, 'tab-shell.js'), 'utf8');
   for (const a of ['schedulesState', 'schedulesClick']) {
-    assert.ok(RAW.includes(`case '${a}':`), `renderer.js must answer ${a}`);
+    assert.ok(dockProbeSource().includes(`case '${a}':`), `dock-probe.js must answer ${a}`);
     assert.ok(SHELL.includes(`'${a}'`), `tab-shell.js must let ${a} through (an unlisted action is refused as "view needs a known action")`);
   }
 });

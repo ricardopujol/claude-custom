@@ -8,7 +8,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
-const { rendererSource } = require('./renderer-source');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -20,6 +20,7 @@ const read = (f) => fs.readFileSync(path.join(APP, f), 'utf8');
 const MAIN = strip(mainProcessSource());
 const PRELOAD = strip(read('preload.js'));
 const RENDERER = strip(rendererSource());
+const PROBE = strip(dockProbeSource());   // the ?probe=1 driver renderer.js installs
 const HTML = read('renderer.html');
 
 // --- main.js -------------------------------------------------------------------------------------
@@ -220,8 +221,8 @@ test('a worktree page reports nothing new to the shell: the turn it already send
 // (That the driver may call them, by name only, is pinned in test/tab-shell.test.js: it loads app/tab-shell.js,
 // which Stryker mutates, and this file is not in Stryker's command.)
 test('each of the probe\'s page actions exists on the ?probe=1 page, and a probe keystroke goes through xterm\'s own input path', () => {
-  for (const a of ['occState', 'occKey', 'occClick', 'occTurn', 'barState', 'barScroll', 'barClick', 'barLook']) assert.match(RENDERER, new RegExp(`case '${a}'`), a);
-  assert.match(RENDERER, /term\.input\(a\.data, true\)/);
+  for (const a of ['occState', 'occKey', 'occClick', 'occTurn', 'barState', 'barScroll', 'barClick', 'barLook']) assert.match(PROBE, new RegExp(`case '${a}'`), a);
+  assert.match(PROBE, /term\.input\(a\.data, true\)/);
 });
 
 test('the driver\'s state reads the strip\'s occupancy as painted', () => {
@@ -253,6 +254,6 @@ test('#205: a 60 s roster repaint runs while visitors are listed, and only then'
 });
 
 test('#205: the probe reads the visitor cards as painted, and can press a visitor\'s Jump', () => {
-  assert.match(RENDERER, /visitors: occStateVisitors\(\)/);
-  assert.match(RENDERER, /visitorJump: document\.querySelector\('\.agent-visitor-jump'\)/);
+  assert.match(PROBE, /visitors: occStateVisitors\(\)/);
+  assert.match(PROBE, /visitorJump: document\.querySelector\('\.agent-visitor-jump'\)/);
 });

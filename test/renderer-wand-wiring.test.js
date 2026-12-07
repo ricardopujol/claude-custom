@@ -7,7 +7,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
-const { rendererSource } = require('./renderer-source');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -111,7 +111,7 @@ test('typing in the search box updates only the skill list, so the box keeps its
 
 test('the probe page answers every wand action the shell lets through', () => {
   for (const a of ['wandState', 'wandClick', 'wandSetField', 'wandDrag', 'wandFocus', 'wandKey']) {
-    assert.ok(RAW.includes(`case '${a}':`), `renderer.js must answer ${a}`);
+    assert.ok(dockProbeSource().includes(`case '${a}':`), `dock-probe.js must answer ${a}`);
   }
 });
 

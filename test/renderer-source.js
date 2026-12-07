@@ -8,6 +8,7 @@
  * The mirror of test/main-source.js for the main process.
  *
  *   rendererSource()   app/renderer.js, CRLF-normalised
+ *   dockProbeSource()  app/dock-probe.js, the ?probe=1 dock driver renderer.js installs, CRLF-normalised
  */
 const fs = require('fs');
 const path = require('path');
@@ -18,4 +19,7 @@ const read = (name) => fs.readFileSync(path.join(APP, name), 'utf8').replace(/\r
 /** app/renderer.js. */
 const rendererSource = () => read('renderer.js');
 
-module.exports = { rendererSource };
+/** app/dock-probe.js: the probe actions verify/ runs in the page. */
+const dockProbeSource = () => read('dock-probe.js');
+
+module.exports = { rendererSource, dockProbeSource };

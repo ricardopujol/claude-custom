@@ -34,7 +34,7 @@
  * file exists and is NOT in the command.
  */
 const test = require('node:test');
-const { rendererSource } = require('./renderer-source');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -397,9 +397,9 @@ test('#50 (PR #155 Miguel I3): the reader\'s probe hooks (type, confirmAnswer...
   for (const f of ['app/preload.js', 'app/repo-browser.js', 'app/repo-files-panel.js']) {
     assert.doesNotMatch(read(f), /confirmAnswer|repoProbe/, f);
   }
-  const renderer = rendererSource();
+  const renderer = rendererSource() + dockProbeSource();   // the page and the probe driver it installs
   assert.strictEqual((renderer.match(/repoBrowser\.probe\(/g) || []).length, 1, 'one call site');
-  assert.match(renderer, /case 'repoProbe': \{\s*const r = repoBrowser\.probe\(a\.what, a\);/);
+  assert.match(dockProbeSource(), /case 'repoProbe': \{\s*const r = repoBrowser\.probe\(a\.what, a\);/);
   // that case is inside the view-action switch, which only the probe driver's `view` command reaches, behind a whitelist
   assert.match(read('app', 'tab-shell.js'), /VIEW_PROBE_ACTIONS = new Set\(\[[^\]]*'repoProbe'/);
   assert.match(read('app', 'main.js').replace(/\r\n/g, '\n'), /function startProbe\(\) \{\s*if \(!PROBE_PORT\) return;\s*startProbeServer\(\{/);   // single-instance PR 2: one server for the process (app/probe-driver.js)

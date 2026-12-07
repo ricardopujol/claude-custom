@@ -7,7 +7,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
-const { rendererSource } = require('./renderer-source');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -148,8 +148,8 @@ test('the night is reported to the shell (the night tab) and feeds the confirm a
 });
 
 test('the probe\'s page actions for the bar exist, and a clear is the real escape sequence through xterm\'s own parser', () => {
-  for (const a of ['barState', 'barScroll', 'barClick', 'barClear', 'barLook', 'barSelection']) assert.match(RENDERER, new RegExp(`case '${a}'`), a);
-  assert.match(RENDERER, /case 'barClear': return new Promise\(\(resolve\) => \{\s*term\.write\('\\x1b\[3J'/);
+  for (const a of ['barState', 'barScroll', 'barClick', 'barClear', 'barLook', 'barSelection']) assert.match(dockProbeSource(), new RegExp(`case '${a}'`), a);
+  assert.match(dockProbeSource(), /case 'barClear': return new Promise\(\(resolve\) => \{\s*term\.write\('\\x1b\[3J'/);
 });
 
 test('the occupancy chip\'s Jump and the bar\'s minutes refresh share the page\'s existing paths', () => {
