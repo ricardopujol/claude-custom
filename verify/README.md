@@ -18,6 +18,19 @@ are in `host/heavy-lock.js`'s header). A busy lock is waited for **20 minutes**
 one or two suites queued ahead. About once a minute the waiting run prints who
 holds the lock and how long it has waited.
 
+**The iterate loop (BACKLOG #218).** While a fix is in progress, run only the
+tests it touches, under the same lock: `npm run test:changed` (changed tests,
+plus the tests named after each changed source file, against `develop`; give
+another base after `--`), or `npm run test:file -- test/a.test.js`. A base git
+does not know is an error (exit 2), never "nothing to run". The full `npm test`
+runs once, before the PR.
+
+**Wait in slices of at most 270 seconds, for all three.** The full `npm test`
+takes about 8 minutes, and `test:changed` / `test:file` take the same heavy lock,
+so each of them can wait up to 20 minutes for it before its run starts. An agent
+never waits on one of them in a single tool call: start it with its output sent
+to a file, then wait on that file in calls of at most 270 seconds each.
+
 That covers every script here that starts an Electron, a `host.js`, a real
 `claude` or Ollama work (BACKLOG #179). A script that starts a host or a claude
 by hand requires `lib/launch-electron.js` before its first start and records each

@@ -93,3 +93,19 @@ test('isFindKey: Ctrl+F on keydown only, no Shift, Alt or Meta', () => {
   assert.strictEqual(isFindKey(key({ key: undefined })), false);
   assert.strictEqual(isFindKey(null), false);
 });
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivors F1, F2) -----------------------------------------------------------------------------
+
+test('#231 F1: Enter with no shift key given steps to the older match (bottom-up by default)', () => {
+  assert.strictEqual(DEFAULT_ORDER, 'bottom-up');
+  assert.strictEqual(stepIndex({ index: 2, count: 3 }), 1);
+});
+
+test('#231 F2: stepIndex and findMatches edges', () => {
+  assert.strictEqual(stepIndex({ index: 0, count: 0, shift: true }), -1);
+  assert.strictEqual(stepIndex({ index: 0, count: 1.5 }), -1);
+  assert.strictEqual(stepIndex({ index: 3, count: 3, shift: true }), 0);
+  assert.strictEqual(stepIndex({ index: 3, count: 3 }), 2);
+  assert.deepStrictEqual(findMatches('abc', 5), []);
+  assert.deepStrictEqual(findMatches(['a'], 'a'), []);
+});

@@ -409,3 +409,49 @@ test('#112 M5: lockFor is declared before noteWork and noteChild, its users', ()
   assert.ok(decl < at(/^const noteWork = /m), 'lockFor before noteWork');
   assert.ok(decl < at(/^const noteChild = /m), 'lockFor before noteChild');
 });
+
+// BACKLOG #234: the owner proof read each launch's start with ONE plain query (5 s). Under load it came back empty and the
+// launcher killed a healthy Electron mid hand-over. With no reader handed in, the proof now uses the PATIENT one (one retry on
+// the longer budget), as the app's own owner proof does since PR #261.
+test('#234: with no startTimes handed in, the owner proof asks the patient reader, not the one-shot one', async () => {
+  const procStart = require('../host/proc-start');
+  const launcherPath = require.resolve('../verify/lib/launch-electron');
+  const saved = { startTimes: procStart.startTimes, patientStartTimes: procStart.patientStartTimes, cached: require.cache[launcherPath] };
+  const asked = [];
+  procStart.startTimes = async (pids) => { asked.push('one-shot'); return null; };
+  procStart.patientStartTimes = async (pids) => { asked.push('patient'); return new Map(pids.map(p => [p, '777'])); };
+  delete require.cache[launcherPath];
+  try {
+    const { spawnElectron: fresh } = require('../verify/lib/launch-electron');
+    const f = spawnFakes();
+    const child = fresh('E.exe', [], {}, { spawnFn: f.spawnFn, selfStart: async () => '555', killFn: f.kill,
+      ledgerFile: null, install: false, parentEnv: {}, heavyLock: null });
+    assert.strictEqual(await child.ledgered, true);
+    assert.deepStrictEqual(asked, ['patient']);
+    assert.deepStrictEqual(f.calls.filter(c => c[0] === 'kill'), [], 'a launch the patient reader proved is not killed');
+  } finally {
+    procStart.startTimes = saved.startTimes;
+    procStart.patientStartTimes = saved.patientStartTimes;
+    require.cache[launcherPath] = saved.cached;
+  }
+});
+
+// PR #277 Dexter 1: the launcher's OWN start (the ledger's `launcher.start`) is asked with the retry too, as app/main.js asks its
+// own: a first query that timed out under load must not leave every launch of the next minute with a null launcher start.
+test('Dexter 1: the launcher\'s own start time is read with the retry exec, as the app reads its own', () => {
+  const procStart = require('../host/proc-start');
+  const launcherPath = require.resolve('../verify/lib/launch-electron');
+  const saved = { create: procStart.createSelfStartTime, cached: require.cache[launcherPath] };
+  const seen = [];
+  procStart.createSelfStartTime = (opts) => { seen.push(opts); return async () => '555'; };
+  delete require.cache[launcherPath];
+  try {
+    require('../verify/lib/launch-electron');
+    assert.strictEqual(seen.length, 1);
+    assert.strictEqual(typeof (seen[0] && seen[0].retryExec), 'function');
+    assert.strictEqual(seen[0].retryExec, procStart.retryExec, 'the same longer-budget retry the app uses');
+  } finally {
+    procStart.createSelfStartTime = saved.create;
+    require.cache[launcherPath] = saved.cached;
+  }
+});

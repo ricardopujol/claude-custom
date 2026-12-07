@@ -56,3 +56,33 @@ test('the filter is a pure function of what xterm sends: it needs no element and
   assert.deepEqual(Object.keys(mod).sort(), ['createRightClickFilter', 'isRightCode']);
   assert.deepEqual(Object.keys(createRightClickFilter()), ['drop']);
 });
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivors R2, R3; R1 is in plain-script-exports.test.js) ---------------------------------------
+
+test('#231 R2: an SGR right press on row 10 or below is dropped (a multi-digit last number)', () => {
+  const f = createRightClickFilter();
+  assert.equal(f.drop('\x1b[<2;5;12M'), true);
+  assert.equal(f.drop('\x1b[<2;5;123m'), true);
+});
+
+test('#231 R3: the legacy release is dropped only after a dropped right press, and a left press in between takes it', () => {
+  const fresh = createRightClickFilter();
+  assert.equal(fresh.drop('\x1b[M#!!'), false, 'a release with no right press before it passes');
+  const f = createRightClickFilter();
+  assert.equal(f.drop('\x1b[M"!!'), true, 'right press');
+  assert.equal(f.drop('\x1b[M !!'), false, 'left press');
+  assert.equal(f.drop('\x1b[M#!!'), false, 'the release is the left button\'s');
+  const g = createRightClickFilter();
+  assert.equal(g.drop('\x1b[M"!!'), true);
+  assert.equal(g.drop('\x1b[M#!!'), true, 'the right button\'s own release');
+  assert.equal(g.drop('\x1b[M#!!'), false, 'only once');
+});
+
+test('#231 R3: after a right press a wheel code ending in 3 is not the release; any coordinate byte is read', () => {
+  const f = createRightClickFilter();
+  assert.equal(f.drop('\x1b[M"!!'), true);
+  assert.equal(f.drop('\x1b[M' + String.fromCharCode(67 + 32) + '!!'), false, 'code 67 (wheel bit + 3) passes');
+  assert.equal(f.drop('\x1b[M#!!'), true, 'and the real release is still dropped');
+  assert.equal(createRightClickFilter().drop('\x1b[M"' + '\u00a0' + '!'), true, 'column 128 (a byte past ASCII)');
+  assert.equal(createRightClickFilter().drop('\x1b[M"' + ' ' + '\n'), true, 'whitespace coordinate bytes are still coordinates');
+});

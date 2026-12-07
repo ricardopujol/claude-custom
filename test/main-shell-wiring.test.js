@@ -293,7 +293,7 @@ test('setCue drives the taskbar flash from cueFlash, and focus stops it (BACKLOG
 
 test('the screenshot path captures the SELECTED view and the strip beside it', () => {
   assert.match(MAIN, /capture\(sel\.webContents, outFile\)/);
-  assert.match(MAIN, /capture\(win\.webContents, stripFileFor\(outFile\)\)/);
+  assert.match(MAIN, /capture\(pw\.win\.webContents, stripFileFor\(outFile\)\)/);   // app/project-window-probe.js reads the window through `pw`
   // the capture and the strip's file name live in app/main-probes.js (behaviour: test/main-probes.test.js)
   assert.match(MAIN, /const \{ capture, stripFileFor, startVaultProbe, homeProbeApi \} = require\('\.\/main-probes'\);/);
 });
@@ -408,8 +408,8 @@ test('L2 #28: createWindow reads the frameless setting for THIS window and tells
 });
 
 test('PR #80 Miguel Y2: every fire-and-forget create / reopen has a catch, so nothing rejects unhandled in main', () => {
-  // A call that is returned or awaited hands its rejection to its caller.
-  const calls = [...MAIN.matchAll(/tabShell\.(createWorktree|reopen)\(/g)]
+  // A call that is returned or awaited hands its rejection to its caller. `pw.tabShell` is the probe driver's (app/project-window-probe.js).
+  const calls = [...MAIN.matchAll(/(?:pw\.)?tabShell\.(createWorktree|reopen)\(/g)]
     .filter(m => !/(return|await)\s+$/.test(MAIN.slice(Math.max(0, m.index - 8), m.index)));
   assert.ok(calls.length >= 4, `found ${calls.length}`);
   for (const m of calls) {
