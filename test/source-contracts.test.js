@@ -814,5 +814,5 @@ test('council-display.js is an IIFE that adds only `councilDisplay` to a shared 
   vm.createContext(ctx);
   vm.runInContext(src, ctx);
   assert.deepStrictEqual(Object.keys(ctx.window), ['councilDisplay']);
-  assert.strictEqual(typeof ctx.window.councilDisplay.runsHtml, 'function');
+  assert.strictEqual(typeof ctx.window.councilDisplay.paintRuns, 'function');
 });

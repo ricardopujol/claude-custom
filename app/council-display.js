@@ -8,8 +8,8 @@
  *     unknown is never shown as $0.
  *   - askLine: what "Ask all N" types into THIS tab's session -- one line, `/council <text>`. Jiandu itself
  *     never calls OpenRouter and never spends: the session's /council skill does, through council-mcp's budget gate.
- *   - monthLine / runsHtml / seatsHtml: the header, the run rows and the real seats. Every string that came from
- *     a file is escaped here.
+ *   - monthLine / paintSeats / paintRuns / fillRun: the header, the real seats and the run rows, painted as DOM nodes by
+ *     key (PR #279 Miguel F3). Every string that came from a file goes in as textContent.
  *
  * WRAPPED IN AN IIFE: renderer.html loads plain <script> tags into ONE shared global scope
  * (test/renderer-scope.test.js); this file adds only `councilDisplay`.
@@ -26,12 +26,6 @@ const ASK_MAX = 1988;   // + "/council " + two quotes stays under 2000
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
 const isNum = (v) => typeof v === 'number' && Number.isFinite(v);
-
-function esc(s) {
-  return String(s === null || s === undefined ? '' : s)
-    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
-}
 
 function utf8Bytes(s) {
   if (typeof TextEncoder !== 'undefined') return new TextEncoder().encode(s).length;
@@ -120,79 +114,162 @@ function errorText(e) {
   return code || msg || 'failed (no reason saved)';
 }
 
-const DOT_WORD ={ ok: 'answered', cut: 'answered, cut at max_tokens', bad: 'failed', unknown: 'status unknown' };
+const DOT_WORD = { ok: 'answered', cut: 'answered, cut at max_tokens', bad: 'failed', unknown: 'status unknown' };
 
-/** The real seats from council-mcp's seats.toml. */
-function seatsHtml(info) {
-  if (!info) return '<div class="none">reading the council seats…</div>';
-  if (info.error) {
-    return '<div class="none">' + esc(info.error) + '</div>' +
-      (info.path ? '<div class="c-path dim">' + esc(info.path) + '</div>' : '');
-  }
-  const seats = Array.isArray(info.seats) ? info.seats : [];
-  if (!seats.length) return '<div class="none">no seats in ' + esc(info.path || 'the seats file') + '</div>';
-  return seats.map((s) => {
-    const price = isNum(s.promptPerM) && isNum(s.completionPerM)
-      ? '$' + s.promptPerM + ' / $' + s.completionPerM + ' per M' : 'price unknown';
-    return '<div class="seat c-real" title="' + esc(s.id) + '">' +
-      '<span class="seat-name">' + esc(s.label || s.id) + '</span>' +
-      '<span class="seat-provider">' + esc(s.provider || '') + '</span>' +
-      '<span class="seat-provider">' + esc(price) + '</span></div>';
-  }).join('');
+// ---- the painters (PR #279 Miguel F3) ----------------------------------------------------------------------------------
+// DOM nodes, never innerHTML: every string from a file (seats.toml, a run) goes in through textContent. The runs list is
+// updated BY KEY: a row's node lives as long as its run is listed, so an open run, an open seat, the scroll inside an answer
+// and a text selection survive every re-read. `doc` is the page's document (a jsdom one in the tests).
+
+function el(doc, tag, cls, text) {
+  const n = doc.createElement(tag);
+  if (cls) n.className = cls;
+  if (text !== undefined && text !== null) n.textContent = String(text);
+  return n;
 }
 
-function seatHtml(s) {
-  const dot = seatDot(s);
-  const name = s.label || s.model || 'seat';
-  const head = '<span class="c-dot ' + dot + '"></span>' +
-    '<span class="c-seat-name">' + esc(name) + '</span>' +
-    (s.pick ? '<span class="c-pick">' + esc(s.pick) + '</span>' : '') +
-    '<span class="c-cost">' + esc(usd(s.costUsd)) + '</span>';
-  const body = (s.gist ? '<div class="c-gist">' + esc(s.gist) + '</div>' : '') +
-    (s.error ? '<div class="c-err">' + esc(errorText(s.error)) + '</div>' : '') +
-    (s.truncated ? '<div class="c-err">the answer was cut at max_tokens</div>' : '') +
-    (s.answer ? '<pre class="c-answer">' + esc(s.answer) + '</pre>' : (s.error ? '' : '<div class="none">no answer saved</div>'));
-  return '<details class="c-seat"><summary title="' + esc((s.model || '') + ' -- ' + DOT_WORD[dot]) + '">' + head +
-    '</summary>' + body + '</details>';
+/** Can "Ask all" be offered: seats, and a file council-mcp would accept (F8). */
+function canAsk(info) {
+  return !!(info && Array.isArray(info.seats) && info.seats.length && !info.refusal && !info.error);
 }
 
-/** The runs list. `open` is a Set of run file paths the person has opened, kept open across a re-read. */
-function runsHtml(frame, now, open) {
-  if (!frame) return '<div class="none">loading the council runs…</div>';
-  if (frame.error) return '<div class="none">' + esc(frame.error) + '</div>';
-  const runs = Array.isArray(frame.runs) ? frame.runs : [];
+/** The real seats from council-mcp's seats.toml; a refusal (F8) or a read error is said above them. */
+function paintSeats(root, info, doc) {
   const out = [];
-  if (!runs.length) {
-    out.push('<div class="none">no runs yet' + (frame.dir ? ' in ' + esc(frame.dir) : '') + '</div>');
+  if (!info) {
+    out.push(el(doc, 'div', 'none', 'reading the council seats…'));
+  } else if (info.error) {
+    out.push(el(doc, 'div', 'none', info.error));
+    if (info.path) out.push(el(doc, 'div', 'c-path dim', info.path));
+  } else {
+    if (info.refusal) out.push(el(doc, 'div', 'seat-warn', 'council-mcp will refuse this file: ' + info.refusal));
+    const seats = Array.isArray(info.seats) ? info.seats : [];
+    if (!seats.length) out.push(el(doc, 'div', 'none', 'no seats in ' + (info.path || 'the seats file')));
+    for (const s of seats) {
+      const row = el(doc, 'div', 'seat c-real');
+      row.title = s.id || '';
+      const price = isNum(s.promptPerM) && isNum(s.completionPerM) ? '$' + s.promptPerM + ' / $' + s.completionPerM + ' per M' : 'price unknown';
+      row.append(el(doc, 'span', 'seat-name', s.label || s.id), el(doc, 'span', 'seat-provider', s.provider || ''), el(doc, 'span', 'seat-provider', price));
+      out.push(row);
+    }
   }
-  for (const r of runs) {
-    const key = r.file || r.runId || '';
-    const isOpen = open && open.has && open.has(key);
-    const dots = (r.seats || []).map((s) => '<span class="c-dot ' + seatDot(s) + '" title="' +
-      esc((s.label || s.model || 'seat') + ': ' + DOT_WORD[seatDot(s)]) + '"></span>').join('');
-    out.push('<details class="c-run" data-run="' + esc(key) + '"' + (isOpen ? ' open' : '') + '><summary>' +
-      '<span class="c-dots">' + dots + '</span>' +
-      '<span class="c-label">' + esc(r.label || r.prompt || r.runId || 'untitled run') + '</span>' +
-      '<span class="c-when">' + esc(whenText(r.startedAt, now)) + '</span>' +
-      '<span class="c-cost' + (isNum(r.costUsd) ? '' : ' unknown') + '">' + esc(usd(r.costUsd)) + '</span>' +
-      '</summary>' +
-      (r.prompt ? '<div class="c-prompt">' + esc(r.prompt) + '</div>' : '') +
-      '<div class="c-verdict">' + (r.verdict ? esc(r.verdict) : '<span class="none">no verdict saved</span>') + '</div>' +
-      (r.seats || []).map(seatHtml).join('') +
-      (r.note ? '<div class="c-path dim">note: ' + esc(r.note) + '</div>' : '') +
-      (r.file ? '<div class="c-path dim">run: ' + esc(r.file) + '</div>' : '') +
-      '</details>');
-  }
-  const older = isNum(frame.totalRuns) ? frame.totalRuns - runs.length : 0;
-  if (older > 0) out.push('<div class="none">' + plural(older, 'older run', 'older runs') + ' not shown</div>');
-  if (isNum(frame.skipped) && frame.skipped > 0) {
-    out.push('<div class="none">' + plural(frame.skipped, 'file skipped', 'files skipped') +
-      ' (not a v1 council run, or unreadable)</div>');
-  }
-  return out.join('');
+  root.replaceChildren(...out);
 }
 
-const api = { worstCaseUsd, usd, askLine, monthLine, whenText, seatDot, errorText, seatsHtml, runsHtml, ASK_MAX, SYSTEM_ROLE };
+function dotNode(doc, s) {
+  const d = seatDot(s);
+  const n = el(doc, 'span', 'c-dot ' + d);
+  n.title = (s.label || s.model || 'seat') + ': ' + DOT_WORD[d] + (s.error ? ' (' + errorText(s.error) + ')' : '');
+  return n;
+}
+
+function newRow(doc, key, onOpen) {
+  const row = el(doc, 'details', 'c-run');
+  row.dataset.run = key;
+  const summary = el(doc, 'summary');
+  summary.append(el(doc, 'span', 'c-dots'), el(doc, 'span', 'c-label'), el(doc, 'span', 'c-when'), el(doc, 'span', 'c-cost'));
+  row.append(summary, el(doc, 'div', 'c-body', 'loading the answers…'));
+  // asked once per version of the run; a reply fills it (fillRun)
+  row.addEventListener('toggle', () => {
+    if (row.open && row.dataset.loaded !== row.dataset.sig && row.dataset.asked !== row.dataset.sig) {
+      row.dataset.asked = row.dataset.sig;
+      onOpen(key);
+    }
+  });
+  return row;
+}
+
+const rowsOf = new WeakMap();   // the list element -> Map(key -> row)
+
+/** The runs, by key. `frame` is the host's `council` frame (summaries, no answers); `onOpen(key)` asks for one run. */
+function paintRuns(root, frame, now, { doc, onOpen }) {
+  let list = root.querySelector(':scope > .c-list');
+  let foot = root.querySelector(':scope > .c-foot');
+  if (!list) { list = el(doc, 'div', 'c-list'); foot = el(doc, 'div', 'c-foot none'); root.replaceChildren(list, foot); }
+  if (!rowsOf.has(list)) rowsOf.set(list, new Map());
+  const rows = rowsOf.get(list);
+
+  const runs = frame && !frame.error && Array.isArray(frame.runs) ? frame.runs : [];
+  const keep = new Set();
+  let cursor = list.firstChild;
+  for (const r of runs) {
+    const key = String(r.key || r.runId || '');
+    if (!key || keep.has(key)) continue;
+    keep.add(key);
+    let row = rows.get(key);
+    if (!row) { row = newRow(doc, key, onOpen); rows.set(key, row); }
+    // the summary's parts, in place
+    const [dots, label, when, cost] = row.firstChild.children;
+    const sig = JSON.stringify(r);
+    if (row.dataset.sig !== sig) {
+      row.dataset.sig = sig;
+      dots.replaceChildren(...(r.seats || []).map((s) => dotNode(doc, s)));
+      label.textContent = r.label || r.runId || 'untitled run';
+      cost.textContent = usd(r.costUsd);
+      cost.classList.toggle('unknown', !isNum(r.costUsd));
+      if (row.dataset.loaded) {
+        // the file changed: what is in the body is out of date
+        row.dataset.loaded = '';
+        row.lastChild.replaceChildren(doc.createTextNode('loading the answers…'));
+      }
+      if (row.open && row.dataset.asked !== sig) { row.dataset.asked = sig; onOpen(key); }
+    }
+    when.textContent = whenText(r.startedAt, now);
+    // order without moving a node that is already in place (a move would drop a selection inside it)
+    if (row === cursor) cursor = cursor.nextSibling;
+    else list.insertBefore(row, cursor);
+  }
+  for (const [key, row] of rows) {
+    if (!keep.has(key)) { row.remove(); rows.delete(key); }
+  }
+
+  const lines = [];
+  if (!frame) lines.push('loading the council runs…');
+  else if (frame.error) lines.push(frame.error);
+  else {
+    if (!runs.length) lines.push('no runs yet' + (frame.dir ? ' in ' + frame.dir : ''));
+    const older = isNum(frame.totalRuns) ? frame.totalRuns - runs.length : 0;
+    if (older > 0) lines.push(plural(older, 'older run', 'older runs') + ' not shown');
+    if (isNum(frame.skipped) && frame.skipped > 0) lines.push(plural(frame.skipped, 'file skipped', 'files skipped') + ' (not a v1 council run, or unreadable)');
+  }
+  foot.replaceChildren(...lines.map((t) => el(doc, 'div', null, t)));
+}
+
+function seatNode(doc, s) {
+  const d = el(doc, 'details', 'c-seat');
+  const summary = el(doc, 'summary');
+  summary.title = (s.model || '') + ' -- ' + DOT_WORD[seatDot(s)];
+  summary.append(dotNode(doc, s), el(doc, 'span', 'c-seat-name', s.label || s.model || 'seat'));
+  if (s.pick) summary.append(el(doc, 'span', 'c-pick', s.pick));
+  summary.append(el(doc, 'span', 'c-cost', usd(s.costUsd)));
+  d.append(summary);
+  if (s.gist) d.append(el(doc, 'div', 'c-gist', s.gist));
+  if (s.error) d.append(el(doc, 'div', 'c-err', errorText(s.error)));
+  if (s.truncated) d.append(el(doc, 'div', 'c-err', 'the answer was cut at max_tokens'));
+  if (typeof s.answer === 'string' && s.answer) d.append(el(doc, 'pre', 'c-answer', s.answer));
+  else if (!s.error) d.append(el(doc, 'div', 'none', 'no answer saved'));
+  return d;
+}
+
+/** One run's answers, from the host's `council-run` reply, into its row's body. A late duplicate reply is ignored. */
+function fillRun(root, reply, doc) {
+  const list = root.querySelector(':scope > .c-list');
+  const row = list && rowsOf.get(list) && rowsOf.get(list).get(reply && reply.key);
+  if (!row || (row.dataset.loaded && row.dataset.loaded === row.dataset.sig)) return;
+  const body = row.lastChild;
+  const run = reply.run;
+  if (!run) { body.replaceChildren(el(doc, 'div', 'c-err', 'could not show this run: ' + (reply.error || 'unknown reason'))); return; }
+  const parts = [];
+  if (run.prompt) parts.push(el(doc, 'div', 'c-prompt', run.prompt));
+  parts.push(run.verdict ? el(doc, 'div', 'c-verdict', run.verdict) : el(doc, 'div', 'c-verdict none', 'no verdict saved'));
+  for (const s of run.seats || []) parts.push(seatNode(doc, s));
+  if (run.note) parts.push(el(doc, 'div', 'c-path dim', 'note: ' + run.note));
+  if (run.file) parts.push(el(doc, 'div', 'c-path dim', 'run: ' + run.file));
+  body.replaceChildren(...parts);
+  row.dataset.loaded = row.dataset.sig;
+}
+
+const api = { worstCaseUsd, usd, askLine, monthLine, whenText, seatDot, errorText, canAsk, paintSeats, paintRuns, fillRun, ASK_MAX, SYSTEM_ROLE };
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = api;

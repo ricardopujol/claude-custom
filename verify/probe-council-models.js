@@ -247,8 +247,11 @@ async function main() {
 
   // 6 ------------------------------------------------------------------------------
   await view(app, 'councilDo', { action: 'openRun', index: 1 });
+  // PR #279 Miguel F2: the answers are asked for when the row opens, and arrive from the host
+  const loaded = await waitFor(async () => { const p = await council(app); return p && p.runs[1] && p.runs[1].seats.length === 3 ? p : null; }, 8000);
+  check('6: opening a run fetches its answers from the host', !!loaded, JSON.stringify((await council(app) || { runs: [] }).runs.map(r => r.seats.length)));
   await view(app, 'councilDo', { action: 'openSeat', index: 1, seat: 0 });
-  const s6 = await waitFor(async () => { const p = await council(app); return p && p.runs[1] && p.runs[1].open && p.runs[1].seats[0].open ? p : null; }, 5000);
+  const s6 =await waitFor(async () => { const p = await council(app); return p && p.runs[1] && p.runs[1].open && p.runs[1].seats[0].open ? p : null; }, 5000);
   const opened = s6 && s6.runs[1];
   check('6: a run opens to its verdict', !!opened && opened.verdict === RUN_A.verdict, JSON.stringify(opened && opened.verdict));
   check('6: ...each seat folded until opened; an opened seat shows its answer', !!opened && opened.seats.length === 3 && opened.seats[1].open === false
@@ -264,9 +267,12 @@ async function main() {
   check('7: a run saved while the window is open appears at the top', !!s7 && s7.runs[0].label === RUN_C.label && /^(just now|1 min ago)$/.test(s7.runs[0].when), JSON.stringify(s7 && s7.runs.map(r => [r.label, r.when])));
   check('7: ...the month line moved with it', !!s7 && s7.month === '$0.17 of $20 this month, in saved runs (1 run with cost unknown)', JSON.stringify(s7 && s7.month));
   check('7: ...and the run that was open is still open after the re-read', !!s7 && s7.runs[2].label === RUN_A.label && s7.runs[2].open === true, JSON.stringify(s7 && s7.runs.map(r => r.open)));
+  check('7: ...with its opened seat still open (PR #279 Miguel F3: rows are updated by key, not rebuilt)',
+    !!s7 && s7.runs[2].seats.length === 3 && s7.runs[2].seats[0].open === true && s7.runs[2].seats[1].open === false, JSON.stringify(s7 && s7.runs[2].seats.map(s => s.open)));
 
   // 7b (PR #279 Miguel F1) ------------------------------------------------------------
   await view(app, 'councilDo', { action: 'openRun', index: 1 });
+  await waitFor(async () => { const p = await council(app); return p && p.runs[1] && p.runs[1].seats.length === 3 ? p : null; }, 8000);
   await view(app, 'councilDo', { action: 'openSeat', index: 1, seat: 2 });
   const s7b = await waitFor(async () => { const p = await council(app); return p && p.runs[1] && p.runs[1].seats[2] && p.runs[1].seats[2].open ? p : null; }, 8000);
   const failed = s7b && s7b.runs[1].seats[2].text;

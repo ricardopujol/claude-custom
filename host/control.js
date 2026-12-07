@@ -56,7 +56,7 @@ function validResizeDims(cols, rows) {
 const CONTROL_TYPES = new Set([
   'resize', 'health', 'input', 'models', 'seat', 'fog', 'drop',
   // #225 part 2: the Models tab asks for the council's real seats and saved runs. Off this list the frame is TYPED into the pty as JSON.
-  'council',
+  'council', 'council-run',
   // Lean mode's "this window is lean" (#62): off the list it would be TYPED into the pty as JSON.
   'lean',
   // Both sides of this merge added a type. Taking either alone makes the

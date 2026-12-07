@@ -88,8 +88,8 @@ const { watchLoadout } = require('./loadout-watch');
 const { createWandControl } = require('./wand-control');
 const { discoverSkills, claudeHomeOf, isSkillEvent } = require('./wand-skills');
 const { watchDir } = require('./wand-watch');
-const { runsDir, councilFrame } = require('./council-runs');
-const { seatsFile, readCouncilSeats } = require('./council-seats');
+const { runsDir, councilFrame, createRunsCache } = require('./council-runs');
+const { resolveSeatsFile, readCouncilSeats } = require('./council-seats');
 const { createCanvasControl } = require('./canvas-control');
 const { canvasMcpEnabled } = require('./canvas-settings');
 const { validResizeDims, handleFrame, validAgentLogRequest, raiseTargets, idleStopVerdict, leftAsWindow,
@@ -1532,21 +1532,34 @@ watchDir({
 // (~/.claude/council/runs/*.json), each overridable by env (CLAUDE_CUSTOM_COUNCIL_SEATS / _RUNS). Read only: nothing here calls
 // OpenRouter or spends. Both are re-read on change and sent to every window; the runs folder belongs to the skill, so it is
 // watched without being created (watchDir retries until it appears).
+// PR #279 Miguel F2: everything here is ASYNC (this loop also pumps the pty and the hook pipe); the runs are cached by
+// (name, mtime, size) and only summaries travel, one run's answers when its row opens (`council-run`).
+// F6: the seats file is found in the order the /council skill and the server use; ~/.claude.json is read once, and only its
+// `council` server's env COUNCIL_CONFIG and command are used (never logged).
 const COUNCIL_RUNS_DIR = runsDir(process.env, os.homedir());
-const COUNCIL_SEATS_FILE = seatsFile(process.env, os.homedir());
-if (process.env.CLAUDE_CUSTOM_COUNCIL_RUNS || process.env.CLAUDE_CUSTOM_COUNCIL_SEATS) {
-  console.log(`[council] overrides active: runs ${COUNCIL_RUNS_DIR}, seats ${COUNCIL_SEATS_FILE}`);
+const councilRuns = createRunsCache({ dir: COUNCIL_RUNS_DIR });
+const councilSeatsWhere = fs.promises.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => null)
+  .then((claudeJsonText) => resolveSeatsFile({ env: process.env, home: os.homedir(), claudeJsonText }));
+async function councilNow() {
+  const where = await councilSeatsWhere;
+  const [seats, listing] = await Promise.all([readCouncilSeats(where.file), councilRuns.refresh()]);
+  return councilFrame({ dir: COUNCIL_RUNS_DIR, seats: { ...seats, source: where.source }, listing });
 }
-const councilNow = () => councilFrame({ dir: COUNCIL_RUNS_DIR, seats: readCouncilSeats(COUNCIL_SEATS_FILE) });
+const sendCouncil = (to) => councilNow().then(to).catch((err) => console.log('[council] read failed:', err && err.message));
 watchDir({
   dir: COUNCIL_RUNS_DIR,
   match: (f) => f === null || f === undefined || /\.json$/i.test(String(f)),
-  onChange: () => broadcastControl(councilNow()),
+  onChange: () => sendCouncil(broadcastControl),
 });
-watchDir({
-  dir: path.dirname(COUNCIL_SEATS_FILE),
-  match: (f) => f === null || f === undefined || String(f) === path.basename(COUNCIL_SEATS_FILE),
-  onChange: () => broadcastControl(councilNow()),
+councilSeatsWhere.then((where) => {
+  if (process.env.CLAUDE_CUSTOM_COUNCIL_RUNS || where.source !== 'default') {
+    console.log(`[council] runs ${COUNCIL_RUNS_DIR}; seats ${where.file} (from ${where.source})`);
+  }
+  watchDir({
+    dir: path.dirname(where.file),
+    match: (f) => f === null || f === undefined || String(f) === path.basename(where.file),
+    onChange: () => sendCouncil(broadcastControl),
+  });
 });
 // ...and a host with rows says it is still alive (a neighbour reads three silent minutes as "session ended"); the clock text moves along.
 setInterval(() => { schedulesControl.beat(); }, 30_000);
@@ -3084,7 +3097,13 @@ wss.on('connection', (ws, req) => {
     }
     if (msg.type === 'council') {
       // #225 part 2: the real seats and the saved runs, answered to the asking window only (a change is broadcast by the watchers).
-      sendControl(ws, councilNow());
+      sendCouncil((frame) => sendControl(ws, frame));
+      return;
+    }
+    if (msg.type === 'council-run') {
+      // PR #279 Miguel F2: one run's answers, when its row opens. The key is a file name the cache listed (host/council-runs.js).
+      councilRuns.readRun(msg.key).then((d) => sendControl(ws, { type: 'council-run', ...d }))
+        .catch((err) => console.log('[council] run read failed:', err && err.message));
       return;
     }
     if (msg.type === 'seat') {

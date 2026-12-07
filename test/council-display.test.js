@@ -118,56 +118,141 @@ test('seatDot: error beats everything, then a cut answer, then ok; anything else
   assert.strictEqual(D.seatDot(null), 'unknown');
 });
 
-test('seatsHtml: one row per real seat, escaped; an error is shown with the file path', () => {
-  const html = D.seatsHtml({ seats: [{ ...SEATS[0], label: '<b>x</b>' }], error: null, path: 'C:/s.toml' });
-  assert.match(html, /&lt;b&gt;x&lt;\/b&gt;/);
-  assert.doesNotMatch(html, /<b>x/);
-  assert.match(html, /OpenAI/);
-  const err = D.seatsHtml({ seats: [], error: 'the council seats file was not found', path: 'C:/s.toml' });
-  assert.match(err, /not found/);
-  assert.match(err, /C:\/s\.toml/);
+// ---- PR #279 Miguel F3 + F8: the painters, in a jsdom window. Nodes are updated by key, never rebuilt with innerHTML, and
+// every string from a file (seats.toml, a run) goes in through textContent.
+const { JSDOM } = require('jsdom');
+const REAL_RUN = (() => {
+  const { parseRun } = require('../host/council-runs');
+  return parseRun(require('fs').readFileSync(require('path').join(__dirname, 'council-run.fixture.json'), 'utf8'), 'D:\\runs\\real.json');
+})();
+const { summarize } = require('../host/council-runs');
+const NOW = Date.parse('2026-12-06T10:45:00Z');
+
+function dom() {
+  const win = new JSDOM('<!doctype html><body><div id="seats"></div><div id="runs"></div></body>').window;
+  return { doc: win.document, seats: win.document.getElementById('seats'), runs: win.document.getElementById('runs'), win };
+}
+const sum = (over = {}, key = 'real.json') => ({ ...summarize(REAL_RUN, key), ...over });
+const frame = (runs, extra = {}) => ({ runs, totalRuns: runs.length, skipped: 0, missing: false, error: null, dir: 'D:\\runs', ...extra });
+const rows = (el) => [...el.querySelectorAll('details.c-run')];
+
+test('paintSeats: one row per real seat, text only; an unreadable file says why with its path', () => {
+  const { doc, seats } = dom();
+  D.paintSeats(seats, { seats: [{ ...SEATS[0], label: '<b>x</b>' }], error: null, refusal: null, path: 'C:/s.toml' }, doc);
+  assert.strictEqual(seats.querySelectorAll('.seat').length, 1);
+  assert.strictEqual(seats.querySelector('b'), null, 'a label is text, never markup');
+  assert.match(seats.textContent, /<b>x<\/b>.*OpenAI.*\$8 \/ \$40 per M/);
+  D.paintSeats(seats, { seats: [], error: 'the council seats file was not found', refusal: null, path: 'C:/s.toml' }, doc);
+  assert.match(seats.textContent, /not found/);
+  assert.match(seats.textContent, /C:\/s\.toml/);
 });
 
-const RUN = {
-  runId: 'r1', label: 'Which <DB>?', prompt: 'Postgres or SQLite?', startedAt: '2026-12-06T11:30:00Z', costUsd: null,
-  verdict: 'SQLite.', note: 'C:/vault/r1.md', file: 'C:/runs/r1.json',
-  seats: [
-    { model: 'openai/gpt-6.2-astra', label: 'GPT', pick: 'SQLite', gist: 'small', answer: 'Long <answer>', status: 'ok', error: null, costUsd: 0.05, truncated: false },
-    { model: 'x-ai/grok-4.7', label: 'Grok', pick: null, gist: null, answer: null, status: 'error', error: { code: 'budget_exceeded', message: 'the monthly cap of $20.00 would be exceeded' }, costUsd: null, truncated: false },
-  ],
-};
-
-test('runsHtml: a row per run with dots, label, when, and cost -- unknown cost never reads $0', () => {
-  const now = Date.parse('2026-12-06T12:00:00Z');
-  const html = D.runsHtml({ runs: [RUN], totalRuns: 1, skipped: 0, missing: false, error: null, dir: 'C:/runs' }, now);
-  assert.match(html, /Which &lt;DB&gt;\?/);
-  assert.match(html, /30 min ago/);
-  assert.match(html, /cost unknown/);
-  assert.doesNotMatch(html, /\$0\.00/);
-  assert.match(html, /class="c-dot ok"/);
-  assert.match(html, /class="c-dot bad"/);
-  // it opens to the verdict, each seat's answer folded, and the note path
-  assert.match(html, /<details class="c-run"/);
-  assert.match(html, /SQLite\./);
-  assert.match(html, /<details class="c-seat"/);
-  assert.match(html, /Long &lt;answer&gt;/);
-  assert.match(html, /budget_exceeded: the monthly cap of \$20\.00 would be exceeded/, 'F1: the code and the message');
-  assert.doesNotMatch(html, /no answer saved/, 'F1: a failed seat says why, not "no answer saved"');
-  assert.match(html, /C:\/vault\/r1\.md/);
+test('F8: a file council-mcp refuses is said above its seats', () => {
+  const { doc, seats } = dom();
+  D.paintSeats(seats, { seats: [SEATS[0], SEATS[0]], error: null, refusal: 'duplicate seat ids: openai/gpt-6.2-astra', path: 'C:/s.toml' }, doc);
+  assert.strictEqual(seats.querySelector('.seat-warn').textContent, 'council-mcp will refuse this file: duplicate seat ids: openai/gpt-6.2-astra');
+  assert.strictEqual(seats.querySelectorAll('.seat').length, 2);
+  assert.strictEqual(D.canAsk({ seats: [SEATS[0]], refusal: 'x' }), false);
+  assert.strictEqual(D.canAsk({ seats: [SEATS[0]], refusal: null }), true);
+  assert.strictEqual(D.canAsk({ seats: [], refusal: null }), false);
+  assert.strictEqual(D.canAsk(null), false);
 });
 
-test('runsHtml: the empty, missing, error and skipped states are each said', () => {
-  const now = Date.now();
-  assert.match(D.runsHtml({ runs: [], missing: true, dir: 'C:/runs' }, now), /no runs yet/);
-  assert.match(D.runsHtml({ runs: [], error: 'the runs folder could not be read (EACCES)', dir: 'C:/runs' }, now), /EACCES/);
-  assert.match(D.runsHtml({ runs: [RUN], skipped: 2, totalRuns: 1, dir: 'C:/runs' }, now), /2 files skipped/);
-  assert.match(D.runsHtml({ runs: [RUN], totalRuns: 60, skipped: 0, dir: 'C:/runs' }, now), /59 older runs not shown/);
-  assert.match(D.runsHtml(null, now), /loading/);
+test('paintRuns: a row per run with dots, label, when and cost; an unknown cost reads "cost unknown", never $0', () => {
+  const { doc, runs } = dom();
+  D.paintRuns(runs, frame([sum({ costUsd: null })]), NOW, { doc, onOpen() {} });
+  const [r] = rows(runs);
+  assert.strictEqual(r.dataset.run, 'real.json');
+  assert.strictEqual(r.querySelector('.c-label').textContent, 'Postgres or SQLite for the ledger?');
+  assert.strictEqual(r.querySelector('.c-when').textContent, '30 min ago');
+  assert.strictEqual(r.querySelector('summary .c-cost').textContent, 'cost unknown');
+  assert.deepStrictEqual([...r.querySelectorAll('summary .c-dot')].map(x => x.className), ['c-dot cut', 'c-dot bad', 'c-dot bad', 'c-dot bad']);
+  assert.match(r.querySelector('summary .c-dot.bad').title, /timeout: no answer after 120 s/);
 });
 
-test('runsHtml: keeps open the runs the caller says are open (a re-read must not fold what was opened)', () => {
-  const html = D.runsHtml({ runs: [RUN], totalRuns: 1 }, Date.now(), new Set(['C:/runs/r1.json']));
-  assert.match(html, /<details class="c-run" data-run="C:\/runs\/r1\.json" open>/);
+test('F3: opening a row asks for its answers once; fillRun puts them in as TEXT, with the error code and message and paths', () => {
+  const { doc, runs } = dom();
+  const asked = [];
+  D.paintRuns(runs, frame([sum()]), NOW, { doc, onOpen: (k) => asked.push(k) });
+  const r = rows(runs)[0];
+  r.open = true;
+  r.dispatchEvent(new doc.defaultView.Event('toggle'));
+  r.dispatchEvent(new doc.defaultView.Event('toggle'));
+  assert.deepStrictEqual(asked, ['real.json']);
+  D.fillRun(runs, { key: 'real.json', run: { ...REAL_RUN, note: 'D:\\runs\\real.md' } }, doc);
+  assert.strictEqual(r.querySelector('.c-verdict').textContent, 'SQLite: one user, one file, no server.');
+  const seats = [...r.querySelectorAll('details.c-seat')];
+  assert.strictEqual(seats.length, 4);
+  assert.ok(seats.every(s => !s.open), 'each seat folded');
+  assert.strictEqual(r.querySelector('.c-answer').textContent, 'SQLite. <b>One</b> file.\nNo server to run.');
+  assert.strictEqual(r.querySelector('.c-answer b'), null, 'an answer is text, never markup');
+  assert.deepStrictEqual(seats.slice(1).map(s => s.querySelector('.c-err').textContent), [
+    'timeout: no answer after 120 s', 'pending: the call never settled; the ledger keeps its reservation',
+    'budget_exceeded: the monthly cap of $20.00 would be exceeded']);
+  assert.ok(!/no answer saved/.test(r.textContent));
+  assert.deepStrictEqual([...r.querySelectorAll('.c-path')].map(p => p.textContent), ['note: D:\\runs\\real.md', 'run: D:\\runs\\real.json']);
+  // a late duplicate reply does not refill (it would fold what the person opened)
+  seats[0].open = true;
+  D.fillRun(runs, { key: 'real.json', run: REAL_RUN }, doc);
+  assert.strictEqual(r.querySelector('details.c-seat').open, true);
+});
+
+test('F3: a new frame keeps every node: open runs, open seats, the answer node (so its scroll and a selection survive)', () => {
+  const { doc, runs } = dom();
+  D.paintRuns(runs, frame([sum()]), NOW, { doc, onOpen() {} });
+  const r = rows(runs)[0];
+  r.open = true;
+  D.fillRun(runs, { key: 'real.json', run: REAL_RUN }, doc);
+  const seat = r.querySelector('details.c-seat');
+  seat.open = true;
+  const answer = r.querySelector('.c-answer');
+  answer.scrollTop = 40;
+  const newer = sum({ runId: 'n', label: 'newer', startedAt: '2026-12-06T10:44:00Z' }, 'newer.json');
+  D.paintRuns(runs, frame([newer, sum()]), NOW + 60000, { doc, onOpen() {} });
+  assert.deepStrictEqual(rows(runs).map(x => x.dataset.run), ['newer.json', 'real.json']);
+  assert.strictEqual(rows(runs)[1], r, 'the same node, not a rebuilt one');
+  assert.strictEqual(r.open, true);
+  assert.strictEqual(r.querySelector('details.c-seat'), seat);
+  assert.strictEqual(seat.open, true);
+  assert.strictEqual(r.querySelector('.c-answer'), answer);
+  assert.strictEqual(r.querySelector('.c-when').textContent, '31 min ago', 'the time still moves');
+});
+
+test('F3: a run whose file changed is re-asked when open; a run gone from the list is removed', () => {
+  const { doc, runs } = dom();
+  const asked = [];
+  D.paintRuns(runs, frame([sum()]), NOW, { doc, onOpen: (k) => asked.push(k) });
+  const r = rows(runs)[0];
+  r.open = true;
+  D.fillRun(runs, { key: 'real.json', run: REAL_RUN }, doc);
+  D.paintRuns(runs, frame([sum({ verdict: 'Postgres after all.' })]), NOW, { doc, onOpen: (k) => asked.push(k) });
+  assert.deepStrictEqual(asked, ['real.json']);
+  assert.match(r.querySelector('.c-body').textContent, /loading/);
+  D.paintRuns(runs, frame([]), NOW, { doc, onOpen() {} });
+  assert.strictEqual(rows(runs).length, 0);
+});
+
+test('paintRuns: the empty, missing, error, skipped and older states are each said', () => {
+  const { doc, runs } = dom();
+  const foot = () => runs.querySelector('.c-foot').textContent;
+  D.paintRuns(runs, null, NOW, { doc, onOpen() {} });
+  assert.match(foot(), /loading/);
+  D.paintRuns(runs, frame([], { missing: true }), NOW, { doc, onOpen() {} });
+  assert.match(foot(), /no runs yet in D:\\runs/);
+  D.paintRuns(runs, frame([], { error: 'the runs folder could not be read (EACCES)' }), NOW, { doc, onOpen() {} });
+  assert.match(foot(), /EACCES/);
+  D.paintRuns(runs, frame([sum()], { skipped: 2, totalRuns: 60 }), NOW, { doc, onOpen() {} });
+  assert.match(foot(), /59 older runs not shown/);
+  assert.match(foot(), /2 files skipped/);
+  const err = dom();
+  D.paintRuns(err.runs, frame([sum()]), NOW, { doc: err.doc, onOpen() {} });
+  D.fillRun(err.runs, { key: 'real.json', run: null, error: 'the run could not be read (EBUSY)' }, err.doc);
+  assert.match(rows(err.runs)[0].querySelector('.c-body').textContent, /EBUSY/);
+});
+
+test('F3: the painters never use innerHTML', () => {
+  const src = Object.values(D).filter(v => typeof v === 'function').map(String).join('\n');
+  assert.doesNotMatch(src, /innerHTML|insertAdjacentHTML|outerHTML/);
 });
 
 // The shared-scope check (only `councilDisplay` leaks) lives in test/source-contracts.test.js and test/renderer-scope.test.js:

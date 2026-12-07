@@ -2,7 +2,7 @@
 // #225 part 2: the Models tab's "Council seats" come from council-mcp's REAL config/seats.toml, parsed here.
 const test = require('node:test');
 const assert = require('node:assert');
-const { parseSeatsToml, readCouncilSeats, seatsFile } = require('../host/council-seats');
+const { parseSeatsToml, readCouncilSeats, resolveSeatsFile } = require('../host/council-seats');
 
 const REAL_SHAPE = `# council-mcp configuration.
 [budget]
@@ -91,20 +91,58 @@ test('garbage input never throws', () => {
   }
 });
 
-test('seatsFile: the env override wins, else council-mcp next to VibeCode', () => {
-  assert.strictEqual(seatsFile({ CLAUDE_CUSTOM_COUNCIL_SEATS: 'D:/x/seats.toml' }, 'C:/Users/u'), 'D:/x/seats.toml');
-  assert.match(seatsFile({}, 'C:/Users/u').replace(/\\/g, '/'), /^C:\/Users\/u\/VibeCode\/council-mcp\/config\/seats\.toml$/);
+// PR #279 Miguel F6: found in the order council-plan.js seatsPath() and the server use, so the panel shows the council that answers.
+test('F6: resolveSeatsFile: Jiandu\'s override, then COUNCIL_CONFIG, then the council server in ~/.claude.json, then the default', () => {
+  const path = require('path');
+  const home = 'C:\\Users\\u';
+  const cj = (council) => JSON.stringify({ mcpServers: { council, other: { env: { SECRET: 'x' } } } });
+  assert.deepStrictEqual(resolveSeatsFile({ env: { CLAUDE_CUSTOM_COUNCIL_SEATS: 'D:\\p\\s.toml', COUNCIL_CONFIG: 'E:\\c.toml' }, home, claudeJsonText: null }),
+    { file: 'D:\\p\\s.toml', source: 'CLAUDE_CUSTOM_COUNCIL_SEATS' });
+  assert.deepStrictEqual(resolveSeatsFile({ env: { COUNCIL_CONFIG: 'E:\\c.toml' }, home, claudeJsonText: cj({ env: { COUNCIL_CONFIG: 'F:\\f.toml' } }) }),
+    { file: 'E:\\c.toml', source: 'COUNCIL_CONFIG' });
+  assert.deepStrictEqual(resolveSeatsFile({ env: {}, home, claudeJsonText: cj({ env: { COUNCIL_CONFIG: 'F:\\f.toml' }, command: 'C:/x/.venv/Scripts/python.exe' }) }),
+    { file: 'F:\\f.toml', source: 'council server env' });
+  assert.deepStrictEqual(resolveSeatsFile({ env: {}, home, claudeJsonText: cj({ command: 'C:/VibeCode/council-mcp/dev/.venv/Scripts/python.exe' }) }),
+    { file: path.join(path.resolve('C:/VibeCode/council-mcp/dev'), 'config', 'seats.toml'), source: 'council server command' });
+  const def = { file: path.join(home, 'VibeCode', 'council-mcp', 'config', 'seats.toml'), source: 'default' };
+  assert.deepStrictEqual(resolveSeatsFile({ env: {}, home, claudeJsonText: cj({ command: 'uvx' }) }), def);
+  assert.deepStrictEqual(resolveSeatsFile({ env: {}, home, claudeJsonText: '{not json' }), def);
+  assert.deepStrictEqual(resolveSeatsFile({ env: {}, home, claudeJsonText: null }), def);
+  assert.deepStrictEqual(resolveSeatsFile({ env: { COUNCIL_CONFIG: '' }, home, claudeJsonText: null }), def);
 });
 
-test('readCouncilSeats: a missing file says so, with the path, and never throws', () => {
-  const r = readCouncilSeats('C:/nope/seats.toml', { readFile: () => { const e = new Error('ENOENT: no such file'); e.code = 'ENOENT'; throw e; } });
+// PR #279 Miguel F8: what council-mcp's Settings refuses (config.py) is said, and the ask is not offered.
+test('F8: a file council-mcp refuses carries the reason; a good file carries none', () => {
+  assert.strictEqual(parseSeatsToml(REAL_SHAPE).refusal, null);
+  const ref = (t) => parseSeatsToml(t).refusal;
+  const seat = (extra = '') => `[[seat]]\nid = "openai/x"\nprovider = "OpenAI"\nlabel = "X"\nprompt_usd_per_mtok = 1.0\ncompletion_usd_per_mtok = 2.0\n${extra}`;
+  const cap = '[budget]\nmonthly_cap_usd = 20.0\n';
+  assert.strictEqual(ref(cap + seat()), null);
+  assert.match(ref(cap), /no \[\[seat\]\]/);
+  assert.match(ref(seat()), /monthly_cap_usd/);
+  assert.match(ref(cap + seat().replace('prompt_usd_per_mtok = 1.0\n', '')), /openai\/x.*prompt_usd_per_mtok/);
+  assert.match(ref(cap + seat().replace('completion_usd_per_mtok = 2.0', 'completion_usd_per_mtok = -1.0')), /completion_usd_per_mtok/);
+  assert.match(ref(cap + seat() + seat()), /duplicate seat ids: openai\/x/);
+  assert.match(ref(cap + seat().replace('openai/x', 'anthropic/claude-x')), /anthropic/);
+  assert.match(ref(cap + seat().replace('openai/x', '~Anthropic/claude-x')), /anthropic/);
+  assert.match(ref(cap + seat().replace('openai/x', 'nomodel')), /provider\/model/);
+  assert.match(ref(cap + seat().replace('provider = "OpenAI"\n', '')), /provider/);
+  assert.match(ref(cap + seat().replace('label = "X"\n', '')), /label/);
+  assert.match(ref(cap + seat().replace('id = "openai/x"\n', '')), /no id/);
+  assert.match(ref(cap + seat('max_tokens = 0\n')), /max_tokens/);
+  // the seats are still listed, so the person sees what the file says
+  assert.strictEqual(parseSeatsToml(cap + seat() + seat()).seats.length, 2);
+});
+
+test('readCouncilSeats (async, F2): a missing file says so, with the path, and never throws', async () => {
+  const r = await readCouncilSeats('C:/nope/seats.toml', { readFile: async () => { const e = new Error('ENOENT: no such file'); e.code = 'ENOENT'; throw e; } });
   assert.deepStrictEqual(r.seats, []);
   assert.match(r.error, /not found/);
   assert.strictEqual(r.path, 'C:/nope/seats.toml');
 });
 
-test('readCouncilSeats: reads and parses', () => {
-  const r = readCouncilSeats('f', { readFile: () => REAL_SHAPE });
+test('readCouncilSeats (async, F2): reads and parses', async () => {
+  const r = await readCouncilSeats('f', { readFile: async () => REAL_SHAPE });
   assert.strictEqual(r.seats.length, 2);
   assert.strictEqual(r.path, 'f');
   assert.strictEqual(r.error, null);

@@ -91,33 +91,104 @@ function newestFirst(a, b) {
     if (tb === null) return -1;
     return tb - ta;
   }
-  return String(b.runId || b.file || '').localeCompare(String(a.runId || a.file || ''));
+  return String(b.key || b.runId || '').localeCompare(String(a.key || a.runId || ''));
+}
+
+// A run file's name, which is all the window ever sends back: no separator, no drive, so no path can leave the folder.
+const RUN_KEY = /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/;
+const isRunKey = (k) => typeof k === 'string' && RUN_KEY.test(k) && !k.includes('..');
+
+/**
+ * What a row needs, and nothing more (PR #279 Miguel F2): no prompt, no gist, no answer -- those come one run at a time,
+ * when its row opens (readRun). A seat keeps its status, error, pick, cost and `truncated` for the dots.
+ */
+function summarize(run, key) {
+  return {
+    key,
+    runId: run.runId,
+    label: run.label,
+    startedAt: run.startedAt,
+    costUsd: run.costUsd,
+    verdict: run.verdict,
+    seats: run.seats.map((s) => ({ model: s.model, label: s.label, pick: s.pick, status: s.status, error: s.error,
+      costUsd: s.costUsd, truncated: s.truncated })),
+  };
 }
 
 /**
- * `{ runs, skipped, missing, error }`. A folder that does not exist yet is `missing: true` (no runs yet, the
- * normal state before the first /council), not an error.
+ * The runs folder, read ASYNC and cached by (name, mtime, size) (PR #279 Miguel F2): a refresh stats every *.json and
+ * reads only the files that changed since the last one; a deleted file is forgotten. Refreshes asked while one runs share
+ * ONE follow-up scan. Only summaries are kept in memory; readRun(key) reads one run in full, on demand.
+ *
+ * refresh() -> `{ runs (summaries, newest first), skipped, missing, error }`. A folder that does not exist yet is
+ * `missing: true` (the normal state before the first /council), not an error.
  */
-function readRuns(dir, fsApi = { readdir: (d) => fs.readdirSync(d), readFile: (f) => fs.readFileSync(f, 'utf8') }) {
-  let names;
-  try {
-    names = fsApi.readdir(dir);
-  } catch (err) {
-    if (err && err.code === 'ENOENT') return { runs: [], skipped: 0, missing: true, error: null };
-    return { runs: [], skipped: 0, missing: false, error: `the runs folder could not be read (${(err && err.message) || err})` };
+function createRunsCache({ dir, fsp = fs.promises } = {}) {
+  const cache = new Map();   // name -> { mtimeMs, size, summary | null }
+  let inflight = null;
+  let queued = null;
+
+  async function scan() {
+    let names;
+    try {
+      names = await fsp.readdir(dir);
+    } catch (err) {
+      cache.clear();
+      if (err && err.code === 'ENOENT') return { runs: [], skipped: 0, missing: true, error: null };
+      return { runs: [], skipped: 0, missing: false, error: `the runs folder could not be read (${(err && err.message) || err})` };
+    }
+    const seen = new Set();
+    const runs = [];
+    let skipped = 0;
+    for (const name of names) {
+      if (typeof name !== 'string' || !name.toLowerCase().endsWith('.json')) continue;
+      seen.add(name);
+      const file = path.join(dir, name);
+      let st;
+      try { st = await fsp.stat(file); } catch { cache.delete(name); skipped++; continue; }
+      let entry = cache.get(name);
+      if (!entry || entry.mtimeMs !== st.mtimeMs || entry.size !== st.size) {
+        let raw;
+        try { raw = await fsp.readFile(file, 'utf8'); } catch { cache.delete(name); skipped++; continue; }
+        const r = isRunKey(name) ? parseRun(raw, file) : null;
+        entry = { mtimeMs: st.mtimeMs, size: st.size, summary: r ? summarize(r, name) : null };
+        cache.set(name, entry);
+      }
+      if (entry.summary) runs.push(entry.summary); else skipped++;
+    }
+    for (const name of [...cache.keys()]) if (!seen.has(name)) cache.delete(name);
+    runs.sort(newestFirst);
+    return { runs, skipped, missing: false, error: null };
   }
-  const runs = [];
-  let skipped = 0;
-  for (const name of names) {
-    if (typeof name !== 'string' || !name.toLowerCase().endsWith('.json')) continue;
-    const file = path.join(dir, name);
+
+  function refresh() {
+    if (!inflight) {
+      inflight = scan().finally(() => { inflight = null; });
+      return inflight;
+    }
+    if (!queued) queued = inflight.then(() => { queued = null; return refresh(); }, () => { queued = null; return refresh(); });
+    return queued;
+  }
+
+  /** One listed run in full: `{ key, run }`, or `{ key, run: null, error }`. The note is `note`, else <name>.md beside it. */
+  async function readRun(key) {
+    const no = (error) => ({ key: typeof key === 'string' ? key : null, run: null, error });
+    if (!isRunKey(key)) return no('not a run file name');
+    const entry = cache.get(key);
+    if (!entry || !entry.summary) return no('not a listed council run');
+    const file = path.join(dir, key);
     let raw;
-    try { raw = fsApi.readFile(file); } catch { skipped++; continue; }
-    const r = parseRun(raw, file);
-    if (r) runs.push(r); else skipped++;
+    try { raw = await fsp.readFile(file, 'utf8'); } catch (err) { return no(`the run could not be read (${(err && err.message) || err})`); }
+    const run = parseRun(raw, file);
+    if (!run) return no('the run file is no longer a v1 council run');
+    if (!run.note) {
+      const md = path.join(dir, key.replace(/\.json$/i, '.md'));
+      try { await fsp.access(md); run.note = md; } catch { /* no note beside it */ }
+    }
+    return { key, run };
   }
-  runs.sort(newestFirst);
-  return { runs, skipped, missing: false, error: null };
+
+  return { refresh, readRun };
 }
 
 /** This UTC calendar month's runs: `{ month: 'YYYY-MM', runs, knownUsd, unknown }`. */
@@ -144,9 +215,9 @@ function runsDir(env, home) {
   return path.join(home, '.claude', 'council', 'runs');
 }
 
-/** The `council` control frame the host sends: real seats, the newest runs, the month, the folder. */
-function councilFrame({ dir, seats, now = Date.now(), fsApi } = {}) {
-  const r = fsApi ? readRuns(dir, fsApi) : readRuns(dir);
+/** The `council` control frame: real seats, the newest RUNS_SENT summaries, the month (from ALL runs), the folder. */
+function councilFrame({ dir, seats, listing, now = Date.now() } = {}) {
+  const r = listing || { runs: [], skipped: 0, missing: false, error: null };
   return {
     type: 'council',
     seats,
@@ -160,4 +231,4 @@ function councilFrame({ dir, seats, now = Date.now(), fsApi } = {}) {
   };
 }
 
-module.exports = { parseRun, readRuns, monthSummary, runsDir, councilFrame, RUNS_SENT };
+module.exports = { parseRun, summarize, createRunsCache, isRunKey, monthSummary, runsDir, councilFrame, RUNS_SENT };
