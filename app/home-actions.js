@@ -125,7 +125,7 @@ function createHomeActions(deps) {
       }
       const results = await stopRows(targets, (r) => stopHost(r));
       for (const x of results) log(`[main] home: Stop its sessions: ${x.outcome} (pid ${x.row.pid}, port ${x.row.port})`);
-      // every session this Stop counts as stopped is dropped from the tray's kept list (main: app/shared-read.js forget)
+      // every session this Stop counts as stopped is dropped from the tray's kept list (main: host/shared-read.js forget)
       for (const r of [...results.filter((x) => ENDED.has(x.outcome)).map((x) => x.row), ...goneRows]) tellEnded(r);
       const ended = results.filter((x) => ENDED.has(x.outcome)).length;
       const texts = [

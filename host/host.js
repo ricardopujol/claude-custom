@@ -126,6 +126,7 @@ const { readDocsDir } = require('./drift-docs-fs');
 const { milestoneFor, nextMilestone, progressTo, describeSpend,
         createAnnouncer } = require('./milestones');
 const { createHeldEvents } = require('./held-events');
+const { createSharedRead } = require('./shared-read');
 const { detectRunner, parseResults, healthFrom } = require('./health');
 const { createCappedBuffer } = require('./capped-buffer');
 const { readFog } = require('./fog');
@@ -886,17 +887,15 @@ function currentUsage() {
 // read, so the very first tick can arrive while that read is still in flight.
 // The timer then dereferenced null and logged an error naming the wrong cause.
 // Sharing the promise gives every caller the real result instead.
-let usagePending = null;
-function refreshUsage() {
-  if (usagePending) return usagePending;
-  usagePending = readUsage({ cwd: CWD, sessionId })
+// A failed read rejects to every caller (the timer logs it).
+const usageRead = createSharedRead({
+  read: () => readUsage({ cwd: CWD, sessionId })
     .then((u) => {
       lastUsage = decorateUsage(u);
       return lastUsage;
-    })
-    .finally(() => { usagePending = null; });
-  return usagePending;
-}
+    }),
+});
+function refreshUsage() { return usageRead.refresh(); }
 
 // Announce a newly reached milestone once. Deliberately separate from the usage
 // broadcast: the flourish is an EVENT, and folding it into a value that is
@@ -1174,22 +1173,20 @@ function handleRosterMessage(msg) {
 // rather than polled -- it reads every transcript in the project, so a timer
 // would put that cost on a clock for a figure that only changes on a finish.
 let lastAgentStats = { ok: false, agents: [], unresolved: 0 };
-let agentStatsPending = null;
 // Remembers each finished transcript's result by (mtime, size), so a SubagentStop re-reads only what changed
 // (BACKLOG #74 D: the full re-read cost ~5 CPU-s and ~600 MB per finish on a 664 MB project).
 const agentStatsMemo = createStatsMemo();
 
-function refreshAgentStats() {
-  if (agentStatsPending) return agentStatsPending;
-  agentStatsPending = readAgentStats({ cwd: CWD, memo: agentStatsMemo })
+// One read in flight, shared (host/shared-read.js). A failure is logged and answers the last stats.
+const agentStatsRead = createSharedRead({
+  read: () => readAgentStats({ cwd: CWD, memo: agentStatsMemo })
     .then((stats) => { lastAgentStats = stats; return stats; })
     .catch((err) => {
       console.error('[host] agent stats failed:', err && err.message);
       return lastAgentStats;
-    })
-    .finally(() => { agentStatsPending = null; });
-  return agentStatsPending;
-}
+    }),
+});
+function refreshAgentStats() { return agentStatsRead.refresh(); }
 
 // The WHOLE roster (BACKLOG D #16): Active/Inactive tabs need every agent
 // definition and history entry ACROSS EVERY PROJECT, not just this one, sorted
@@ -1211,7 +1208,6 @@ function refreshAgentStats() {
 // the sum below double-counts nothing (Miguel L2).
 const ROSTER_LIFETIME_CACHE = path.join(HARNESS_DIR, 'state', 'roster-lifetime.json');
 let lastRosterIndex = { ok: false, agents: [], complete: false, unreadable: 0 };
-let rosterIndexPending = null;
 
 function rosterAgentRow(agent, lifetime, unresolvedNames, infos) {
   const info = infos && infos.get(agent);
@@ -1239,9 +1235,9 @@ function rosterAgentRow(agent, lifetime, unresolvedNames, infos) {
   };
 }
 
-function refreshRosterIndex() {
-  if (rosterIndexPending) return rosterIndexPending;
-  rosterIndexPending = (async () => {
+// One pass in flight, shared (host/shared-read.js). A failure is logged and answers the last index.
+const rosterIndexRead = createSharedRead({
+  read: () => (async () => {
     const scan = await scanProjects();
     const [roster, lifetime] = await Promise.all([
       wholeRoster({ cwd: CWD, scan }),
@@ -1262,10 +1258,9 @@ function refreshRosterIndex() {
     .catch((err) => {
       console.error('[host] roster index failed:', err && err.message);
       return lastRosterIndex;
-    })
-    .finally(() => { rosterIndexPending = null; });
-  return rosterIndexPending;
-}
+    }),
+});
+function refreshRosterIndex() { return rosterIndexRead.refresh(); }
 
 // Dexter F5 (lower-bound half, PR #59 R1): before this, `lastRosterIndex`
 // stayed `{ agents: [] }` for the WHOLE ~14s first pass, so the "≥ until the

@@ -101,7 +101,7 @@ test('PR #265 Dexter 3, 5: the ask is main\'s: stop-ask answers the count and a 
   assert.deepStrictEqual(await t.c.act({ action: 'stop-ask', key: 'c:\\b' }), { ok: false, error: 'that card does not offer stop-sessions' });
 });
 
-// PR #267 Dexter 1 / Miguel Y1: the windowless read is shared with the tray (app/shared-read.js), so a forced refresh must SAY it is
+// PR #267 Dexter 1 / Miguel Y1: the windowless read is shared with the tray (host/shared-read.js), so a forced refresh must SAY it is
 // forced: main then never hands it a read that started before the Stop.
 test('a forced refresh asks windowless() for a fresh read ({ force: true }); an unforced one does not', async () => {
   const asks = [];
