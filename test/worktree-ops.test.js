@@ -347,6 +347,8 @@ test('createOps.remove runs remove-worktree.ps1 -Path and maps exit 2 to kept', 
   const calls = [];
   const o = ops.createOps({ dir: 'D:\\s', spawn: spawnOf(child, calls), exists: () => true });
   const p = o.remove({ path: WT });
+  // PR #270: the removal gate starts the child one turn later (after any earlier remover has exited)
+  await new Promise((r) => setImmediate(r));
   child.stderr.emit('data', 'feat/demo still has a handoff brief\r\n');
   child.emit('exit', 2, null);
   child.emit('close', 2, null);

@@ -837,3 +837,68 @@ test('O1: a windows read that throws keeps the kept order (the next good read fi
   assert.deepStrictEqual(openKeys(t.last()), ['c:\\b', 'c:\\a']);
 });
 
+
+// ---- W-PR2: the cleanup lines on the card, and the spike offer's Remove / Keep --------------------------------------------------
+
+test('W-PR2: recentsNow() is the last recents list Home read ([] before any), so the cleanup needs no read of its own', async () => {
+  const t = rig();
+  // PR #270 Miguel Y3: not read yet is null, never [] (no Claude session is not the same as not knowing)
+  assert.strictEqual(t.c.recentsNow(), null);
+  t.s.recents = [{ path: 'C:\\z\\spike-q', approximate: false, lastUsed: 99 }];
+  await t.c.refresh({ force: true });
+  assert.deepStrictEqual(t.c.recentsNow(), [{ path: 'C:\\z\\spike-q', approximate: false, lastUsed: 99 }]);
+});
+
+test('PR #270 Dexter N1 C: a recents list older than RECENTS_FOR_IDLE_MS is not known (later reads failed): recentsNow is null', async () => {
+  const { RECENTS_FOR_IDLE_MS } = require('../app/home-controller');
+  const t = rig();
+  t.s.recents = [{ path: 'C:\\z', approximate: false, lastUsed: 99 }];
+  await t.c.refresh({ force: true });
+  t.s.time += RECENTS_FOR_IDLE_MS - 1;
+  assert.ok(Array.isArray(t.c.recentsNow()));
+  t.s.time += 1;
+  assert.strictEqual(t.c.recentsNow(), null, 'every re-read since failed: the old list does not stand for "now"');
+});
+
+function cleanupRig() {
+  const asked = [];
+  const lines = { removed: ['Removed feat/x: merged, nothing unsaved.'], blocked: ['feat/y is merged but has 1 unsaved file.'],
+    spikes: [{ branch: 'spike/z', path: 'C:\\a\\spike-z', idleDays: 17, text: 'Remove spike/z? (idle 17 days)' }] };
+  const t = rig({
+    cleanup: {
+      linesFor: (key) => (key === 'c:\\a' ? lines : null),
+      spike: async (key, p, action) => { asked.push([key, p, action]); return action === 'remove' ? { ok: false, error: 'spike/z has 1 unsaved file' } : { ok: true }; },
+    },
+  });
+  return { ...t, asked };
+}
+
+test('W-PR2: each card carries its cleanup lines (or none); a card with none has cleanup null', () => {
+  const t = cleanupRig();
+  t.c.sync();
+  const a = t.last().cards.find((c) => c.key === 'c:\\a');
+  assert.deepStrictEqual(a.cleanup.removed, ['Removed feat/x: merged, nothing unsaved.']);
+  assert.deepStrictEqual(a.cleanup.spikes.map((s) => s.path), ['C:\\a\\spike-z']);
+  assert.strictEqual(t.last().cards.find((c) => c.key === 'c:\\b').cleanup, null);
+});
+
+test('W-PR2: spike-remove / spike-keep go to the cleanup with the card\'s key and the exact path; its answer comes back; then a push', async () => {
+  const t = cleanupRig();
+  t.c.sync();
+  const before = t.pushed.length;
+  assert.deepStrictEqual(await t.c.act({ action: 'spike-keep', key: 'c:\\a', lane: 'C:\\a\\spike-z' }), { ok: true });
+  assert.deepStrictEqual(await t.c.act({ action: 'spike-remove', key: 'c:\\a', lane: 'C:\\a\\spike-z' }), { ok: false, error: 'spike/z has 1 unsaved file' });
+  assert.deepStrictEqual(t.asked, [['c:\\a', 'C:\\a\\spike-z', 'keep'], ['c:\\a', 'C:\\a\\spike-z', 'remove']]);
+  assert.ok(t.pushed.length > before, 'the card is drawn again');
+});
+
+test('W-PR2: a spike ask is validated: a real card, a path string; with no cleanup wired it is refused', async () => {
+  const t = cleanupRig();
+  t.c.sync();
+  assert.deepStrictEqual(await t.c.act({ action: 'spike-remove', key: 'c:\\nope', lane: 'C:\\a\\spike-z' }), { ok: false, error: 'no such card' });
+  assert.deepStrictEqual(await t.c.act({ action: 'spike-remove', key: 'c:\\a', lane: 5 }), { ok: false, error: 'no such spike offer' });
+  assert.deepStrictEqual(t.asked, []);
+  const u = rig();
+  u.c.sync();
+  assert.deepStrictEqual(await u.c.act({ action: 'spike-keep', key: 'c:\\a', lane: 'C:\\a\\spike-z' }), { ok: false, error: 'no such spike offer' });
+});
