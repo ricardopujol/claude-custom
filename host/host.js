@@ -882,13 +882,9 @@ function currentUsage() {
   return lastUsage;
 }
 
-// Miguel, B1: hold the PROMISE, not a boolean. A boolean guard makes a
-// coalesced caller receive `lastUsage`, which is null until the first read
-// lands -- and the interval is installed at module scope alongside the boot
-// read, so the very first tick can arrive while that read is still in flight.
-// The timer then dereferenced null and logged an error naming the wrong cause.
-// Sharing the promise gives every caller the real result instead.
-// A failed read rejects to every caller (the timer logs it).
+// Every caller shares the read in flight and gets its real result, never `lastUsage`: that is null until the first read
+// lands, and the 5 s tick can arrive while the boot read is still in flight. A failed read rejects to every caller (the
+// timer logs it).
 const usageRead = createSharedRead({
   read: () => readUsage({ cwd: CWD, sessionId })
     .then((u) => {
@@ -959,20 +955,8 @@ function checkQuotaWarning(quota) {
 // first, one per tick, and the paths only after the last one.
 // One writer to the pty, one line at a time.
 //
-// The first version used a per-drop `setTimeout` chain at 350ms intervals, which
-// is an open-loop guess wearing a mechanism's clothes: two drops 100ms apart
-// interleaved, and 25 files from 25 folders put the prompt text 8.75 SECONDS
-// after the first grant, with every user keystroke landing in between. A fixed
-// delay is not a completion signal.
-//
-// This is not a completion signal either -- the honest fix watches the TUI's own
-// acknowledgement through term.onData -- but it is at least ONE ordering for the
-// whole host rather than one per gesture, and it makes the interleaving
-// impossible. The remaining risk is a slow TUI, which is recorded rather than
-// pretended away.
-//
-// SINCE #136 (PR #223) the pty side is host/grant-sequence.js: read-back gated, one key per write, one drop at a time
-// (dropChain), and the person's own `input` frames held while a grant is typed (inputGate).
+// The pty side is host/grant-sequence.js: read-back gated (a fixed delay is not a completion signal), one key per
+// write, one drop at a time (dropChain), and the person's own `input` frames held while a grant is typed (inputGate).
 const ptyWrite = (d) => {
   if (!term) { console.log('[host] no session yet; dropped a pty write'); return; }
   try { writeInput(d); } catch (err) { console.log('[host] pty write failed:', err && err.message); }
@@ -1199,14 +1183,11 @@ function refreshAgentStats() { return agentStatsRead.refresh(); }
 // broadcast when it resolves -- never awaited by anything that could block
 // startup or the control channel.
 //
-// PR #59 review: `scanProjects` is computed ONCE per pass and handed to BOTH
-// `wholeRoster` and `lifetimeAgentTokens` (Dexter F5 perf half / Miguel M1) --
-// before this, each independently walked and identity-resolved every project,
-// reading every top-level session transcript on the machine TWICE per launch,
-// and the two walks could disagree if the tree changed between them (Dexter
-// F10). `wholeRoster` is the one that folds `scan.errors` into its own
-// `unreadable` (see its header); `lifetime.unreadable` never repeats them, so
-// the sum below double-counts nothing (Miguel L2).
+// `scanProjects` runs ONCE per pass and is handed to BOTH `wholeRoster` and
+// `lifetimeAgentTokens`: two walks would read every transcript on the machine
+// twice, and could disagree if the tree changed between them. `wholeRoster`
+// folds `scan.errors` into its own `unreadable` (see its header);
+// `lifetime.unreadable` never repeats them, so the sum below double-counts nothing.
 const ROSTER_LIFETIME_CACHE = path.join(HARNESS_DIR, 'state', 'roster-lifetime.json');
 let lastRosterIndex = { ok: false, agents: [], complete: false, unreadable: 0 };
 
@@ -1263,30 +1244,19 @@ const rosterIndexRead = createSharedRead({
 });
 function refreshRosterIndex() { return rosterIndexRead.refresh(); }
 
-// Dexter F5 (lower-bound half, PR #59 R1): before this, `lastRosterIndex`
-// stayed `{ agents: [] }` for the WHOLE ~14s first pass, so the "≥ until the
-// first full pass completes" state the spec calls for (item 4) was dead code
-// -- there was never a total on screen to prefix with "≥" until the pass had
-// already finished and stopped needing one. This reads a LOWER-BOUND snapshot
-// left by the last successful scan (any previous host run) and publishes it
-// immediately, `complete: false`, so a client attaching during this launch's
-// own (still-running) scan sees last-known totals rather than nothing at all.
-// A cold install with no prior cache simply has nothing to seed, which is the
-// correct starting state, not a failure.
+// The first full pass takes ~14 s cold, so this publishes a LOWER-BOUND
+// snapshot left by the last successful scan (any previous host run) at once,
+// `complete: false` (the "≥" state): a client attaching meanwhile sees
+// last-known totals rather than nothing. A cold install has nothing to seed,
+// which is the correct starting state, not a failure.
 //
-// USES `readCacheSeed`, NOT `readCacheSummary` (Dexter N1, PR #59 R2): the raw
-// summary alone is not a lower bound once a transcript can be DELETED between
-// host launches (Claude Code's own retention cleanup, for instance) --
-// `readCacheSeed` stat-checks the files behind each total and drops any that
-// vanished, so what this publishes can never be larger than the truth.
+// `readCacheSeed`, not `readCacheSummary`: a transcript can be DELETED between
+// launches (Claude Code's own retention cleanup), and the seed stat-checks the
+// files behind each total, so what this publishes is never larger than the truth.
 //
-// NEVER OVERWRITES A COMPLETED PASS (Dexter N3, PR #59 R2): `seedRosterIndex`
-// and `refreshRosterIndex` both run at boot, and on a small install the real
-// pass can resolve BEFORE this cheap disk read does. Without the guard below,
-// this function would then unconditionally replace a `complete:true` result
-// with a stale `complete:false` snapshot, and a client attaching in that
-// window would see totals regress until the boot chain's second
-// `refreshRosterIndex()` call (test/host-roster-index.test.js) finishes.
+// NEVER OVERWRITES A COMPLETED PASS: on a small install the real pass can
+// resolve BEFORE this cheap disk read does, and replacing a `complete:true`
+// result with a stale snapshot would make the totals regress.
 async function seedRosterIndex() {
   const seed = await readCacheSeed(ROSTER_LIFETIME_CACHE).catch(() => ({}));
   const names = Object.keys(seed);
@@ -1436,23 +1406,13 @@ function handleBubblesMessage(msg, ws) {
 // The catalogue endpoint is PUBLIC, so this needs no key and spends nothing --
 // which is why the browser works today and the council does not.
 //
-// BACKLOG E #5, step 2 (Ricardo, 2026-09-27): warmed once at boot below,
-// rather than staying lazy-on-first-request as this comment used to say. A
-// session that opens the Models tab should not sit through a cold network
-// round trip the host had the whole boot sequence to start already. Still
-// exactly ONE request in flight at a time -- host/catalogue-cache.js dedupes
-// the boot warm-up against a tab opened while it is still in the air, and a
-// forced (Refresh) call against any OTHER forced or non-forced call still
-// running -- and still no INTERVAL timer anywhere: this fires once, and every
-// later freshness check is `loadCatalogue`'s own FRESH_MS comparison, driven
-// by a client asking (see the 'models' branch further down) or by a Refresh
-// click's `force`.
-//
-// Pulled into its own module (Dexter/Miguel, PR #60 review, F5/S1): the
-// dedupe bookkeeping had a bug (a settling promise could null the shared slot
-// out from under a still-running one) that shipped untested because host.js
-// itself cannot be `require()`d into a unit test. See
-// host/catalogue-cache.js's header for the bug and the fix.
+// Warmed once at boot below (BACKLOG E #5): a session that opens the Models
+// tab should not sit through a cold network round trip the host could have
+// started already. Exactly ONE request in flight at a time
+// (host/catalogue-cache.js dedupes the warm-up, a tab's ask and a forced
+// Refresh), and no INTERVAL timer: every later freshness check is
+// `loadCatalogue`'s own FRESH_MS comparison, driven by a client asking (the
+// 'models' handler) or by a Refresh click's `force`.
 const CATALOGUE_CACHE = path.join(HARNESS_DIR, 'state', 'openrouter-catalogue.json');
 const catalogueCache = createCatalogueCache({
   loadCatalogue, cacheFile: CATALOGUE_CACHE, normalize: normalizeCatalogue,
@@ -2228,7 +2188,7 @@ const broadcastControl = msg => { for (const ws of clients) sendControl(ws, msg)
 // the connection handler above already covers a client that attaches before
 // this lands, and a client already attached gets the broadcast when it does.
 //
-// `seedRosterIndex()` runs FIRST (Dexter F5, PR #59 review): it publishes
+// `seedRosterIndex()` runs FIRST: it publishes
 // whatever the LAST successful scan knew, `complete: false`, so a client
 // attaching in the first seconds of this launch sees last-known totals as a
 // lower bound instead of nothing at all, while `refreshRosterIndex()`'s real
@@ -2727,13 +2687,6 @@ controls.register('fog', (msg, { ws }) => {
 });
 
 controls.register('drop', (msg, { ws }) => {
-  // Dispatched here rather than from the ws handler, which is where this
-  // branch originally put it: #18 landed in between and moved every
-  // control frame behind parseControlFrame's allow-list. A `drop` frame
-  // that is not on that list is not merely ignored -- it falls through to
-  // `term.write` and is TYPED, verbatim JSON and all, into a session
-  // running --dangerously-skip-permissions. That is the exact hole #18
-  // exists to close, and it would have reopened silently on merge.
   handleDrop(msg, ws);
 });
 
@@ -2741,27 +2694,13 @@ controls.register('lean', (msg, { ws }) => {
   leanGate.set(ws, msg.on === true);
 });
 
-// RE-HOMED during the develop merge, and this is the second time this
-// exact conflict has hidden this exact defect. This handler lived in the
-// ws message handler's inline if-chain, which is the shape #18 replaced
-// with parseControlFrame + dispatchControl. Taking develop's side of the
-// conflict wholesale -- the obviously correct resolution, since that side
-// IS the newer architecture -- silently deletes this branch's only
-// feature, and a `bugvault` frame then falls through to `term.write` and
-// is TYPED, verbatim JSON and all, into a session running
-// --dangerously-skip-permissions. #24's `drop` handler was lost and
-// recovered the same way.
 controls.register('bugvault', (msg) => {
   // Synchronous JSON, unlike fog's git walk -- answered inline, then
   // broadcast, same as the seat protocol: two windows on one project
   // share a vault, so one of them silently disagreeing about what is
   // recorded is worse than a redraw.
-  // Routing lives in host/bugvault.js so it can be tested without a pty.
-  // Dexter F4: the if-chain that used to stand here initialised `result`
-  // to `{ ok: true }`, so an unrecognised action was broadcast as a
-  // SUCCESS -- fail-open, in the dispatcher. F5: it also passed
-  // `msg.fixed === true`, collapsing "explicitly false" and "absent" into
-  // the same value before the vault could tell them apart.
+  // Routing lives in host/bugvault.js so it can be tested without a pty: an
+  // unrecognised action is a refusal, never a broadcast success.
   const result = applyVaultAction(bugVault, msg);
   broadcastControl({ type: 'bugvault', ...vaultPayload(), error: result.ok ? null : result.error });
 });
@@ -3307,26 +3246,15 @@ wss.on('connection', (ws, req) => {
 });
 
 /**
- * The identity file is published from the 'listening' EVENT, and that ordering
- * is the whole fix for Dexter's Finding 1 (Critical).
+ * The identity file is published from the 'listening' EVENT, never earlier:
+ * `new WebSocketServer({port})` binds ASYNCHRONOUSLY and does not throw.
  *
- * `new WebSocketServer({port})` binds ASYNCHRONOUSLY and does not throw. The
- * previous version published in the same synchronous tick as the constructor,
- * under a comment claiming it happened "after the socket is actually
- * accepting" -- which was simply false, and was the reassurance that would
- * have stopped the next reader checking.
- *
- * What that cost: two windows opening one project at once (a double-click on a
- * picker row is enough) both saw the port free and both spawned. The LOSER
- * wrote its token files over the winner's, spawned a real claude, published
- * its own pid as the identity for that port -- and only then died on
- * EADDRINUSE. `shutdown()` runs on SIGINT/SIGTERM only, so nothing repaired
- * it. The port was then held by the live winner while the identity named a
- * dead pid, so every later launch read it, decided 'unidentified', and STEPPED
- * PAST the live host to spawn an empty session. Silently, and forever: a
- * Remote Control session in that host could never be reached from the GUI
- * again. The recovery path reintroduced the exact failure class this feature
- * exists to remove.
+ * Published any sooner, two windows opening one project at once (a
+ * double-click on a picker row is enough) both spawn, and the LOSER writes its
+ * token files and its own pid over the winner's before it dies on EADDRINUSE.
+ * The identity then names a dead pid while the live winner holds the port, so
+ * every later launch steps past the live host to an empty session, and a
+ * Remote Control session in it can never be reached from the GUI again.
  */
 let boundPort = null;                 // set only once the bind has succeeded
 
@@ -3392,12 +3320,11 @@ wss.on('error', (err) => {
 // SIGTERM) are this host tidying up after itself. It is false in exactly one
 // case: a bind that failed, where this process never owned the port and the
 // file belongs to whoever did. Deleting it there would make the LIVE host
-// unidentifiable -- Finding 1 from the other direction.
+// unidentifiable.
 //
-// BACKLOG #121: the WHOLE shutdown runs under a watchdog process that ends this host after SHUTDOWN_BOUND_MS whatever a step is
-// doing (host/bounded-shutdown.js). The order is the order it always had: the pty is ended FIRST and the session lock and the
-// identity file are released AFTER it, because both mean "a live claude is in this worktree" (PR #217 Dexter F1, F2). The watchdog's
-// kill makes them stale within the bound.
+// The WHOLE shutdown runs under a watchdog process that ends this host after SHUTDOWN_BOUND_MS whatever a step is doing
+// (host/bounded-shutdown.js). The pty is ended FIRST and the session lock and the identity file are released AFTER it,
+// because both mean "a live claude is in this worktree"; the watchdog's kill makes them stale within the bound.
 function shutdown({ removeIdentity = true } = {}) {
   removeIdentity = removeIdentity && boundPort === PORT;     // #222: a process that never bound the port never deletes the winner's files (a bare SIGTERM of a loser)
   runShutdown({
