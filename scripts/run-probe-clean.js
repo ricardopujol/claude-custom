@@ -4,11 +4,12 @@
  *
  *   node scripts/run-probe-clean.js verify/probe-tray.js [probe args...]
  *
- * A probe started from inside a claude-custom session inherits that session's ELECTRON_RUN_AS_NODE and every CLAUDE_CUSTOM_*
- * (CLAUDE_CUSTOM_PORT, _TOKEN, _PROJECT_STATE, _CWD ...). verify/lib/launch-electron.js strips them for the Electron it starts,
+ * A probe started from inside a claude-custom session inherits that session's ELECTRON_RUN_AS_NODE and its CLAUDE_CUSTOM_*
+ * identity (CLAUDE_CUSTOM_PORT, _TOKEN, _PROJECT_STATE, _CWD ...). verify/lib/launch-electron.js strips them for the Electron it starts,
  * but the probe's OWN node keeps them, and so does every host or helper the probe starts itself. Measured 2026-11-11 (#219):
  * with them inherited, probe-worktree-tabs failed 5 more checks and probe-tab-strip-lanes 3. This runner starts the script with
- * them removed (CLAUDE_CUSTOM_PROBE_VISIBLE, the probe launcher's own switch, is kept), and passes stdio and the exit code through.
+ * the session's own variables removed (DROP below; the switches a person sets on purpose are kept), and passes stdio and the exit
+ * code through.
  *
  * Signals (PR #284 r1, Dexter 2 = Miguel Y5): the runner NEVER cuts the probe's own cleanup short. On Windows `child.kill(sig)` is
  * TerminateProcess for every signal, and the probe shares this console, so a Ctrl+C already reaches it and starts its own SIGINT path
@@ -21,17 +22,26 @@
 const { spawn } = require('child_process');
 const path = require('path');
 
-const KEEP = new Set(['CLAUDE_CUSTOM_PROBE_VISIBLE']);
+const { PER_TAB_KEYS } = require('../host/tab-env');
+
+/*
+ * WHAT goes (PR #284 r1, Dexter 6 = Miguel Y6): a DENY-list of what a claude-custom session hands its shells, never a CLAUDE_CUSTOM_*
+ * wildcard. The wildcard also dropped the switches a person sets ON PURPOSE for a probe run (CLAUDE_CUSTOM_PROBE_REAL_CLAUDE,
+ * _CONPTY, _BIN, _HELPER, _PROBE_DEBUG, _PROBE_VISIBLE, _QUOTA_DIR ...), and the probe then ran its free path and passed "green".
+ * Dropped: ELECTRON_RUN_AS_NODE (the host runs as node), the tab's identity (host/tab-env.js PER_TAB_KEYS: its folder, port, token,
+ * session, project), the session mark (host/pty-env.js), the mod server's port and token (host/host.js), and the probe/launcher
+ * markers a probe window's tabs inherit (_TABS_PROBE, _TABS_PROBE_TOKEN, _ATTACH_ONLY). The names dropped are printed.
+ */
+const DROP = new Set(['ELECTRON_RUN_AS_NODE', ...PER_TAB_KEYS, 'CLAUDE_CUSTOM_SESSION', 'CLAUDE_CUSTOM_MOD_PORT', 'CLAUDE_CUSTOM_MOD_TOKEN',
+  'CLAUDE_CUSTOM_TABS_PROBE', 'CLAUDE_CUSTOM_TABS_PROBE_TOKEN', 'CLAUDE_CUSTOM_ATTACH_ONLY']);
 
 function cleanEnv(env = process.env) {
   const out = {};
-  for (const [k, v] of Object.entries(env)) {
-    if (k === 'ELECTRON_RUN_AS_NODE') continue;
-    if (k.startsWith('CLAUDE_CUSTOM_') && !KEEP.has(k)) continue;
-    out[k] = v;
-  }
+  for (const [k, v] of Object.entries(env)) if (!DROP.has(k)) out[k] = v;
   return out;
 }
+
+const droppedNames = (env = process.env) => Object.keys(env).filter((k) => DROP.has(k)).sort();
 
 // How long the runner waits, after a signal, for the probe to finish its own cleanup before it says so and leaves.
 const WAIT_MS = 120000;
@@ -63,6 +73,8 @@ function main(argv = process.argv.slice(2)) {
     return process.exit(2);
   }
   const [script, ...rest] = argv;
+  const dropped = droppedNames();
+  if (dropped.length) console.error(`[run-probe-clean] not passed to the probe (inherited from the session): ${dropped.join(', ')}`);
   const child = spawn(process.execPath, [path.resolve(script), ...rest], { stdio: 'inherit', env: cleanEnv(), windowsHide: true });
   child.on('error', (err) => { console.error(`[run-probe-clean] could not start ${script}: ${err.message}`); process.exit(1); });
   installSignalPolicy({ child });
@@ -70,4 +82,4 @@ function main(argv = process.argv.slice(2)) {
 
 if (require.main === module) main();
 
-module.exports = { cleanEnv, installSignalPolicy, WAIT_MS };
+module.exports = { cleanEnv, droppedNames, installSignalPolicy, WAIT_MS };

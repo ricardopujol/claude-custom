@@ -1,7 +1,7 @@
 'use strict';
 /**
  * scripts/run-probe-clean.js (#219): a probe started from inside a claude-custom session must not inherit the session's
- * ELECTRON_RUN_AS_NODE or any CLAUDE_CUSTOM_* (with them, probe-worktree-tabs failed 5 more checks and probe-tab-strip-lanes 3).
+ * ELECTRON_RUN_AS_NODE or its CLAUDE_CUSTOM_* identity (with them, probe-worktree-tabs failed 5 more checks and probe-tab-strip-lanes 3).
  */
 const test = require('node:test');
 const assert = require('node:assert');
@@ -11,7 +11,7 @@ const { spawnSync } = require('child_process');
 const { tmpDir } = require('./tmp-dir');
 const { cleanEnv } = require('../scripts/run-probe-clean');
 
-test('cleanEnv drops ELECTRON_RUN_AS_NODE and every CLAUDE_CUSTOM_* but the probe launcher\'s own visible switch', () => {
+test('cleanEnv drops ELECTRON_RUN_AS_NODE and the session\'s CLAUDE_CUSTOM_* identity; the launcher\'s visible switch stays', () => {
   const out = cleanEnv({ PATH: 'p', ELECTRON_RUN_AS_NODE: '1', CLAUDE_CUSTOM_PORT: '7774', CLAUDE_CUSTOM_PROJECT_STATE: 'C:\\dev',
     CLAUDE_CUSTOM_PROBE_VISIBLE: '1', HEAVY_LOCK_HELD: 'x', CLAUDE_CODE_GIT_BASH_PATH: 'g' });
   assert.deepStrictEqual(out, { PATH: 'p', CLAUDE_CUSTOM_PROBE_VISIBLE: '1', HEAVY_LOCK_HELD: 'x', CLAUDE_CODE_GIT_BASH_PATH: 'g' });
@@ -26,7 +26,7 @@ test('the child really runs without them, and its exit code comes back', () => {
   assert.strictEqual(r.status, 3);
   const keys = JSON.parse(r.stdout);
   assert.ok(!keys.includes('ELECTRON_RUN_AS_NODE'));
-  assert.ok(!keys.some((k) => k.startsWith('CLAUDE_CUSTOM_') && k !== 'CLAUDE_CUSTOM_PROBE_VISIBLE'));
+  assert.ok(!keys.includes('CLAUDE_CUSTOM_TOKEN'));
 });
 
 // ---- PR #284 r1 (Dexter 2 = Miguel Y5): on Windows, child.kill('SIGINT') is TerminateProcess ----
@@ -88,4 +88,25 @@ test('Dexter 2: on POSIX, SIGTERM/SIGHUP are forwarded (they reach only the runn
   f.proc.emit('SIGTERM', 'SIGTERM');
   f.proc.emit('SIGHUP', 'SIGHUP');
   assert.deepStrictEqual(f.child.killed, ['SIGTERM', 'SIGHUP']);
+});
+
+// ---- PR #284 r1 (Dexter 6 = Miguel Y6): keep the switches a person sets ON PURPOSE; drop only what a session hands down ----
+test('Dexter 6: the deliberate opt-in switches are kept', () => {
+  const opt = { CLAUDE_CUSTOM_PROBE_REAL_CLAUDE: '1', CLAUDE_CUSTOM_CONPTY: 'builtin', CLAUDE_CUSTOM_BIN: 'C:\stub.cmd',
+    CLAUDE_CUSTOM_HELPER: 'C:\h.exe', CLAUDE_CUSTOM_PROBE_DEBUG: '1', CLAUDE_CUSTOM_PROBE_VISIBLE: '1', CLAUDE_CUSTOM_QUOTA_DIR: 'C:\q' };
+  assert.deepStrictEqual(cleanEnv({ PATH: 'p', ...opt }), { PATH: 'p', ...opt });
+});
+
+test('Dexter 6: every variable a claude-custom session hands its shells is dropped (tab identity, session mark, mod, probe port)', () => {
+  const { PER_TAB_KEYS } = require('../host/tab-env');
+  const session = { ELECTRON_RUN_AS_NODE: '1', CLAUDE_CUSTOM_SESSION: '1', CLAUDE_CUSTOM_MOD_PORT: '9', CLAUDE_CUSTOM_MOD_TOKEN: 't',
+    CLAUDE_CUSTOM_TABS_PROBE: '7790', CLAUDE_CUSTOM_TABS_PROBE_TOKEN: 'x', CLAUDE_CUSTOM_ATTACH_ONLY: '1' };
+  for (const k of PER_TAB_KEYS) session[k] = 'v';
+  assert.deepStrictEqual(cleanEnv({ PATH: 'p', ...session }), { PATH: 'p' });
+});
+
+test('Dexter 6: the names dropped are reported, so a missing switch is never silent', () => {
+  const { droppedNames } = require('../scripts/run-probe-clean');
+  assert.deepStrictEqual(droppedNames({ PATH: 'p', CLAUDE_CUSTOM_PORT: '1', CLAUDE_CUSTOM_BIN: 'b', ELECTRON_RUN_AS_NODE: '1' }),
+    ['CLAUDE_CUSTOM_PORT', 'ELECTRON_RUN_AS_NODE']);
 });
