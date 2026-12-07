@@ -435,3 +435,23 @@ test('#234: with no startTimes handed in, the owner proof asks the patient reade
     require.cache[launcherPath] = saved.cached;
   }
 });
+
+// PR #277 Dexter 1: the launcher's OWN start (the ledger's `launcher.start`) is asked with the retry too, as app/main.js asks its
+// own: a first query that timed out under load must not leave every launch of the next minute with a null launcher start.
+test('Dexter 1: the launcher\'s own start time is read with the retry exec, as the app reads its own', () => {
+  const procStart = require('../host/proc-start');
+  const launcherPath = require.resolve('../verify/lib/launch-electron');
+  const saved = { create: procStart.createSelfStartTime, cached: require.cache[launcherPath] };
+  const seen = [];
+  procStart.createSelfStartTime = (opts) => { seen.push(opts); return async () => '555'; };
+  delete require.cache[launcherPath];
+  try {
+    require('../verify/lib/launch-electron');
+    assert.strictEqual(seen.length, 1);
+    assert.strictEqual(typeof (seen[0] && seen[0].retryExec), 'function');
+    assert.strictEqual(seen[0].retryExec, procStart.retryExec, 'the same longer-budget retry the app uses');
+  } finally {
+    procStart.createSelfStartTime = saved.create;
+    require.cache[launcherPath] = saved.cached;
+  }
+});
