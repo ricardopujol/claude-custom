@@ -1735,7 +1735,7 @@ function onModuleShown(id) {
   if (id === 'preview') renderPreview();
   // Dexter/Miguel, PR #60, F2/I1: EVERY open asks, not just the first one --
   // the host answers cheaply from a fresh cache, and decides freshness itself.
-  if (id === 'models') requestModels(false);
+  if (id === 'models') { requestModels(false); requestCouncil(); }
   if (id === 'vault') { usage('vault:opened'); renderVault(); }
 }
 
@@ -4500,6 +4500,52 @@ if (new URLSearchParams(location.search).get('probe') === '1') {
         b.click();
         return JSON.stringify({ ok: true });
       }
+      // #225 part 2 (verify/probe-council-models.js): the Models tab's council section as drawn, and its controls as a person uses them.
+      case 'councilState': {
+        const t = (id) => { const n = document.getElementById(id); return n ? n.textContent : null; };
+        const send = document.getElementById('council-send');
+        const cat = document.getElementById('model-catalogue');
+        return JSON.stringify({
+          ok: true,
+          scope: typeof window.councilDisplay === 'object' && typeof window.councilDisplay.paintRuns === 'function',
+          shown: document.querySelector('.panel[data-panel="models"]').classList.contains('on'),
+          month: t('council-month'), seatCount: t('council-seat-count'),
+          seats: [...document.querySelectorAll('#council-seats .seat')].map(s => s.textContent),
+          seatsText: t('council-seats'),
+          send: send ? { text: send.textContent, disabled: send.disabled } : null,
+          worst: t('council-worst'), status: t('council-status'),
+          runs: [...document.querySelectorAll('#council-runs details.c-run')].map(d => ({
+            run: d.dataset.run, open: d.open, label: (d.querySelector('.c-label') || {}).textContent,
+            when: (d.querySelector('.c-when') || {}).textContent, cost: (d.querySelector(':scope > summary .c-cost') || {}).textContent,
+            dots: [...d.querySelectorAll(':scope > summary .c-dot')].map(x => x.className.replace('c-dot ', '')),
+            verdict: (d.querySelector('.c-verdict') || {}).textContent,
+            seats: [...d.querySelectorAll('details.c-seat')].map(s => ({ open: s.open, text: s.textContent })),
+            paths: [...d.querySelectorAll('.c-path')].map(p => p.textContent),
+          })),
+          runsText: t('council-runs'),
+          catalogue: cat ? { open: cat.open, title: t('model-catalogue-title') } : null,
+        });
+      }
+      case 'councilDo': {
+        if (a.action === 'type') {
+          const p = document.getElementById('council-prompt');
+          p.value = String(a.text || '');
+          p.dispatchEvent(new Event('input'));
+          return JSON.stringify({ ok: true });
+        }
+        if (a.action === 'send') { document.getElementById('council-send').click(); return JSON.stringify({ ok: true }); }
+        if (a.action === 'openRun' || a.action === 'openSeat') {
+          const runs = [...document.querySelectorAll('#council-runs details.c-run')];
+          const d = runs[a.index || 0];
+          if (!d) return JSON.stringify({ ok: false, error: 'no run ' + (a.index || 0) });
+          const target = a.action === 'openRun' ? d : d.querySelectorAll('details.c-seat')[a.seat || 0];
+          if (!target) return JSON.stringify({ ok: false, error: 'no seat' });
+          target.querySelector(':scope > summary').click();
+          return JSON.stringify({ ok: true });
+        }
+        if (a.action === 'catalogue') { document.querySelector('#model-catalogue > summary').click(); return JSON.stringify({ ok: true }); }
+        return JSON.stringify({ ok: false, error: 'unknown councilDo ' + JSON.stringify(a) });
+      }
       // backlog #51 (verify/probe-wand.js): read the wand and operate its controls as a pointer would.
       case 'wandState': {
         const root = document.getElementById('wand-root');
@@ -7063,6 +7109,109 @@ function wireModelPanel() {
       refreshRequestSeq = requestModels(true);
     });
   }
+  wireCouncil();
+}
+
+// --- the council (#225 part 2, option A) ---------------------------------------------------------------------------
+// The REAL council: council-mcp's seats.toml and the /council skill's saved runs, both read by the host (host/council-seats.js,
+// host/council-runs.js) and re-sent when they change. "Ask all" TYPES `/council <text>` into this tab's session through the panel
+// path (typeCommand, the submit gate decides Enter): Jiandu itself never calls OpenRouter and never spends. app/council-display.js
+// decides every word and number drawn here; unknown cost is "cost unknown", never $0.
+let councilInfo = null;            // the last `council` frame, or null before the first one
+let councilTyping = false;
+
+function requestCouncil() {
+  try { ws.send(JSON.stringify({ type: 'council' })); } catch (e) {}
+}
+
+// PR #279 Miguel F2: one run's answers, asked when its row opens (app/council-display.js paintRuns calls this).
+function requestCouncilRun(key) {
+  try { ws.send(JSON.stringify({ type: 'council-run', key })); } catch (e) {}
+}
+
+function councilSeatList() {
+  return councilInfo && councilInfo.seats && Array.isArray(councilInfo.seats.seats) ? councilInfo.seats.seats : [];
+}
+
+function renderCouncilAsk() {
+  const D = window.councilDisplay;
+  const seats = councilSeatList();
+  const prompt = document.getElementById('council-prompt');
+  const btn = document.getElementById('council-send');
+  const worst = document.getElementById('council-worst');
+  if (!D || !prompt || !btn || !worst) return;
+  const plan = D.askLine(prompt.value);
+  btn.textContent = seats.length ? 'Ask all ' + seats.length : 'Ask all';
+  // F8: a seats file council-mcp refuses is no council to ask
+  btn.disabled = !D.canAsk(councilInfo && councilInfo.seats) || councilTyping || !plan.line;
+  // the question as it will be sent (joined lines, quotes when F7 adds them)
+  // PR #279 Dexter F3/F4: the skill's own cost line (rounded up per seat); no number for a question that names a .md file
+  worst.textContent = D.worstCase(plan.line ? plan.line.slice('/council '.length) : prompt.value, seats).text;
+  worst.title = 'The /council skill\'s cost line for this question: its bytes + the skill\'s system role + 64 tokens in, ' +
+    'each seat\'s max_tokens out, at the prices in seats.toml, each seat rounded up to the cent. ' +
+    'If the skill adds a Context section, its own line before the call is higher.';
+}
+
+function renderCatalogueTitle() {
+  const title = document.getElementById('model-catalogue-title');
+  if (title) title.textContent = 'OpenRouter catalogue' + (catalogue.length ? ' · ' + catalogue.length + ' models' : '');
+}
+
+// PR #279 Miguel F3: only a `council` frame paints the council, and the runs are updated BY KEY (council-display.js
+// paintRuns), so open runs and seats, an answer's scroll and a selection survive every re-read. Every string goes in as text (textContent).
+function renderCouncil() {
+  const D = window.councilDisplay;
+  if (!D) return;
+  const month = document.getElementById('council-month');
+  const count = document.getElementById('council-seat-count');
+  const seats = document.getElementById('council-seats');
+  const runs = document.getElementById('council-runs');
+  if (month) month.textContent = councilInfo ? D.monthLine(councilInfo.month, councilInfo.seats && councilInfo.seats.capUsd, councilInfo) : '';
+  if (count) count.textContent = councilInfo ? '· ' + councilSeatList().length : '';
+  if (seats) D.paintSeats(seats, councilInfo && councilInfo.seats, document);
+  if (runs) D.paintRuns(runs, councilInfo, Date.now(), { doc: document, onOpen: requestCouncilRun });
+  renderCatalogueTitle();
+  renderCouncilAsk();
+}
+
+function showCouncilStatus(text, bad) {
+  const el = document.getElementById('council-status');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('bad', !!bad);
+}
+
+function councilAsk() {
+  const D = window.councilDisplay;
+  const prompt = document.getElementById('council-prompt');
+  if (!D || !prompt || councilTyping) return;
+  if (!councilSeatList().length) { showCouncilStatus('no council seats to ask', true); return; }
+  const plan = D.askLine(prompt.value);
+  if (!plan.line) { showCouncilStatus('not sent: ' + plan.why, true); return; }
+  councilTyping = true;
+  renderCouncilAsk();
+  showCouncilStatus('typing /council into this session…', false);
+  typeCommand(plan.line, (r) => {
+    councilTyping = false;
+    if (r && r.ok && r.submitted !== false) {
+      prompt.value = '';
+      showCouncilStatus('sent to this session' + (plan.quoted ? ' in quotes, so the skill asks it as a question' : '') +
+        ': the /council skill asks the seats; the run appears below when it is saved', false);
+    } else if (r && r.ok) {
+      showCouncilStatus('typed, not sent: ' + ((r.flash) || 'press Enter in the terminal to send it'), false);
+    } else {
+      showCouncilStatus('not sent: ' + ((r && r.reason) || 'the line could not be typed'), true);
+    }
+    renderCouncilAsk();
+  }, undefined, { submit: true });
+}
+
+function wireCouncil() {
+  const prompt = document.getElementById('council-prompt');
+  if (prompt) prompt.addEventListener('input', renderCouncilAsk);
+  const btn = document.getElementById('council-send');
+  if (btn) btn.addEventListener('click', councilAsk);
+  renderCouncil();
 }
 
 // The project HP heart (the test pass rate) left the top bar: BACKLOG #163, Ricardo 2026-11-06 "Remove it". The host still
@@ -9950,6 +10099,19 @@ function handleControl(msg) {
     renderSeats();
     renderProvenance();
     renderModels();
+    renderCatalogueTitle();   // PR #279 Miguel F3: a catalogue reply never repaints the council
+    return;
+  }
+  if (msg.type === 'council') {
+    // #225 part 2: the real seats and the saved runs, on asking and whenever either changes on disk (host/council-runs.js).
+    councilInfo = msg;
+    renderCouncil();
+    return;
+  }
+  if (msg.type === 'council-run') {
+    // PR #279 Miguel F2: one run's answers, for the row that asked (text only, app/council-display.js fillRun).
+    const runs = document.getElementById('council-runs');
+    if (runs && window.councilDisplay) window.councilDisplay.fillRun(runs, msg, document);
     return;
   }
   if (msg.type === 'seats') {
@@ -10108,6 +10270,7 @@ function connect() {
       const seq = requestModels(modelsRefreshPending);
       if (modelsRefreshPending) refreshRequestSeq = seq;
     }
+    if (shownModules.has('models')) requestCouncil();
   };
 
   // Protocol: BINARY frames are raw pty bytes, TEXT frames are control JSON.

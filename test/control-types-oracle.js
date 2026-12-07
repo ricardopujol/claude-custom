@@ -5,6 +5,7 @@
 // Order is pinned on purpose: it is the hello's `controls` order, so a new type goes at the same position here and in host.js.
 module.exports = Object.freeze([
   'resize', 'health', 'input', 'models', 'seat', 'fog', 'drop',
+  'council', 'council-run',
   'lean',
   'bugvault', 'projects', 'open', 'style', 'portrait',
   'loadout-equip', 'loadout-unequip',

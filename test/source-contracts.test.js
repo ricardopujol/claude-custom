@@ -591,6 +591,7 @@ const CLAUDE_FOLDER_ALLOWED = [
   ['host/settings-writer.js', "path.basename(configDir) === '.claude'", 'the default config dir, whose global config .claude.json sits beside it (findUserTheme)'],
   ['host/probe-seams.js', 'not gh / ~/.claude', 'a log message, no path built'],
   ['host/heavy-lock.js', "path.join(os.homedir(), '.claude', 'scripts', 'heavy-lock.ps1')", "Ricardo's own machine-wide script, not CLI state: it stays put when the CLI config dir is relocated"],
+  ['host/council-runs.js', "path.join(home, '.claude', 'council', 'runs')", "the /council skill's saved runs (agent-creator), Ricardo's own folder, not CLI state (#225 part 2)"],
   ['host/kill-switch.js', "path.join(home, '.claude')", "the machine-wide STOP-ALL sentinel, not CLI state: one place every host watches, whatever a host's CLI config dir is"],
 ];
 
@@ -803,6 +804,17 @@ test('Dexter 5: attachIfRunning checks `destroyed` again after its port walk, be
   const at = shell.indexOf('function attachIfRunning(');
   const after = shell.slice(shell.indexOf('await hosts.choosePort(tab)', at));
   assert.match(after.slice(0, after.indexOf('present(tab')), /tab\.closed \|\| tab\.started \|\| tab\.starting \|\| destroyed\) return;/);
+});
+
+// #225 part 2: app/council-display.js is a plain <script> in ONE shared scope; it must add only `councilDisplay` to it.
+test('council-display.js is an IIFE that adds only `councilDisplay` to a shared scope', () => {
+  const vm = require('vm');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'council-display.js'), 'utf8');
+  const ctx = { window: {} };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  assert.deepStrictEqual(Object.keys(ctx.window), ['councilDisplay']);
+  assert.strictEqual(typeof ctx.window.councilDisplay.paintRuns, 'function');
 });
 
 // PR #280 Miguel M1: the probe driver's view of a window reads its five `let`s through getters. test/project-window.test.js proves
