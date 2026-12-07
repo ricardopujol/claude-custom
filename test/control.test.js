@@ -4,7 +4,8 @@ const assert = require('node:assert');
 
 const { validResizeDims, MAX_TERMINAL_DIM } =
   require('../host/control');
-// Classified by the types host.js registers (host/control-registry.js, read by test/host-controls.js).
+// Classified by the oracle's types (test/host-controls.js), which test/control-registry-oracle.test.js proves are the
+// types host.js registers (host/control-registry.js).
 const { parseControlFrame, handleFrame, CONTROL_TYPES } = require('./host-controls');
 
 // --- validResizeDims ---------------------------------------------------------
@@ -217,10 +218,10 @@ test('a style frame is CONTROL, and is never typed into the session', () => {
 test('every type host.js handles is on the control allow-list: one registry, no second list to forget', () => {
   // The general form of the bug above. The allow-list IS the set of registered handlers (host/control-registry.js),
   // so a handled type can no longer be missing from it; this pins that host.js has no other way to handle a type.
-  const { HOST_SRC } = require('./host-controls');
+  const { HOST_SRC, REGISTERED_IN_ORDER } = require('./host-controls');
   assert.doesNotMatch(HOST_SRC, /function dispatchControl\(/);
   assert.doesNotMatch(HOST_SRC, /\bCONTROL_TYPES\b/);
-  assert.ok(CONTROL_TYPES.size > 0, 'found no registered types -- the scan is broken, not the code');
+  assert.ok(REGISTERED_IN_ORDER.length > 0, 'found no registered types -- the scan is broken, not the code');
 });
 
 test('stop and raise frames are control, never typed into the pty', () => {

@@ -3,12 +3,14 @@
 // (host/control-registry.js), so a type can never be allowed without a handler or handled without being allowed.
 // Before this, host/control.js's CONTROL_TYPES and host.js's dispatch if-chain were two lists, and a type on one and
 // not the other typed verbatim JSON into a live session -- twice (#24's `drop`, #29's `bugvault`).
+//
+// PURE tests only: they run in Stryker's command against host/control-registry.js. The tests that read host.js's
+// source (host.js registers exactly the oracle's types) are in test/control-registry-oracle.test.js.
 const test = require('node:test');
 const assert = require('node:assert');
 const { createControlRegistry } = require('../host/control-registry');
 const control = require('../host/control');
 const ORACLE = require('./control-types-oracle');
-const { HOST_SRC, REGISTERED_IN_ORDER } = require('./host-controls');
 
 // --- the registry ---------------------------------------------------------------------------------------------------
 
@@ -111,35 +113,4 @@ test('handleFrame and parseControlFrame refuse to run without a classifier (neve
 
 test('host/control.js no longer holds a list of its own', () => {
   assert.strictEqual(control.CONTROL_TYPES, undefined);
-});
-
-// --- THE ORACLE: host.js registers exactly the old literal list ----------------------------------------------------------
-
-test('ORACLE: host.js registers exactly the types the old CONTROL_TYPES listed, in the same order (the hello keeps it)', () => {
-  assert.deepStrictEqual([...REGISTERED_IN_ORDER], [...ORACLE]);
-});
-
-test('ORACLE: the scan sees every registration -- each is a top-level line with a string-literal type', () => {
-  const code = HOST_SRC.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*$/gm, '');
-  const all = (code.match(/\bcontrols\.register\(/g) || []).length;
-  assert.strictEqual(all, REGISTERED_IN_ORDER.length, 'a register call the scan cannot read (indented, computed type, in a loop)');
-  assert.strictEqual(new Set(REGISTERED_IN_ORDER).size, REGISTERED_IN_ORDER.length, 'no duplicate (the registry would throw at boot)');
-});
-
-test('ORACLE: host.js builds one registry, classifies frames by it and tells the hello its types', () => {
-  assert.strictEqual((HOST_SRC.match(/createControlRegistry\(\)/g) || []).length, 1);
-  assert.match(HOST_SRC, /const controls = createControlRegistry\(\);/);
-  assert.match(HOST_SRC, /controls: controls\.types\(\),/);
-  assert.match(HOST_SRC, /handleFrame\(text, \(msg\) => controls\.dispatch\(msg, ctx\), \(t\) => \{ if \(term\) inputGate\.input\(t\); \}, controls\.isControlType\)/);
-  assert.doesNotMatch(HOST_SRC, /\bCONTROL_TYPES\b/, 'no second list in host.js');
-  assert.doesNotMatch(HOST_SRC, /function dispatchControl\(/, 'the if-chain is gone');
-});
-
-test('ORACLE: the delegated controls\' own type lists are all registered', () => {
-  const { CANVAS_TYPES } = require('../host/canvas-control');
-  const { WAND_TYPES } = require('../host/wand-control');
-  const { CONTROL_TYPE: SCHEDULES_TYPE } = require('../host/schedules-control');
-  for (const t of [...CANVAS_TYPES, ...WAND_TYPES, SCHEDULES_TYPE, 'loadout-equip', 'loadout-unequip']) {
-    assert.ok(REGISTERED_IN_ORDER.includes(t), t);
-  }
 });

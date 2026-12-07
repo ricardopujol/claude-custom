@@ -83,8 +83,8 @@ const REPO_SCANNING = new Set([
   'canvas-mcp-process.test.js',    // #125: spawns the MCP server as a real process and names its script; split out of canvas-mcp.test.js so the in-process tests can be mutated
   'job-guard-process.test.js',     // #127: a real Job Object (real PowerShell, real sleepers, seconds per case); the pure tests are in job-guard.test.js
   // Vladimir P5: the oracle half reads host.js's registrations as source text; it requires canvas-control / wand-control only for
-  // their type lists, which canvas-wiring and wand-wiring pin themselves.
-  'control-registry.test.js',
+  // their type lists, which canvas-wiring and wand-wiring pin themselves. The pure half (control-registry.test.js) IS in the command.
+  'control-registry-oracle.test.js',
 ]);
 
 const testFiles = fs.readdirSync(path.join(ROOT, 'test'))
