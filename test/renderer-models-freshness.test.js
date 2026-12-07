@@ -34,8 +34,13 @@ test('F2/I1: the Models tab asks EVERY time it opens, not only the first time ev
   const body = setTabBody();
   assert.doesNotMatch(body, /id === 'models' && !catalogueMeta/,
     'the tab-open request must not be gated on "never answered before"');
-  assert.match(body, /if \(id === 'models'\) requestModels\(false\);/,
+  // #225 part 2: the same ungated branch also asks for the council seats and saved runs.
+  const branch = body.match(/if \(id === 'models'\) \{([^}]*)\}/);
+  assert.ok(branch, 'onModuleShown must keep one ungated `if (id === \'models\') { ... }` branch');
+  assert.match(branch[1], /(^|[;{\s])requestModels\(false\);/,
     'onModuleShown itself must ask every open -- host/openrouter.js\'s loadCatalogue decides freshness cheaply');
+  assert.match(branch[1], /(^|[;{\s])requestCouncil\(\);/,
+    'the Models tab must ask for the council every time it opens, too');
 });
 
 function onopenBody() {

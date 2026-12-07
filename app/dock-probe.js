@@ -902,6 +902,52 @@ function install() {
         b.click();
         return JSON.stringify({ ok: true });
       }
+      // #225 part 2 (verify/probe-council-models.js): the Models tab's council section as drawn, and its controls as a person uses them.
+      case 'councilState': {
+        const t = (id) => { const n = document.getElementById(id); return n ? n.textContent : null; };
+        const send = document.getElementById('council-send');
+        const cat = document.getElementById('model-catalogue');
+        return JSON.stringify({
+          ok: true,
+          scope: typeof window.councilDisplay === 'object' && typeof window.councilDisplay.paintRuns === 'function',
+          shown: document.querySelector('.panel[data-panel="models"]').classList.contains('on'),
+          month: t('council-month'), seatCount: t('council-seat-count'),
+          seats: [...document.querySelectorAll('#council-seats .seat')].map(s => s.textContent),
+          seatsText: t('council-seats'),
+          send: send ? { text: send.textContent, disabled: send.disabled } : null,
+          worst: t('council-worst'), status: t('council-status'),
+          runs: [...document.querySelectorAll('#council-runs details.c-run')].map(d => ({
+            run: d.dataset.run, open: d.open, label: (d.querySelector('.c-label') || {}).textContent,
+            when: (d.querySelector('.c-when') || {}).textContent, cost: (d.querySelector(':scope > summary .c-cost') || {}).textContent,
+            dots: [...d.querySelectorAll(':scope > summary .c-dot')].map(x => x.className.replace('c-dot ', '')),
+            verdict: (d.querySelector('.c-verdict') || {}).textContent,
+            seats: [...d.querySelectorAll('details.c-seat')].map(s => ({ open: s.open, text: s.textContent })),
+            paths: [...d.querySelectorAll('.c-path')].map(p => p.textContent),
+          })),
+          runsText: t('council-runs'),
+          catalogue: cat ? { open: cat.open, title: t('model-catalogue-title') } : null,
+        });
+      }
+      case 'councilDo': {
+        if (a.action === 'type') {
+          const p = document.getElementById('council-prompt');
+          p.value = String(a.text || '');
+          p.dispatchEvent(new Event('input'));
+          return JSON.stringify({ ok: true });
+        }
+        if (a.action === 'send') { document.getElementById('council-send').click(); return JSON.stringify({ ok: true }); }
+        if (a.action === 'openRun' || a.action === 'openSeat') {
+          const runs = [...document.querySelectorAll('#council-runs details.c-run')];
+          const d = runs[a.index || 0];
+          if (!d) return JSON.stringify({ ok: false, error: 'no run ' + (a.index || 0) });
+          const target = a.action === 'openRun' ? d : d.querySelectorAll('details.c-seat')[a.seat || 0];
+          if (!target) return JSON.stringify({ ok: false, error: 'no seat' });
+          target.querySelector(':scope > summary').click();
+          return JSON.stringify({ ok: true });
+        }
+        if (a.action === 'catalogue') { document.querySelector('#model-catalogue > summary').click(); return JSON.stringify({ ok: true }); }
+        return JSON.stringify({ ok: false, error: 'unknown councilDo ' + JSON.stringify(a) });
+      }
       // backlog #51 (verify/probe-wand.js): read the wand and operate its controls as a pointer would.
       case 'wandState': {
         const root = document.getElementById('wand-root');
