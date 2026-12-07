@@ -22,6 +22,10 @@ function install() {
     dragging: document.body.classList.contains('dock-dragging'),
     ghost: !!document.querySelector('#dock-ghost'),         // made on the fly by the drag, so not a getElementById
   });
+  // The divider the gutter actions press (`a.path`, `a.i`), its centre, and the px a `delta` drag moves it along its own axis.
+  const dividerAt = (a) => [...document.querySelectorAll('#dock > .dgutter')].find(el => el.dataset.path === String(a.path) && Number(el.dataset.i) === a.i);
+  const centre = (el) => { const r = el.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; };
+  const gutterStep = (g, delta) => [g.dataset.dir === 'row' ? delta : 0, g.dataset.dir === 'col' ? delta : 0];
   window.__dockProbe = (req) => {
     const a = (req && req.args) || {};
     switch (req && req.action) {
@@ -266,13 +270,10 @@ function install() {
       })();
       // A divider dragged by `delta` px (synthetic pointer events on the bar), in two steps; `hold` leaves the bar pressed.
       case 'gutter': {
-        const g = [...document.querySelectorAll('#dock > .dgutter')].find(el => el.dataset.path === String(a.path) && Number(el.dataset.i) === a.i);
+        const g = dividerAt(a);
         if (!g) return JSON.stringify({ ok: false, error: 'no such divider' });
-        const r = g.getBoundingClientRect();
-        const x0 = r.left + r.width / 2;
-        const y0 = r.top + r.height / 2;
-        const dx = g.dataset.dir === 'row' ? a.delta : 0;
-        const dy = g.dataset.dir === 'col' ? a.delta : 0;
+        const [x0, y0] = centre(g);
+        const [dx, dy] = gutterStep(g, a.delta);
         g.dispatchEvent(ptr('pointerdown', x0, y0));
         window.dispatchEvent(ptr('pointermove', x0 + dx / 2, y0 + dy / 2));
         window.dispatchEvent(ptr('pointermove', x0 + dx, y0 + dy));
@@ -284,12 +285,10 @@ function install() {
       case 'abortedDrag': {
         const gut = a.kind === 'gutter';
         const el = gut
-          ? [...document.querySelectorAll('#dock > .dgutter')].find(e2 => e2.dataset.path === String(a.path) && Number(e2.dataset.i) === a.i)
+          ? dividerAt(a)
           : document.querySelector(`.zone-tabs button[data-module="${CSS.escape(String(a.id))}"]`);
         if (!el) return JSON.stringify({ ok: false, error: 'no such element' });
-        const r = el.getBoundingClientRect();
-        const x0 = r.left + r.width / 2;
-        const y0 = r.top + r.height / 2;
+        const [x0, y0] = centre(el);
         const step = gut ? (el.dataset.dir === 'row' ? [a.delta, 0] : [0, a.delta]) : [30, 30];
         const snap = () => ({ ...overlayState(), divider: dividerDrag !== null, drawn: dragLayout !== null });
         el.dispatchEvent(ptr('pointerdown', x0, y0));
@@ -303,13 +302,10 @@ function install() {
       // PR #100 Dexter F6: a divider is pressed and moved, ANOTHER window's layout arrives (`pushed`, the same
       // path as the main-process push), then the divider is released.
       case 'gutterRace': {
-        const g = [...document.querySelectorAll('#dock > .dgutter')].find(el => el.dataset.path === String(a.path) && Number(el.dataset.i) === a.i);
+        const g = dividerAt(a);
         if (!g) return JSON.stringify({ ok: false, error: 'no such divider' });
-        const r = g.getBoundingClientRect();
-        const x0 = r.left + r.width / 2;
-        const y0 = r.top + r.height / 2;
-        const dx = g.dataset.dir === 'row' ? a.delta : 0;
-        const dy = g.dataset.dir === 'col' ? a.delta : 0;
+        const [x0, y0] = centre(g);
+        const [dx, dy] = gutterStep(g, a.delta);
         g.dispatchEvent(ptr('pointerdown', x0, y0));
         window.dispatchEvent(ptr('pointermove', x0 + dx, y0 + dy));
         globalLayout = DTm.normalize(a.pushed, MODULE_IDS);
