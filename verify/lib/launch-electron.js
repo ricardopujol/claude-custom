@@ -27,7 +27,9 @@
  */
 const { spawn } = require('child_process');
 const { killPidTree } = require('../../host/kill-tree');
-const { startTimes: realStartTimes, createSelfStartTime } = require('../../host/proc-start');
+// The owner proof reads a launch's start with the PATIENT reader (one retry on the longer budget, BACKLOG #234): under load one
+// plain 5 s query came back empty and the proof killed a healthy Electron mid hand-over. The app's own proof does the same (PR #261).
+const { patientStartTimes: realStartTimes, createSelfStartTime } = require('../../host/proc-start');
 const ledger = require('../../host/pid-ledger');
 const { VISIBLE_VAR } = require('../../host/probe-window');
 const path = require('path');

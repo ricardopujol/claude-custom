@@ -409,3 +409,29 @@ test('#112 M5: lockFor is declared before noteWork and noteChild, its users', ()
   assert.ok(decl < at(/^const noteWork = /m), 'lockFor before noteWork');
   assert.ok(decl < at(/^const noteChild = /m), 'lockFor before noteChild');
 });
+
+// BACKLOG #234: the owner proof read each launch's start with ONE plain query (5 s). Under load it came back empty and the
+// launcher killed a healthy Electron mid hand-over. With no reader handed in, the proof now uses the PATIENT one (one retry on
+// the longer budget), as the app's own owner proof does since PR #261.
+test('#234: with no startTimes handed in, the owner proof asks the patient reader, not the one-shot one', async () => {
+  const procStart = require('../host/proc-start');
+  const launcherPath = require.resolve('../verify/lib/launch-electron');
+  const saved = { startTimes: procStart.startTimes, patientStartTimes: procStart.patientStartTimes, cached: require.cache[launcherPath] };
+  const asked = [];
+  procStart.startTimes = async (pids) => { asked.push('one-shot'); return null; };
+  procStart.patientStartTimes = async (pids) => { asked.push('patient'); return new Map(pids.map(p => [p, '777'])); };
+  delete require.cache[launcherPath];
+  try {
+    const { spawnElectron: fresh } = require('../verify/lib/launch-electron');
+    const f = spawnFakes();
+    const child = fresh('E.exe', [], {}, { spawnFn: f.spawnFn, selfStart: async () => '555', killFn: f.kill,
+      ledgerFile: null, install: false, parentEnv: {}, heavyLock: null });
+    assert.strictEqual(await child.ledgered, true);
+    assert.deepStrictEqual(asked, ['patient']);
+    assert.deepStrictEqual(f.calls.filter(c => c[0] === 'kill'), [], 'a launch the patient reader proved is not killed');
+  } finally {
+    procStart.startTimes = saved.startTimes;
+    procStart.patientStartTimes = saved.patientStartTimes;
+    require.cache[launcherPath] = saved.cached;
+  }
+});
