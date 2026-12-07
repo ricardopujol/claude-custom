@@ -36,12 +36,15 @@ function defaultGit(args, cwd = ROOT) {
 // Repo-relative paths, forward slashes, of every file changed against `base`: the branch's commits, the index, the work tree
 // and untracked files. NUL-separated (-z), so a path git would quote (non-ASCII, PR #277 L4) comes back as it is. Throws a
 // GitError when the base is unknown or any git call fails.
+// A base that starts with "-" is refused before git is asked anything, so no option can reach it; rev-parse runs first and
+// every call ends its options (--end-of-options, or -- before the paths) (PR #277 Dexter 3).
 function changedFiles(base = 'develop', run = defaultGit) {
-  if (run(['rev-parse', '--verify', '--quiet', `${base}^{commit}`]) === null) throw new GitError(`base '${base}' not found`);
+  if (typeof base !== 'string' || !base || base.startsWith('-')) throw new GitError(`'${base}' is not a base (a branch or commit)`);
+  if (run(['rev-parse', '--verify', '--quiet', '--end-of-options', `${base}^{commit}`]) === null) throw new GitError(`base '${base}' not found`);
   const outs = [
-    ['diff', '--name-only', '-z', `${base}...HEAD`],
-    ['diff', '--name-only', '-z', 'HEAD'],
-    ['ls-files', '-z', '--others', '--exclude-standard'],
+    ['diff', '--name-only', '-z', `${base}...HEAD`, '--'],
+    ['diff', '--name-only', '-z', 'HEAD', '--'],
+    ['ls-files', '-z', '--others', '--exclude-standard', '--'],
   ].map((args) => {
     const out = run(args);
     if (typeof out !== 'string') throw new GitError(`git failed: git ${args.join(' ')}`);
@@ -51,32 +54,58 @@ function changedFiles(base = 'develop', run = defaultGit) {
   return [...new Set(names)];
 }
 
-const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const JS = /\.(c|m)?js$/;
 
-// PURE but for `readTest` (a test file's text, by name; only asked about when a helper changed): the test files to run, sorted.
+// Every test/ file, recursively, as a path relative to test/ with forward slashes: the same set the `test/**` glob of
+// `npm test` sees (PR #277 Dexter 4).
+function listTests(dir = path.join(ROOT, 'test')) {
+  return fs.readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter(e => e.isFile())
+    .map(e => path.relative(dir, path.join(e.parentPath || e.path, e.name)).replace(/\\/g, '/'))
+    .sort();
+}
+
+// The relative requires in a test's text, each resolved from the test's own folder, without the extension: 'sub/tmp-dir'.
+function requiredHelpers(testName, text) {
+  const out = new Set();
+  const re = /require\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    out.add(path.posix.normalize(path.posix.join(path.posix.dirname(testName), m[1])).replace(JS, ''));
+  }
+  return out;
+}
+
+// PURE but for `readTest` (a test file's text, by its name relative to test/; only asked when a helper changed): the test
+// files to run, sorted. `testNames` are relative to test/, subfolders included.
 function selectTests(changed, testNames, readTest = () => '') {
   const out = new Set();
   const tests = testNames.filter(n => n.endsWith('.test.js'));
   for (const file of changed) {
     const parts = file.split('/');
     if (parts[0] === 'test') {
-      if (parts.length !== 2) continue;
-      if (file.endsWith('.test.js')) { if (tests.includes(parts[1])) out.add(file); continue; }
-      if (!/\.(c|m)?js$/.test(file)) continue;
-      // A helper (PR #277 L2): the tests that require it, as './tmp-dir' or './tmp-dir.js'.
-      const stem = parts[1].replace(/\.(c|m)?js$/, '');
-      const re = new RegExp(`require\\(\\s*['"]\\./${escapeRe(stem)}(\\.(c|m)?js)?['"]\\s*\\)`);
-      for (const t of tests) { if (re.test(readTest(t))) out.add(`test/${t}`); }
+      const rel = parts.slice(1).join('/');
+      if (file.endsWith('.test.js')) { if (tests.includes(rel)) out.add(file); continue; }
+      if (!JS.test(file)) continue;
+      // A helper (PR #277 L2): the tests whose require leads to it, from their own folder.
+      const helper = rel.replace(JS, '');
+      for (const t of tests) { if (requiredHelpers(t, readTest(t)).has(helper)) out.add(`test/${t}`); }
       continue;
     }
-    if (!SOURCE_DIRS.includes(parts[0]) || !/\.(c|m)?js$/.test(file)) continue;
-    const stem = parts[parts.length - 1].replace(/\.(c|m)?js$/, '').toLowerCase();
+    if (!SOURCE_DIRS.includes(parts[0]) || !JS.test(file)) continue;
+    const stem = parts[parts.length - 1].replace(JS, '').toLowerCase();
     for (const t of tests) {
-      const name = t.toLowerCase();
+      const name = path.posix.basename(t).toLowerCase();
       if (name === `${stem}.test.js` || name.startsWith(`${stem}-`)) out.add(`test/${t}`);
     }
   }
   return [...out].sort();
+}
+
+// A *.test.js inside this checkout's test/ folder (relative to the checkout, or absolute; either slash).
+function isTestFile(f) {
+  if (typeof f !== 'string' || !f.endsWith('.test.js')) return false;
+  const rel = path.relative(path.join(ROOT, 'test'), path.resolve(ROOT, f));
+  return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
 function run(files, { spawn = realSpawn, log = console.error } = {}) {
@@ -99,6 +128,14 @@ async function main(argv, {
   if (argv[0] === '--files') {
     const files = argv.slice(1);
     if (!files.length) { log(USAGE); return 2; }
+    // Only *.test.js under test/ (PR #277 Dexter 2): `node --test host/proc-start.js` loads the module, finds no test and
+    // exits 0, a green run that tested nothing.
+    const notTests = files.filter(f => !isTestFile(f));
+    if (notTests.length) {
+      log(`[test-changed] not a test file (a *.test.js under test/): ${notTests.join(' ')}: nothing was run`);
+      log(USAGE);
+      return 2;
+    }
     return run(files, { spawn, log });
   }
   let changed;
@@ -108,7 +145,7 @@ async function main(argv, {
     log(USAGE);
     return 2;
   }
-  const names = testNames || fs.readdirSync(path.join(ROOT, 'test'));
+  const names = testNames || listTests();
   const files = selectTests(changed, names, readTest);
   if (!files.length) {
     log('[test-changed] no test matches the changed files: nothing to run (the full `npm test` still runs before the PR)');
@@ -117,7 +154,7 @@ async function main(argv, {
   return run(files, { spawn, log });
 }
 
-module.exports = { changedFiles, selectTests, main, GitError };
+module.exports = { changedFiles, selectTests, listTests, main, GitError };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });

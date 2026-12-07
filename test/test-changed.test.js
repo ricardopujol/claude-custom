@@ -29,7 +29,7 @@ test('a test that was deleted is not run; duplicates collapse; the order is sort
 test('changedFiles joins the branch diff, the work tree and untracked files, with forward slashes and no repeats', () => {
   const g = fakeGit(okBase('main', 'host\\a.js\0host/b.js\0', 'host/b.js\0', 'test/new.test.js\0'));
   assert.deepStrictEqual(changedFiles('main', g.run), ['host/a.js', 'host/b.js', 'test/new.test.js']);
-  assert.ok(g.calls.includes('diff --name-only -z main...HEAD'), g.calls.join(' | '));
+  assert.ok(g.calls.includes('diff --name-only -z main...HEAD --'), g.calls.join(' | '));
 });
 
 // ---- PR #277 Miguel M1, L2-L5 ----
@@ -43,10 +43,10 @@ function fakeGit(table) {
   return { run, calls };
 }
 const okBase = (base, diff = '', head = '', untracked = '') => ({
-  [`rev-parse --verify --quiet ${base}^{commit}`]: 'abc\n',
-  [`diff --name-only -z ${base}...HEAD`]: diff,
-  'diff --name-only -z HEAD': head,
-  'ls-files -z --others --exclude-standard': untracked,
+  [`rev-parse --verify --quiet --end-of-options ${base}^{commit}`]: 'abc\n',
+  [`diff --name-only -z ${base}...HEAD --`]: diff,
+  'diff --name-only -z HEAD --': head,
+  'ls-files -z --others --exclude-standard --': untracked,
 });
 
 function fakeSpawn(exitCode) {
@@ -71,7 +71,7 @@ test('M1: a base git does not know is said, and exits 2: never "nothing to run"'
 
 test('M1: a git failure after the base check is an error too (exit 2), not an empty change list', async () => {
   const t = okBase('develop');
-  delete t['ls-files -z --others --exclude-standard'];
+  delete t['ls-files -z --others --exclude-standard --'];
   const logs = [];
   const code = await main([], { git: fakeGit(t).run, spawn: fakeSpawn(0).spawn, log: (s) => logs.push(s), testNames: TESTS });
   assert.strictEqual(code, 2);
@@ -116,4 +116,58 @@ test('L5: with a good base, the changed files pick the tests and nothing else ru
   const code = await main([], { git: fakeGit(okBase('develop', 'host/proc-start.js\0')).run, spawn: s.spawn, log: () => {}, testNames: TESTS });
   assert.strictEqual(code, 0);
   assert.deepStrictEqual(s.calls[0].args.slice(-2), ['test/proc-start-kills.test.js', 'test/proc-start.test.js']);
+});
+
+// ---- PR #277 Dexter 2-4 ----
+test('Dexter 2: test:file runs only *.test.js files under test/; a source file is refused (exit 2), nothing runs', async () => {
+  for (const bad of [['host/proc-start.js'], ['test/tmp-dir.js'], ['test/a.test.js', 'README.md'], ['../other/test/x.test.js']]) {
+    const s = fakeSpawn(0);
+    const logs = [];
+    const code = await main(['--files', ...bad], { git: fakeGit({}).run, spawn: s.spawn, log: (x) => logs.push(x), testNames: TESTS });
+    assert.strictEqual(code, 2, bad.join(' '));
+    assert.match(logs.join('\n'), /not a test file/);
+    assert.strictEqual(s.calls.length, 0);
+  }
+  const s = fakeSpawn(0);
+  const abs = require('path').join(__dirname, 'sub', 'x.test.js');
+  assert.strictEqual(await main(['--files', 'test\\a.test.js', abs], { git: fakeGit({}).run, spawn: s.spawn, log: () => {}, testNames: TESTS }), 0);
+  assert.deepStrictEqual(s.calls[0].args.slice(-2), ['test\\a.test.js', abs]);
+});
+
+test('Dexter 3: a base that starts with "-" is refused before git is asked anything', async () => {
+  const g = fakeGit({});
+  const logs = [];
+  assert.strictEqual(await main(['--output=x'], { git: g.run, spawn: fakeSpawn(0).spawn, log: (x) => logs.push(x), testNames: TESTS }), 2);
+  assert.deepStrictEqual(g.calls, []);
+  assert.match(logs.join('\n'), /not a base/);
+  assert.throws(() => changedFiles('-p', g.run), /not a base/);
+  assert.deepStrictEqual(g.calls, []);
+});
+
+test('Dexter 3: rev-parse runs first and every git call ends its options (--end-of-options, or -- before paths)', () => {
+  const t = {
+    'rev-parse --verify --quiet --end-of-options develop^{commit}': 'abc\n',
+    'diff --name-only -z develop...HEAD --': '',
+    'diff --name-only -z HEAD --': '',
+    'ls-files -z --others --exclude-standard --': '',
+  };
+  const g = fakeGit(t);
+  assert.deepStrictEqual(changedFiles('develop', g.run), []);
+  assert.deepStrictEqual(g.calls, Object.keys(t));
+});
+
+test('Dexter 4: tests in subfolders of test/ are selected, as the test/** glob of npm test runs them', () => {
+  const names = ['proc-start.test.js', 'sub/proc-start-deep.test.js', 'sub/other.test.js'];
+  assert.deepStrictEqual(selectTests(['host/proc-start.js'], names), ['test/proc-start.test.js', 'test/sub/proc-start-deep.test.js']);
+  assert.deepStrictEqual(selectTests(['test/sub/other.test.js'], names), ['test/sub/other.test.js']);
+  // A helper is matched by where the require leads, from the test's own folder.
+  const src = { 'sub/other.test.js': "require('../tmp-dir')", 'proc-start.test.js': "require('./sub/tmp-dir')" };
+  assert.deepStrictEqual(selectTests(['test/tmp-dir.js'], names, (n) => src[n] || ''), ['test/sub/other.test.js']);
+});
+
+test('Dexter 4: the default test list walks test/ recursively, with forward slashes', () => {
+  const { listTests } = require('../scripts/test-changed');
+  const names = listTests();
+  assert.ok(names.includes('test-changed.test.js'));
+  assert.ok(names.every(n => !n.includes('\\')), names.find(n => n.includes('\\')));
 });
