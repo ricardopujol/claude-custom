@@ -12,13 +12,24 @@ const SEATS = [
 ];
 
 test('worstCaseUsd: council-mcp rule -- (UTF-8 bytes + 64) in at the prompt price, max_tokens out, summed over seats', () => {
-  // empty prompt: 64 in. GPT: 64*8 + 8000*40 = 320512 micro; Gemini: 256 + 160000; Grok: 128 + 48000 -> 528896 micro
-  assert.ok(Math.abs(D.worstCaseUsd('', SEATS) - 0.528896) < 1e-12);
-  // the README's figure: about $0.53 for a short prompt
+  // the README's figure: about $0.53 for a short prompt (the system role adds about $0.002)
   assert.strictEqual(D.usd(D.worstCaseUsd('hi', SEATS)), '$0.53');
   // bytes, not characters: 'é' is 2 bytes
   const one = [SEATS[0]];
   assert.ok(Math.abs(D.worstCaseUsd('é', one) - D.worstCaseUsd('ab', one)) < 1e-15);
+});
+
+// PR #279 Miguel F4: the /council skill ALWAYS sends this system role (council-plan.js DEFAULT_SYSTEM), and council-mcp's
+// reservation counts its bytes (server.py estimate_micro). Copied here by value: a change in the skill must show up as a red test.
+const SKILL_SYSTEM = 'You are one seat on an advisory council. Answer independently and concretely; say what you are unsure of.';
+
+test('F4: the worst case counts the skill\'s system role, as council-mcp reserves it', () => {
+  assert.strictEqual(D.SYSTEM_ROLE, SKILL_SYSTEM);
+  const inTok = Buffer.byteLength(SKILL_SYSTEM, 'utf8') + 64;     // empty question
+  const micro = inTok * 8 + 8000 * 40 + inTok * 4 + 8000 * 20 + inTok * 2 + 8000 * 6;
+  assert.ok(Math.abs(D.worstCaseUsd('', SEATS) - micro / 1e6) < 1e-12);
+  const q = 'Postgres or SQLite?';
+  assert.ok(Math.abs(D.worstCaseUsd(q, [SEATS[0]]) - ((Buffer.byteLength(q) + inTok) * 8 + 8000 * 40) / 1e6) < 1e-12);
 });
 
 test('worstCaseUsd: an unpriced seat, or no seats, is UNKNOWN (null), never $0', () => {
@@ -37,7 +48,7 @@ test('usd: null says "cost unknown"; small amounts keep two significant figures'
 });
 
 test('askLine: one line "/council <text>"; line breaks become spaces; empty or backslash-ended is refused', () => {
-  assert.deepStrictEqual(D.askLine('  Postgres or\nSQLite?  '), { line: '/council Postgres or SQLite?', why: null });
+  assert.deepStrictEqual(D.askLine('  Postgres or\nSQLite?  '), { line: '/council Postgres or SQLite?', why: null, quoted: false });
   assert.strictEqual(D.askLine('   ').line, null);
   assert.match(D.askLine('   ').why, /empty/);
   assert.match(D.askLine('trailing \\').why, /backslash/);
@@ -54,15 +65,33 @@ test('askLine: one line "/council <text>"; line breaks become spaces; empty or b
   assert.strictEqual(D.askLine(42).line, null);
 });
 
+test('F7: a question the skill would read as `runs ...` or as a .md path is quoted, so it stays a question', () => {
+  assert.strictEqual(D.askLine('runs').line, '/council "runs"');
+  assert.strictEqual(D.askLine('runs 5').line, '/council "runs 5"');
+  assert.strictEqual(D.askLine('RUNS 20261206-x').line, '/council "RUNS 20261206-x"');
+  assert.strictEqual(D.askLine('C:\\notes\\question.md').line, '/council "C:\\notes\\question.md"');
+  assert.strictEqual(D.askLine('docs/plan.MD').line, '/council "docs/plan.MD"');
+  assert.strictEqual(D.askLine('runsheet or spreadsheet?').line, '/council runsheet or spreadsheet?');
+  assert.strictEqual(D.askLine('what do the runs show?').line, '/council what do the runs show?');
+  assert.strictEqual(D.askLine('is README.md enough?').line, '/council is README.md enough?');
+  assert.strictEqual(D.askLine('runs 5').quoted, true);
+  assert.strictEqual(D.askLine('a question').quoted, false);
+});
+
 test('monthLine: known spend of the cap, labelled "in saved runs"; unknown runs are said, not zeroed', () => {
   assert.strictEqual(D.monthLine({ knownUsd: 0.42, unknown: 0, runs: 2 }, 20), '$0.42 of $20 this month, in saved runs');
   assert.strictEqual(D.monthLine({ knownUsd: 0.42, unknown: 1, runs: 3 }, 20),
     '$0.42 of $20 this month, in saved runs (1 run with cost unknown)');
-  assert.strictEqual(D.monthLine({ knownUsd: 0, unknown: 2, runs: 2 }, 20),
-    '$0.00 of $20 this month, in saved runs (2 runs with cost unknown)');
   // no cap in the config: no "of $..."
   assert.strictEqual(D.monthLine({ knownUsd: 1, unknown: 0, runs: 1 }, null), '$1.00 this month, in saved runs');
   assert.strictEqual(D.monthLine(null, 20), '');
+});
+
+test('F5: when every cost this month is unknown, the line leads with "cost unknown", never "$0.00"', () => {
+  assert.strictEqual(D.monthLine({ knownUsd: 0, unknown: 3, runs: 3 }, 20), 'cost unknown (3 runs) this month, in saved runs');
+  assert.strictEqual(D.monthLine({ knownUsd: 0, unknown: 1, runs: 1 }, null), 'cost unknown (1 run) this month, in saved runs');
+  // no runs at all is a true zero
+  assert.strictEqual(D.monthLine({ knownUsd: 0, unknown: 0, runs: 0 }, 20), '$0.00 of $20 this month, in saved runs');
 });
 
 test('whenText: relative for recent runs, the date for older, honest when unreadable', () => {

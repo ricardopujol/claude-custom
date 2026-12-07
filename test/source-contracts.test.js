@@ -592,7 +592,7 @@ const CLAUDE_FOLDER_ALLOWED = [
   ['host/probe-seams.js', 'not gh / ~/.claude', 'a log message, no path built'],
   ['host/heavy-lock.js', "path.join(os.homedir(), '.claude', 'scripts', 'heavy-lock.ps1')", "Ricardo's own machine-wide script, not CLI state: it stays put when the CLI config dir is relocated"],
   ['host/council-runs.js', "path.join(home, '.claude', 'council', 'runs')", "the /council skill's saved runs (agent-creator), Ricardo's own folder, not CLI state (#225 part 2)"],
-  ['host/kill-switch.js', "path.join(home, '.claude')","the machine-wide STOP-ALL sentinel, not CLI state: one place every host watches, whatever a host's CLI config dir is"],
+  ['host/kill-switch.js', "path.join(home, '.claude')", "the machine-wide STOP-ALL sentinel, not CLI state: one place every host watches, whatever a host's CLI config dir is"],
 ];
 
 function scanDirs() {

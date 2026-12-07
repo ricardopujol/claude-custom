@@ -7138,9 +7138,12 @@ function renderCouncilAsk() {
   if (!D || !prompt || !btn || !worst) return;
   btn.textContent = seats.length ? 'Ask all ' + seats.length : 'Ask all';
   btn.disabled = !seats.length || councilTyping || !D.askLine(prompt.value).line;
-  const w = D.worstCaseUsd(prompt.value, seats);
+  const plan = D.askLine(prompt.value);
+  // the question as it will be sent (joined lines, quotes when F7 adds them)
+  const w = D.worstCaseUsd(plan.line ? plan.line.slice('/council '.length) : prompt.value, seats);
   worst.textContent = seats.length ? (w === null ? 'worst case: cost unknown' : 'worst case ≈ ' + D.usd(w)) : '';
-  worst.title = 'council-mcp\'s own reservation: the prompt\'s bytes + 64 tokens in, each seat\'s max_tokens out, at the prices in seats.toml';
+  worst.title = 'council-mcp\'s reservation for this question: its bytes + the /council skill\'s system role + 64 tokens in, ' +
+    'each seat\'s max_tokens out, at the prices in seats.toml. Context the skill adds to the prompt costs more.';
 }
 
 function renderCouncil() {
@@ -7186,7 +7189,8 @@ function councilAsk() {
     councilTyping = false;
     if (r && r.ok && r.submitted !== false) {
       prompt.value = '';
-      showCouncilStatus('sent to this session: the /council skill asks the seats; the run appears below when it is saved', false);
+      showCouncilStatus('sent to this session' + (plan.quoted ? ' in quotes, so the skill asks it as a question' : '') +
+        ': the /council skill asks the seats; the run appears below when it is saved', false);
     } else if (r && r.ok) {
       showCouncilStatus('typed, not sent: ' + ((r.flash) || 'press Enter in the terminal to send it'), false);
     } else {

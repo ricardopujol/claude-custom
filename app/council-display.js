@@ -17,8 +17,11 @@
 (function (root) {
 
 const OVERHEAD_TOKENS = 64;
+// The system role the /council skill sends with EVERY seat (~/.claude/skills/council/scripts/council-plan.js DEFAULT_SYSTEM).
+// council-mcp's reservation counts its bytes, so the worst case does too (PR #279 Miguel F4).
+const SYSTEM_ROLE = 'You are one seat on an advisory council. Answer independently and concretely; say what you are unsure of.';
 // The typed line stays inside the lengths the read-back is proven on (a panel line is at most 2000 characters).
-const ASK_MAX = 1990;
+const ASK_MAX = 1988;   // + "/council " + two quotes stays under 2000
 // What app/top-bar-display.js's SLASH_COMMAND refuses: C0, DEL and C1. (Line breaks are turned into spaces first.)
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
 
@@ -38,7 +41,7 @@ function utf8Bytes(s) {
 /** USD worst case for one council question, or null when it cannot be known. */
 function worstCaseUsd(text, seats) {
   if (!Array.isArray(seats) || seats.length === 0) return null;
-  const inTokens = utf8Bytes(typeof text === 'string' ? text : '') + OVERHEAD_TOKENS;
+  const inTokens = utf8Bytes(typeof text === 'string' ? text : '') + utf8Bytes(SYSTEM_ROLE) + OVERHEAD_TOKENS;
   let micro = 0;
   for (const s of seats) {
     if (!s || !isNum(s.promptPerM) || !isNum(s.completionPerM) || !isNum(s.maxTokens)) return null;
@@ -65,7 +68,10 @@ function askLine(text) {
   if (t.length > ASK_MAX) return no(`the question is longer than ${ASK_MAX} characters`);
   if (CONTROL.test(t)) return no('the question has a control character, and only plain text can be typed');
   if (t.endsWith('\\')) return no('a question ending in a backslash cannot be typed: the terminal would take the Enter as a new line');
-  return { line: '/council ' + t, why: null };
+  // PR #279 Miguel F7: the skill reads `runs [N | run_id]` as "list runs" and an argument ending in .md as a file to read.
+  // A question that looks like either is sent in double quotes, so the skill asks it instead.
+  const quoted = /^runs(\s|$)/i.test(t) || /\.md$/i.test(t);
+  return { line: '/council ' + (quoted ? '"' + t + '"' : t), why: null, quoted };
 }
 
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
@@ -74,6 +80,9 @@ const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 function monthLine(month, capUsd) {
   if (!month || typeof month !== 'object') return '';
   const known = isNum(month.knownUsd) ? month.knownUsd : 0;
+  const unknownRuns = isNum(month.unknown) ? month.unknown : 0;
+  // PR #279 Miguel F5: nothing known is not $0.00 (the absence-reported-as-zero trap). Wording is Ricardo's (PR open question).
+  if (known === 0 && unknownRuns > 0) return 'cost unknown (' + plural(unknownRuns, 'run', 'runs') + ') this month, in saved runs';
   const cap = isNum(capUsd) ? ' of ' + (Number.isInteger(capUsd) ? '$' + capUsd : usd(capUsd)) : '';
   const unknown = isNum(month.unknown) && month.unknown > 0
     ? ' (' + plural(month.unknown, 'run', 'runs') + ' with cost unknown)' : '';
@@ -183,7 +192,7 @@ function runsHtml(frame, now, open) {
   return out.join('');
 }
 
-const api = { worstCaseUsd, usd, askLine, monthLine, whenText, seatDot, errorText, seatsHtml, runsHtml, ASK_MAX };
+const api = { worstCaseUsd, usd, askLine, monthLine, whenText, seatDot, errorText, seatsHtml, runsHtml, ASK_MAX, SYSTEM_ROLE };
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = api;
