@@ -133,6 +133,8 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null,
 function userStashDir(env = process.env) {
   return path.join(env.LOCALAPPDATA || os.tmpdir(), 'claude-custom', 'probe-stash');
 }
+// The stash holds each guarded file WHOLE, base64 (Miguel S8): settings.json can carry `env` with tokens, so it lives in the same
+// per-user trust domain as the files themselves, and it is deleted as soon as a restore puts every file back.
 const stashFileOf = (stashDir, pid = process.pid) => path.join(stashDir, `settings-stash-${pid}.json`);
 const STASH_FILE_RE = /^settings-stash(-\d+)?\.json$/;   // the per-run name, and the one-file name of the first version
 

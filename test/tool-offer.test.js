@@ -39,3 +39,8 @@ test('nothing to read is an empty map, never a throw', () => {
   assert.strictEqual(offeredTools([null, {}, { tools: null, messages: null }]).size, 0);
   assert.strictEqual(offeredTools(undefined).size, 0);
 });
+
+test('S6 (PR #284 r1): a tools or messages field that is not a list is ignored, never a throw', () => {
+  assert.doesNotThrow(() => offeredTools([{ tools: 5, messages: 7 }, { tools: { name: 'x' }, messages: 'text' }]));
+  assert.strictEqual(offeredTools([{ tools: 5 }]).size, 0);
+});

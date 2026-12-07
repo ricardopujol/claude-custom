@@ -19,7 +19,7 @@ const resultText = (c) => (Array.isArray(c.content) ? c.content.map((x) => (x &&
 /** The ids of the ToolSearch calls the assistant made in a request's history. */
 function toolSearchIds(messages) {
   const ids = new Set();
-  for (const m of messages || []) {
+  for (const m of Array.isArray(messages) ? messages : []) {
     if (m && m.role === 'assistant' && Array.isArray(m.content)) {
       for (const c of m.content) if (c && c.type === 'tool_use' && c.name === 'ToolSearch') ids.add(c.id);
     }
@@ -31,11 +31,11 @@ function offeredTools(requests) {
   const out = new Map();
   for (const b of requests || []) {
     if (!b || typeof b !== 'object') continue;
-    for (const t of b.tools || []) {
+    for (const t of Array.isArray(b.tools) ? b.tools : []) {
       if (t && typeof t.name === 'string' && !out.has(t.name)) out.set(t.name, { description: String(t.description || ''), via: 'tools' });
     }
     const ids = toolSearchIds(b.messages);
-    for (const m of b.messages || []) {
+    for (const m of Array.isArray(b.messages) ? b.messages : []) {
       if (!m || m.role !== 'user' || !Array.isArray(m.content)) continue;
       for (const c of m.content) {
         if (!c || c.type !== 'tool_result' || !ids.has(c.tool_use_id)) continue;
