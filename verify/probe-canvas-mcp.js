@@ -8,8 +8,11 @@
  * with exactly the arguments the host builds (host/settings-writer.js buildClaudeArgs, the real function) against a FAKE
  * /v1/messages endpoint, in a THROWAWAY CLAUDE_CONFIG_DIR that already has a user MCP server of its own, and checks:
  *
- *   1  the CLI lists mcp__canvas__canvas_render and mcp__canvas__canvas_list_artifacts in its request, AND the user's own server's tool
- *      (so --mcp-config ADDED to the user's servers, which probe-mcp-config.js could not show: its config had none)
+ *   1  the CLI offers mcp__canvas__canvas_render and mcp__canvas__canvas_list_artifacts, AND the user's own server's tool
+ *      (so --mcp-config ADDED to the user's servers, which probe-mcp-config.js could not show: its config had none). "Offers"
+ *      = in a request's tools list OR loaded through ToolSearch: since CLI ~2.1.33x MCP tools are DEFERRED (#188, measured
+ *      2026-12-06 on 2.1.337: the first request lists ToolSearch and no mcp__ tool), so the fake model calls ToolSearch first,
+ *      as a real model would (verify/lib/tool-offer.js)
  *   2  the descriptions the model is shown are the ones the server sends, including "only when the user asks"
  *   3  a tool call the fake model makes (canvas_render with a page) is run by the real CLI through the server: the page lands in
  *      <state>/canvas/_project-<hash>/index.html (the project's page the pointer file names, #175), the CLI's second request carries the
@@ -41,6 +44,8 @@ const check = (label, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}
 const SID = 'probe-canvas-mcp-session';
 const PAGE = '_project-0123456789abcdef';               // #175: the project's page key the host's pointer carries
 const HTML = '<h1 id="probe">hello from the model</h1>';
+const { offeredTools, toolSearchIds } = require('./lib/tool-offer');
+const WANTED = ['mcp__canvas__canvas_render', 'mcp__canvas__canvas_list_artifacts', 'mcp__userfake__user_tool'];
 
 // A user MCP server, so we can see the panel's is ADDED to it.
 const USER_SERVER = `'use strict';
@@ -81,9 +86,24 @@ async function runCli({ base, enabled, script }) {
       s('message_start', { type: 'message_start', message: msg });
       const lastUser = body && Array.isArray(body.messages) ? body.messages[body.messages.length - 1] : null;
       const hasResult = lastUser && Array.isArray(lastUser.content) && lastUser.content.some(c => c.type === 'tool_result');
-      const callNo = body && Array.isArray(body.messages) ? body.messages.flatMap(m => (m.role === 'user' && Array.isArray(m.content) ? m.content : [])).filter(c => c.type === 'tool_result').length : 0;
+      // Only the canvas calls count (ids toolu_c<N>); the ToolSearch call below has its own id.
+      const callNo = body && Array.isArray(body.messages) ? body.messages.flatMap(m => (m.role === 'user' && Array.isArray(m.content) ? m.content : []))
+        .filter(c => c.type === 'tool_result' && /^toolu_c\d+$/.test(c.tool_use_id)).length : 0;
       const tools = (body && body.tools || []).map(t => t.name);
-      const planned = tools.includes('mcp__canvas__canvas_render')
+      // #188, measured 2026-12-06 (CLI 2.1.337): MCP tools are DEFERRED. The first request lists ToolSearch and no mcp__ tool,
+      // not even the user's own server's, so the fake model loads them the way a real one would: one ToolSearch call naming them.
+      const searched = toolSearchIds(body && body.messages).size > 0;
+      if (!searched && tools.includes('ToolSearch') && !tools.includes('mcp__canvas__canvas_render')) {
+        s('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_ts', name: 'ToolSearch', input: {} } });
+        s('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta',
+          partial_json: JSON.stringify({ query: `select:${WANTED.join(',')}`, max_results: 10 }) } });
+        s('content_block_stop', { type: 'content_block_stop', index: 0 });
+        s('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } });
+        s('message_stop', { type: 'message_stop' }); res.end();
+        return;
+      }
+      const offered = offeredTools(requests);
+      const planned = offered.has('mcp__canvas__canvas_render')
         ? [['mcp__canvas__canvas_render', { html: HTML }], ['mcp__canvas__canvas_list_artifacts', {}]] : [];
       if (!hasResult && !planned.length) {
         s('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
@@ -92,7 +112,7 @@ async function runCli({ base, enabled, script }) {
         s('message_delta', { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } });
       } else if (callNo < planned.length) {
         const [name, input] = planned[callNo];
-        s('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: `toolu_${callNo}`, name, input: {} } });
+        s('content_block_start', { type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: `toolu_c${callNo}`, name, input: {} } });
         s('content_block_delta', { type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) } });
         s('content_block_stop', { type: 'content_block_stop', index: 0 });
         s('message_delta', { type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 1 } });
@@ -113,7 +133,11 @@ async function runCli({ base, enabled, script }) {
   Object.assign(env, { ANTHROPIC_BASE_URL: `http://127.0.0.1:${server.address().port}`, ANTHROPIC_AUTH_TOKEN: 'x', CLAUDE_CONFIG_DIR: config, DISABLE_AUTOUPDATER: '1', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' });
   // exactly what the host passes: buildClaudeArgs, the real function, with the settings file left out (no hook helper here)
   const canvasMcp = enabled ? { nodePath: nodePath, scriptPath: script, root: state, pointerFile } : null;
-  const args = [...buildClaudeArgs({ helperExists: false, canvasMcp }), '-p', 'show me something', '--model', 'haiku'];
+  // helperExists: true with NO settingsFile: since PR #125 (Dexter #8, 09f9d604) the panel's --mcp-config is only added when the hook
+  // helper exists, and with helperExists: false the argv had no --mcp-config at all, so every canvas check failed whatever the CLI did
+  // (#188; measured 2026-12-06: the user's own server loaded through ToolSearch, the canvas server was never there). No settingsFile
+  // keeps --settings out, as before; the session id comes from the pointer file this probe writes.
+  const args = [...buildClaudeArgs({ helperExists: true, canvasMcp }), '-p', 'show me something', '--model', 'haiku'];
   const child = spawn(claudeBin, args, { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });
   noteChild(child);   // the lock's work record: a live child keeps this probe a live holder (BACKLOG #112)
   const started = Date.now();
@@ -129,16 +153,20 @@ async function runCli({ base, enabled, script }) {
   try {
     check('the setting is ON by default (so the injection below is what a session gets)', canvasMcpEnabled({ env: {}, stateDir: path.join(base, 'none') }) === true);
     const on = await runCli({ base: path.join(base, 'on'), enabled: true, script });
-    const first = on.requests.find(b => b && (b.tools || []).length > 5) || {};
-    const toolList = (first.tools || []);
-    const names = toolList.map(t => t.name);
+    if (process.argv[2]) fs.writeFileSync(process.argv[2], JSON.stringify({ code: on.code, out: on.out, requests: on.requests }, null, 1));   // node verify/probe-canvas-mcp.js <dump.json>: every request the CLI sent
+    // #188: offered = in a request's tools list OR loaded through ToolSearch (MCP tools are deferred since CLI ~2.1.33x).
+    const offered = offeredTools(on.requests);
+    const names = [...offered.keys()];
+    const via = (n) => (offered.has(n) ? offered.get(n).via : 'not offered');
+    console.log(`      offered via: canvas_render ${via('mcp__canvas__canvas_render')}, user_tool ${via('mcp__userfake__user_tool')}`);
     check('1: the CLI offers mcp__canvas__canvas_render and mcp__canvas__canvas_list_artifacts', names.includes('mcp__canvas__canvas_render') && names.includes('mcp__canvas__canvas_list_artifacts'), JSON.stringify(names.filter(n => n.startsWith('mcp__'))));
     check('1: ...and the user\'s own server\'s tool too: --mcp-config ADDED, it did not replace', names.includes('mcp__userfake__user_tool'), JSON.stringify(names.filter(n => n.startsWith('mcp__'))));
-    const render = toolList.find(t => t.name === 'mcp__canvas__canvas_render');
+    const render = offered.has('mcp__canvas__canvas_render') ? offered.get('mcp__canvas__canvas_render') : null;
     check('2: the model is shown the description that says the panel changes only when the user asks', !!render && /ONLY when the user asks/.test(render.description) && /claudePanel\.send/.test(render.description) && /fetch\(/.test(render.description), render ? render.description.slice(0, 120) : 'no tool');
     const page = path.join(on.state, 'canvas', PAGE, 'index.html');
     check('3: the real CLI ran canvas_render through the server: the page is on disk in the project\'s page folder the pointer names (#175)', fs.existsSync(page) && fs.readFileSync(page, 'utf8') === '<h1 id="probe">hello from the model</h1>', fs.existsSync(page) ? fs.readFileSync(page, 'utf8') : 'no file');
-    check('3: ...and no temp file is left behind', fs.readdirSync(path.join(on.state, 'canvas', PAGE)).every(f => !f.endsWith('.tmp')), JSON.stringify(fs.readdirSync(path.join(on.state, 'canvas', PAGE))));
+    check('3: ...and no temp file is left behind', fs.existsSync(path.join(on.state, 'canvas', PAGE)) && fs.readdirSync(path.join(on.state, 'canvas', PAGE)).every(f => !f.endsWith('.tmp')),
+      fs.existsSync(path.join(on.state, 'canvas', PAGE)) ? JSON.stringify(fs.readdirSync(path.join(on.state, 'canvas', PAGE))) : 'no page folder');
     const results = on.requests.filter(Boolean).flatMap(b => (b.messages || []).flatMap(m => (Array.isArray(m.content) ? m.content : []).filter(c => c.type === 'tool_result')));
     const texts = results.map(r => (Array.isArray(r.content) ? r.content.map(c => c.text).join('') : String(r.content)));
     check('3: the tool\'s answer reached the model ("Rendered N bytes")', texts.some(t => new RegExp('Rendered ' + Buffer.byteLength(HTML) + ' bytes').test(t)), JSON.stringify(texts).slice(0, 300));
@@ -146,12 +174,12 @@ async function runCli({ base, enabled, script }) {
     const cfgAfter = JSON.parse(on.claudeJson);
     check('5: nothing about the panel was written to the throwaway .claude.json: its MCP servers are still only the user own', JSON.stringify(Object.keys(cfgAfter.mcpServers || {})) === '["userfake"]' && !on.claudeJson.includes('canvas-mcp.js'), JSON.stringify(Object.keys(cfgAfter.mcpServers || {})));
     check('the argv had no --strict-mcp-config', !on.args.includes('--strict-mcp-config'));
+    check('the argv carried the panel\'s --mcp-config (PR #125 gates it on the hook helper; #188)', on.args.includes('--mcp-config'), JSON.stringify(on.args));
     if (process.env.PROBE_DEBUG) console.log(JSON.stringify(on.requests.map(b => b ? { tools: (b.tools || []).length, msgs: (b.messages || []).map(m => m.role + ':' + (Array.isArray(m.content) ? m.content.map(c => c.type).join('+') : 'text')) } : null)));
     check('the CLI exited cleanly', on.code === 0, `exit ${on.code} after ${on.ms} ms: ${on.out.slice(0, 200)}`);
 
     const off = await runCli({ base: path.join(base, 'off'), enabled: false, script });
-    const firstOff = off.requests.find(b => b && (b.tools || []).length > 5) || {};
-    const offNames = (firstOff.tools || []).map(t => t.name);
+    const offNames = [...offeredTools(off.requests).keys()];
     check('6: with the panel off, no canvas tool is offered (and the user\'s own still is)', !offNames.some(n => n.startsWith('mcp__canvas__')) && offNames.includes('mcp__userfake__user_tool'), JSON.stringify(offNames.filter(n => n.startsWith('mcp__'))));
   } finally {
     try { fs.rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* temp */ }
