@@ -79,9 +79,10 @@ function dropSidecars(file) {
  * stays beside it for a person to judge), or 'none' (no leftover).
  */
 function recoverLeftover(file) {
-  const hasAside = fs.existsSync(asideOf(file));
-  if (!hasAside && !fs.existsSync(absentOf(file))) return 'none';
-  const original = hasAside ? fs.readFileSync(asideOf(file)) : null;
+  // readOrAbsent, never fs.existsSync (PR #284 r2, Miguel R2-1): existsSync reads an EPERM/EBUSY as false, so a held leftover was
+  // "none" and the durableSnapshot that follows wrote the clobbered file over the only copy of the original. Now that error throws.
+  const original = readOrAbsent(asideOf(file));
+  if (original === null && readOrAbsent(absentOf(file)) === null) return 'none';
   const now = readOrAbsent(file);
   if (sameBytes(original, now)) { dropSidecars(file); return 'unchanged'; }
   const wrote = readWrote(file);

@@ -103,6 +103,47 @@ test('B1 twin: an EBUSY at snapshotFile time throws instead of recording "absent
   assert.strictEqual(fs.readFileSync(file, 'utf8'), 'BELT');
 });
 
+// ---- PR #284 r2 (Miguel R2-1): recoverLeftover read its leftovers with fs.existsSync, which turns EPERM/EBUSY into false ----
+// A leftover .probe-orig held by a scanner then read as "none", and the durableSnapshot that follows wrote the clobbered file over
+// the only copy of the original. The stub makes the leftover unreadable the way Node's fs does: readFileSync throws the code, and
+// existsSync (which swallows every error) says false. Only tmp files are touched.
+function holdFile(target, code) {
+  const realRead = fs.readFileSync;
+  const realExists = fs.existsSync;
+  const held = (p) => typeof p === 'string' && path.resolve(p) === path.resolve(target);
+  fs.readFileSync = function stubbed(p, ...rest) {
+    if (held(p)) throw Object.assign(new Error(`${code}: stubbed read of ${p}`), { code });
+    return realRead.call(this, p, ...rest);
+  };
+  fs.existsSync = function stubbedExists(p) { return held(p) ? false : realExists.call(this, p); };
+  return () => { fs.readFileSync = realRead; fs.existsSync = realExists; };
+}
+
+test('Miguel R2-1: an EPERM on a leftover .probe-orig throws; it is never "none", and the only copy of the original survives', () => {
+  const dir = tmpDir('cc-durable-snap-');
+  const file = path.join(dir, 'chrome-global.json');
+  fs.writeFileSync(file, 'ORIGINAL');
+  const snap = durableSnapshot(file);
+  snap.write(Buffer.from('PROBE'));   // then a hard kill: no restore
+  const undo = holdFile(asideOf(file), 'EPERM');
+  try { assert.throws(() => recoverLeftover(file), /EPERM/); } finally { undo(); }
+  assert.strictEqual(fs.readFileSync(asideOf(file), 'utf8'), 'ORIGINAL', 'the copy is untouched');
+  assert.strictEqual(recoverLeftover(file), 'restored', 'once the hold is gone, recovery puts the original back');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+});
+
+test('Miguel R2-1: an EBUSY on a leftover .probe-absent marker throws instead of reading as "none"', () => {
+  const dir = tmpDir('cc-durable-snap-');
+  const file = path.join(dir, 'layout-global.json');
+  const snap = durableSnapshot(file);
+  snap.write(Buffer.from('PROBE'));   // then a hard kill: no restore
+  const undo = holdFile(absentOf(file), 'EBUSY');
+  try { assert.throws(() => recoverLeftover(file), /EBUSY/); } finally { undo(); }
+  assert.ok(fs.existsSync(absentOf(file)), 'the marker is untouched');
+  assert.strictEqual(recoverLeftover(file), 'removed');
+  assert.strictEqual(fs.existsSync(file), false);
+});
+
 test('Miguel Y4: durableSnapshot of a file whose folder does not exist yet is "absent", not an ENOENT throw', () => {
   const dir = tmpDir('cc-durable-snap-');
   const file = path.join(dir, '.harness', 'state', 'layout-global.json');
