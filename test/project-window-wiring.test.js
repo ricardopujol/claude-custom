@@ -215,12 +215,11 @@ test('seam guard: `launchWindow` is named only where the launch itself is the po
   // ...and registerIpc names it ONLY in the vault probe
   const ipc = bodyAt(MAIN, MAIN.search(/function registerIpc\(/));
   assert.strictEqual((ipc.match(/\blaunchWindow\b/g) || []).length, 1);
-  // PR #256 Miguel B2: registerIpc runs BEFORE startProject makes the launch window's record, so reading it here is null. It is read at call time, inside the timer.
+  // PR #256 Miguel B2: registerIpc runs BEFORE startProject makes the launch window's record, so reading it here is null. It is read at call time,
+  // inside the timer: main hands app/main-probes.js startVaultProbe a GETTER, and the probe calls it when the timer fires (behaviour, a missing
+  // record said and not thrown included: test/main-probes.test.js).
   const probe = ipc.slice(ipc.search(/process\.env\.CLAUDE_CUSTOM_VAULT_PROBE\) \{/));
-  const timer = probe.search(/setTimeout\(\(\) => \{/);
-  const read = probe.search(/projectRecords\.secretsOf\(launchWindow\)/);
-  assert.ok(timer !== -1 && read > timer, 'the launch window\'s secret service is read inside the timer, after startProject made the record');
-  assert.match(probe, /if \(secrets === null\) \{ console\.log\('\[vault-probe\] no secret service/, 'and a missing record is said, not thrown');
+  assert.match(probe, /startVaultProbe\(\{[^\n]*secretsOf: \(\) => projectRecords\.secretsOf\(launchWindow\)/, 'the launch window\'s secret service is handed as a getter, not read at registration');
 });
 
 test('seam guard: no handler reaches a per-project record except through the owner (secretsOf(viewOwner(..)) / scopeFor(viewOwner, ..) / windowUnits via the resolvers)', () => {
@@ -276,7 +275,7 @@ test('the project window is made after every app-wide constant it is handed (a c
   assert.ok(MAIN.indexOf('function makeWindow(cwd, { launch, attachPort })') > made, 'the window maker is declared after the services it is handed');
   assert.ok(MAIN.indexOf('const lifecycle = createProjectLifecycle({') > made, 'and the only caller of makeWindow is the lifecycle, made after them');
   for (const dep of ['const stopHostByPid = ', 'const toasts = ', 'const canvasAsks = ', 'const canvasProbeResolve = ', 'const probeConfirms = ', 'const logShellError = ',
-    'const stripFileFor = ', 'const ownStartTime = ', 'const INSTALL_DIR = ', 'const uiStore = ', 'const usageCounters = ']) {
+    "require('./main-probes')", 'const ownStartTime = ', 'const INSTALL_DIR = ', 'const uiStore = ', 'const usageCounters = ']) {
     const at = MAIN.indexOf(dep);
     assert.ok(at !== -1 && at < made, `${dep.trim()} must be declared before the window is made`);
   }
