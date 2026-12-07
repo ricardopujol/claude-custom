@@ -1044,8 +1044,8 @@ function handleDrop(msg, ws) {
 // (extension, size, path safety) and the copy itself both live in
 // host/portrait-upload.js, tested in isolation; this is only the wiring.
 //
-// BROADCAST, like the drop note above and the seat result below it in
-// dispatchControl -- two windows on one project share a roster, and one of
+// BROADCAST, like the drop note above and the `seat` control handler's
+// result -- two windows on one project share a roster, and one of
 // them silently disagreeing about whose upload just landed, or why one was
 // refused, is worse than a redraw.
 // What the Style tab's "Default agent picture" row shows: set or not, never
@@ -2569,7 +2569,7 @@ refreshAgentStats().then((stats) => {
 // same reasoning as usage/agentStats above -- a Models tab opened moments
 // after launch should find a cache already fresh rather than starting a
 // network round trip itself. NOT broadcast: nothing needs the catalogue until
-// a client asks for it (the 'models' branch), so this only needs to have
+// a client asks for it (the `models` control handler), so this only needs to have
 // WRITTEN the cache by then, which currentCatalogue()'s own writeCache does.
 // Swallowed on failure exactly like its siblings -- offline at launch is not
 // fatal, `loadCatalogue` already reports it as `stale`/`error` to whichever
