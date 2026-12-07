@@ -256,7 +256,12 @@ test('startProbeServer on a busy port logs the error and does not throw (#231 P1
   const server = track(startProbeServer({ port: busy.address().port, token: TOKEN, lineMax: 4096, windowApi: () => null, appApi: {}, log }));
   t.after(() => closeServer(server));
   // The event, not a sleep: the module's own 'error' listener was added first, so it has run when this one fires.
-  await new Promise((resolve) => server.once('error', resolve));
+  // Bounded (the test's own 5 s timeout is the backstop): a regression that never errors fails here with a clear message, never hangs.
+  let timer;
+  await Promise.race([
+    new Promise((resolve) => server.once('error', resolve)),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('no error event within 3 s on a busy port')), 3000); }),
+  ]).finally(() => clearTimeout(timer));
   assert.strictEqual(log.errors.length, 1);
   assert.match(log.errors[0], /probe driver/);
 });
