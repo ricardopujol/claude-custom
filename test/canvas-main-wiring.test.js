@@ -81,7 +81,11 @@ test('an address the panel asks to open goes to the real browser through openInB
 
 
 test("a panel made for a tab asks main whether that tab is the selected one, so it never starts visible over another tab (PR #122 Dexter F4)", () => {
-  assert.match(CODE, /isOwnerVisible: \(owner\) => \{ const sel = selectedView\(\); return !!sel && sel\.webContents === owner; \},/);
+  // El Gordo 12: one childViewHost, spread into both Claude's panel and the Preview
+  const host = CODE.slice(CODE.indexOf('const childViewHost = {'), CODE.indexOf('const canvasViews = createCanvasViews({'));
+  assert.match(host, /isOwnerVisible: \(owner\) => \{ const sel = selectedView\(\); return !!sel && sel\.webContents === owner; \},/);
+  assert.match(CODE, /const canvasViews = createCanvasViews\(\{[^}]*\.\.\.childViewHost,/);
+  assert.match(CODE, /const previewViews = createPreviewViews\(\{[^}]*\.\.\.childViewHost,/);
 });
 
 test("the broker's transport is its own pinned one, never the engine's: main must not hand it net.fetch, session.fetch or the global fetch (PR #122 Dexter F6 / F10)", () => {

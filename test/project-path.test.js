@@ -272,3 +272,28 @@ test('an absent path falls back to the product name rather than to blank', () =>
 test('a UNC share keeps a usable name', () => {
   assert.strictEqual(projectLabel('\\\\server\\share\\project'), 'project');
 });
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivors PP1-PP3) ----------------------------------------------------------------------------
+
+test('#231 PP1: a whitespace-only path is absent (null), never a key for the working folder', () => {
+  const { normalizeProjectPath } = require('../host/project-path');
+  assert.strictEqual(normalizeProjectPath('   '), null);
+  assert.strictEqual(normalizeProjectPath(''), null);
+  assert.strictEqual(normalizeProjectPath(42), null);
+});
+
+test('#231 PP2: two absent paths are not "the same"', () => {
+  assert.strictEqual(samePath(null, null), false);
+  assert.strictEqual(samePath('', '   '), false);
+  assert.strictEqual(samePath(null, 'C:\\a'), false);
+  assert.strictEqual(samePath('C:\\a', undefined), false);
+});
+
+test('#231 PP3: exact keys and labels', () => {
+  const { normalizeProjectPath } = require('../host/project-path');
+  if (process.platform === 'win32') {
+    assert.strictEqual(normalizeProjectPath('C:\\cc-nosuch-pp3\\b'), 'c:/cc-nosuch-pp3/b');
+    assert.strictEqual(normalizeProjectPath('C:\\'), 'c:');
+  }
+  assert.strictEqual(projectLabel('  C:\\a\\proj  '), 'proj');
+});
