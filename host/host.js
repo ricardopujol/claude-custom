@@ -125,6 +125,7 @@ const { createDriftGit } = require('./drift-git');
 const { readDocsDir } = require('./drift-docs-fs');
 const { milestoneFor, nextMilestone, progressTo, describeSpend,
         createAnnouncer } = require('./milestones');
+const { createHeldEvents } = require('./held-events');
 const { detectRunner, parseResults, healthFrom } = require('./health');
 const { createCappedBuffer } = require('./capped-buffer');
 const { readFog } = require('./fog');
@@ -828,11 +829,18 @@ let lastUsage = null;
 // file, and deleting the real high-water mark left every test green.
 const announcer = createAnnouncer();
 
-// A crossing that happened while nothing was attached. The pty deliberately
-// outlives the window, so a milestone reached during a detached session was
-// broadcast to an empty client set and lost forever.
-let pendingMilestone = null;
-let pendingQuotaWarning = null;
+// A crossing that happened while nothing was attached is held for the next
+// window (host/held-events.js). The pty deliberately outlives the window, so a
+// milestone reached during a detached session was broadcast to an empty client
+// set and lost forever. "Listening" means at least one OPEN client, not merely
+// a non-empty set: a socket that is CLOSING is still in `clients` (it is
+// removed on 'close'), so size alone said "someone is listening" while
+// sendControl skipped it -- dropping the event rather than holding it.
+const heldEvents = createHeldEvents({
+  kinds: ['milestone', 'quotaWarning'],
+  listening: () => [...clients].some(ws => ws.readyState === ws.OPEN),
+  broadcast: (message) => broadcastControl(message),
+});
 // Folders this session has already granted via /add-dir. In memory only: the
 // grant lives in the running `claude` process, so it dies with the process and
 // must not outlive it in a file that would re-grant on the next boot.
@@ -902,18 +910,7 @@ function checkMilestone(usage) {
   if (!hit) return;
 
   console.log('[host] milestone      :', hit.name, hit.icon);
-  const message = { type: 'milestone', milestone: hit, total };
-
-  // At least one OPEN client, not merely a non-empty set: a socket that is
-  // CLOSING is still in `clients` (it is removed on 'close'), so size alone
-  // said "someone is listening" while sendControl skipped it -- dropping the
-  // milestone rather than holding it, which is the loss this guard prevents.
-  const listening = [...clients].some(ws => ws.readyState === ws.OPEN);
-  if (!listening) {
-    pendingMilestone = message;
-    return;
-  }
-  broadcastControl(message);
+  heldEvents.holdOrBroadcast('milestone', { type: 'milestone', milestone: hit, total });
 }
 
 // How much of the Max plan is left. A NETWORK read, unlike everything else on
@@ -941,16 +938,9 @@ function checkQuotaWarning(quota) {
   if (!hit) return;
 
   console.log('[host] quota warning  :', hit.text);
-  const message = { type: 'quotaWarning', warning: hit };
-  // Held when nothing is attached, for the same reason a milestone is: the pty
-  // outlives the window, so the crossing can easily happen with no observer --
-  // and "you are at 95%" is worth more on attach than lost.
-  const listening = [...clients].some(ws => ws.readyState === ws.OPEN);
-  if (!listening) {
-    pendingQuotaWarning = message;
-    return;
-  }
-  broadcastControl(message);
+  // Held when nothing is attached, like a milestone: "you are at 95%" is worth
+  // more on attach than lost.
+  heldEvents.holdOrBroadcast('quotaWarning', { type: 'quotaWarning', warning: hit });
 }
 
 // Files dropped on the window. Types their paths into the prompt and, for a
@@ -2792,28 +2782,9 @@ wss.on('connection', (ws, req) => {
       .catch(() => { /* the next attach will carry it */ });
   }
 
-  // A milestone reached while nothing was attached is delivered now rather than
-  // lost: the pty outlives the window by design, so the crossing can easily
-  // happen with no observer.
-  if (!oneShot && pendingMilestone && ws.readyState === ws.OPEN) {
-    try {
-      ws.send(JSON.stringify(pendingMilestone));
-      // Cleared only on a SUCCESSFUL send. Clearing outside the try discarded
-      // the held milestone when the send threw -- losing it for the same reason
-      // holding it exists to prevent.
-      pendingMilestone = null;
-    } catch { /* keep it for the next client to attach */ }
-  }
-
-  // A quota threshold crossed while nothing was attached, delivered now for the
-  // same reason: "you are at 95% of your 5-hour window" is worth more late than
-  // never, and the pty runs on whether a window is open or not.
-  if (!oneShot && pendingQuotaWarning && ws.readyState === ws.OPEN) {
-    try {
-      ws.send(JSON.stringify(pendingQuotaWarning));
-      pendingQuotaWarning = null;      // cleared only on a SUCCESSFUL send
-    } catch { /* keep it for the next client to attach */ }
-  }
+  // A milestone or quota warning reached while nothing was attached is
+  // delivered now rather than lost; never to a one-shot control client.
+  heldEvents.deliverTo(ws, { oneShot });
 
   // A client that attached before the first quota read landed would otherwise
   // sit on "reading…" until the next poll a minute later.

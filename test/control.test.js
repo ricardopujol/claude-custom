@@ -330,8 +330,12 @@ test('Dexter F8: host.js holds the milestone and the quota warning for a WINDOW,
   const host = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
   assert.match(host, /wss\.on\('connection', \(ws, req\) => \{/);
   assert.match(host, /const oneShot = isControlClient\(req && req\.url\);/);
-  assert.match(host, /if \(!oneShot && pendingMilestone && ws\.readyState === ws\.OPEN\)/);
-  assert.match(host, /if \(!oneShot && pendingQuotaWarning && ws\.readyState === ws\.OPEN\)/);
+  // host/held-events.js refuses a one-shot client and a socket that is not open (test/held-events.test.js); host.js must
+  // hand it the oneShot verdict and route both events through it.
+  assert.match(host, /heldEvents\.deliverTo\(ws, \{ oneShot \}\);/);
+  assert.match(host, /kinds: \['milestone', 'quotaWarning'\]/);
+  assert.match(host, /heldEvents\.holdOrBroadcast\('milestone', \{ type: 'milestone',/);
+  assert.match(host, /heldEvents\.holdOrBroadcast\('quotaWarning', \{ type: 'quotaWarning',/);
 });
 
 test('a program-status frame is control, never typed into the pty (OSC 7501, BACKLOG #116)', () => {
