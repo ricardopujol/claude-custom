@@ -96,7 +96,7 @@ test('#231 D5: a path with a space is typed in double quotes, followed by one sp
 });
 
 // D6: the \?\UNC\ form grants the folder on the share it names, in either case of "UNC".
-test('#231 D6: \\?\UNC\srv\share\p\f.txt grants \\srv\share\p (UNC in any case)', () => {
+test('#231 D6: an extended-length UNC path grants the folder on the share it names (UNC in any case)', () => {
   for (const unc of ['UNC', 'unc']) {
     const plan = planDrop({ entries: [at(BS + BS + '?' + BS + w(unc, 'srv', 'share', 'p', 'f.txt'))], cwd: CWD, home: w('C:', 'Users', 'r') });
     assert.deepStrictEqual(plan.dirsToAdd, [BS + BS + w('srv', 'share', 'p')], unc);
@@ -115,7 +115,7 @@ test('#231 D7: normSlashes, canon, isInside and isRootish edges', () => {
   assert.strictEqual(isRootish('//nas//public'), true);
 });
 
-test('#231 D7: C:\Windows.old is not C:\Windows, and an already-granted folder is matched after a trim', () => {
+test('#231 D7: Windows.old is not Windows, and an already-granted folder is matched after a trim', () => {
   assert.deepStrictEqual(planDrop({ entries: [at(w('C:', 'Windows.old', 'f.txt'))], cwd: CWD }).dirsToAdd, [w('C:', 'Windows.old')]);
   assert.deepStrictEqual(planDrop({ entries: [at(w('C:', 'data', 'a', 'f.txt'))], cwd: CWD, alreadyGranted: [' ' + w('C:', 'data', 'a') + ' '] }).dirsToAdd, []);
 });
