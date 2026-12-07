@@ -14,7 +14,7 @@
  */
 const fs = require('fs');
 const path = require('path');
-const { readOrAbsent, rmIfThere } = require('./safe-fs');
+const { readOrAbsent, rmIfThere, writeAtomic } = require('./safe-fs');
 
 // null = the file did not exist. ONLY ENOENT means that: any other read error (EPERM, EBUSY ...) throws, so the probe stops before it
 // changes anything (PR #284 r1, Miguel B1 / Dexter 5: "absent" made restore delete a file that was there).
@@ -26,13 +26,7 @@ function snapshotFile(file) {
     restore() {
       if (restored) return true;
       try {
-        if (original === null) {
-          try { fs.unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
-        } else {
-          const tmp = `${file}.restore${process.pid}`;
-          fs.writeFileSync(tmp, original);
-          fs.renameSync(tmp, file);
-        }
+        if (original === null) rmIfThere(file); else writeAtomic(file, original);
         restored = true;
         return true;
       } catch {
@@ -58,12 +52,6 @@ function snapshotFile(file) {
 const asideOf = (file) => `${file}.probe-orig`;
 const absentOf = (file) => `${file}.probe-absent`;
 const wroteOf = (file) => `${file}.probe-wrote`;
-
-function writeAtomic(file, bytes) {
-  const tmp = `${file}.restore${process.pid}`;
-  fs.writeFileSync(tmp, bytes);
-  fs.renameSync(tmp, file);
-}
 
 const sameBytes = (a, b) => (a === null ? b === null : (b !== null && a.equals(b)));
 

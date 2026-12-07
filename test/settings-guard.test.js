@@ -324,3 +324,30 @@ test('Dexter 4: a guarded file that no longer parses, or was deleted, is not "th
   assert.strictEqual(fs.readFileSync(broken, 'utf8'), '{ half');
   assert.ok(!fs.existsSync(gone));
 });
+
+// ---- PR #284 r1 (Dexter 10): a symlinked settings file stays a link; the bytes go to its target ----
+test('Dexter 10: restore writes THROUGH a symlink; the link itself is kept', (t) => {
+  const dir = tmpDir('cc-guard-');
+  const target = path.join(dir, 'dotfiles-settings.json');
+  const link = path.join(dir, 'settings.json');
+  fs.writeFileSync(target, '{"model":"opus"}');
+  try { fs.symlinkSync(target, link, 'file'); } catch (err) { t.skip(`symlinks not permitted here (${err.code})`); return; }
+  const guard = createSettingsGuard([link]);
+  fs.writeFileSync(link, '{"model":"sonnet"}');                       // the CLI writes through the link
+  assert.deepStrictEqual(guard.restore(), [link]);
+  assert.ok(fs.lstatSync(link).isSymbolicLink(), 'the link is still a link');
+  assert.strictEqual(fs.readFileSync(target, 'utf8'), '{"model":"opus"}', 'the target holds the original');
+});
+
+// ---- PR #284 r1 (Miguel S5): one writeAtomic, which never leaves its temp file behind ----
+test('S5: a write that fails leaves no temp file beside the target (durableSnapshot restore onto a folder)', () => {
+  const { durableSnapshot } = require('../verify/lib/file-snapshot');
+  const dir = tmpDir('cc-guard-');
+  const file = path.join(dir, 'layout-global.json');
+  fs.writeFileSync(file, 'ORIGINAL');
+  const snap = durableSnapshot(file);
+  fs.unlinkSync(file); fs.mkdirSync(file);                             // the rename onto it can only fail
+  assert.strictEqual(snap.restore(), false);
+  const left = fs.readdirSync(dir).filter((n) => /\.tmp$|\.restore\d+$/.test(n));
+  assert.deepStrictEqual(left, [], 'no temp file is left');
+});

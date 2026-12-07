@@ -29,20 +29,9 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { isDeepStrictEqual } = require('util');
-const { readOrAbsent, rmIfThere } = require('./safe-fs');
+const { readOrAbsent, rmIfThere, writeAtomic } = require('./safe-fs');
 
 const STASH_NAME = 'settings-stash.json';
-
-function writeAtomic(file, bytes) {
-  const tmp = `${file}.restore${process.pid}`;
-  try {
-    fs.writeFileSync(tmp, bytes);
-    fs.renameSync(tmp, file);
-  } catch (err) {
-    try { fs.unlinkSync(tmp); } catch { /* never made */ }
-    throw err;
-  }
-}
 
 // Only ENOENT is "absent"; any other read error throws (PR #284 r1 B1: an EPERM read as absent made restore delete the real file).
 const readOrNull = readOrAbsent;
