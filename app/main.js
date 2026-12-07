@@ -2,7 +2,7 @@
 /**
  * claude-custom :: Electron main  -- the app-wide half of the tab shell
  *
- * One Electron process per install (single-instance PR 3), any number of project windows (PR 2). A launch first runs the APP LOCK
+ * One Electron process per install, any number of project windows. A launch first runs the APP LOCK
  * (host/app-claim.js over `<state>\app.json` and the app pipe; on/off and where is host/app-lock-config.js, NOT Electron's
  * requestSingleInstanceLock, which is per user-data folder and would hand a test build's launch to the daily app): a running Jiandu of this
  * install gets the folder and this launch ends; else this process becomes it. Every open (that handoff, the tray, the ▾ menu, the probe
@@ -18,7 +18,7 @@
  * naming "the" window), the UI store, the tray (it sums and lists every window), the Resources service and sampler (over every window),
  * the per-project records (secrets, layout: app/project-records.js) and units (lean, indexing overlay), startProject (open a project in
  * this process), the launch order in whenReady and the quit handlers. The decisions themselves are pure and tested elsewhere
- * (host/tab-lifecycle.js, app/tab-model.js, app/tab-shell.js).
+ * (host/tab-lifecycle.js, app/tab-model.js, app/tab-shell.js). The headless-verification code is app/main-probes.js.
  */
 
 const { app, BrowserWindow, WebContentsView, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, safeStorage, session, shell, powerMonitor, webContents } = require('electron');
@@ -170,13 +170,10 @@ const homePaths = createHomePaths({ projectOf, exists: (p) => fs.existsSync(p) }
 const homeRecord = createHomeRecord({ store: uiStore, projectOf: homePaths.projectOf, log: (l) => console.log(l) });
 const readDim = () => sanitizeDim((uiStore.read(UI_KEY, {}) || {}).unfocusedDim);
 
-// An explicit CLAUDE_CUSTOM_PORT is honoured exactly and never stepped: someone
-// who names a port means that port, and quietly moving them to another one would
-// be the same class of silent substitution this whole change removes.
-// PARSED STRICTLY. Dexter F10: `Number(x) || null` turns CLAUDE_CUSTOM_PORT=7742x
-// into NaN into null, and the port is then DERIVED with no message -- which is
-// the silent substitution the comment above says this whole change removes.
-// `=0` was swallowed the same way and `=0x1e1a` was accepted as 7706.
+// An explicit CLAUDE_CUSTOM_PORT is honoured exactly and never stepped: someone who names a port means that port, and quietly
+// moving them to another one is a silent substitution.
+// PARSED STRICTLY: anything but a whole number in 1-65535 (`7742x`, `0`, `0x1e1a`) is refused with a message, never read as
+// "no port" and then derived.
 function explicitPort() {
   const raw = process.env.CLAUDE_CUSTOM_PORT;
   if (raw === undefined || raw === '') return null;
@@ -889,9 +886,7 @@ function registerIpc() {
   ipcMain.on('attention', (event, surfaces) => {
     if (!isTabView(event.sender) || !surfaces) return;
     const owner = viewOwner(event.sender);
-    // Logged even when nothing is shown. "Suppressed because you are looking at
-    // it" and "never arrived" are the same silence otherwise, and telling those
-    // two apart is what took two wrong diagnoses to learn.
+    // Logged even when nothing is shown: "suppressed because you are looking at it" and "never arrived" are the same silence otherwise.
     if (!surfaces.toast) console.log(`[main] attention: suppressed (focused=${owner.focused})`);
     if (surfaces.toast && Notification.isSupported()) {
       // The click goes to the tab that raised it, and to the window; the holder keeps the toast alive until then.
@@ -924,11 +919,8 @@ function registerIpc() {
 
   // The lock. Same `fromWindow` gate as everything above it: a handler that
   // answers anyone is not a boundary.
-  // `hasKey: true` as well as `locked: true`, and `count: null`. An unauthorized
-  // sender must get the shape that draws as LOCKED and reveals nothing --
-  // `hasKey: false` with `locked: true` was already safe, but it says "locked
-  // vault with no key", which is not a state that exists. Now this default and
-  // the service's (secret-service.js, Dexter F6 / Miguel A2) are the same object.
+  // An unauthorized sender gets the shape that draws as LOCKED and reveals nothing: `hasKey: true, locked: true, count: null`
+  // ("locked with no key" is not a state that exists), the same default as the service's own (app/secret-service.js).
   ipcMain.handle('secrets:lockState', (e) => {
     const s = secretsFor(e);
     return s !== null ? s.lockState() : { hasKey: true, locked: true, count: null };

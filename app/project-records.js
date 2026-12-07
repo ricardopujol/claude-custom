@@ -44,15 +44,9 @@ function secretsMaker({ vaultFile, crypto, clipboard }) {
       scopes: [PROJECT_ROOT, LAUNCH_CWD].filter((p) => !samePath(p, STATE_ROOT)),
       // DELIBERATELY NOT WRAPPED IN try/catch, and that rests on an invariant:
       // `createVault` CONSTRUCTS FOR ANY BYTES ON DISK, reporting the vault as
-      // healthy or damaged rather than throwing.
-      //
-      // Miguel asked for this line, and the history is why. When `load()` threw on
-      // a malformed lock record, this call took the whole window down with it --
-      // no panel, no damage message, no melt button (Dexter G3). Wrapping it here
-      // would have been worse: a window whose vault panel is silently dead is the
-      // class this repo has already paid for four times (careerDisplay,
-      // quotaDisplay, isPanelToggle, `.vault-row`). So the throw was removed
-      // instead of the crash being caught.
+      // healthy or damaged rather than throwing. A throw here takes the whole window
+      // down (no panel, no damage message, no melt button); catching it would give a
+      // window whose vault panel is silently dead. So `load()` never throws.
       //
       // The invariant is pinned as a RULE, not by example, in
       // test/vault-damaged-path.test.js -- eighteen adversarial byte shapes
