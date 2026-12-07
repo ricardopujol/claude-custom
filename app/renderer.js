@@ -3737,7 +3737,7 @@ if (new URLSearchParams(location.search).get('probe') === '1') {
       case 'focusMode': applyFocusMode(a.on === true); break;      // probe: the real focus-mode path (the rails are display:none, then drawn again)
       case 'leanClass': document.body.classList.toggle('lean', a.on === true); renderLayout(); break;      // probe: lean's display:none on the rails, and its resume draw
       case 'uiFont': takeFontSettings({ ...(fontSettings || {}), uiFont: a.name }); break;      // probe: a different Interface font, not saved
-      case 'foldAll': case 'toggleAll': toggleAllZones(); break;
+      case 'foldAll': toggleAllZones(); break;
       case 'dropOwn': dropOwnLayout({ makeGlobal: a.makeGlobal === true }); break;
       // A tab dragged to `to` ({ x, y } relative to #dock) by synthetic pointer events: down on the tab, two moves,
       // then what the overlay shows MID-drag, then the release (or Escape when `escape`).
@@ -5050,22 +5050,6 @@ if (new URLSearchParams(location.search).get('probe') === '1') {
         fire(cell, 'drop');
         return JSON.stringify({ ok: true, fileDropOverlayShown: overlay });
       }
-      // PR #82 Dexter F2 / Miguel B1: half a secret typed, then every kind of
-      // passive redraw. Focus must still be in the secret field after each.
-      case 'secretRedraw': return new Promise((resolve) => {
-        const field = document.getElementById('vault-secret');
-        field.focus();
-        const after = [document.activeElement && document.activeElement.id];   // [0]: did it take focus at all
-        renderLayout();
-        after.push(document.activeElement && document.activeElement.id);
-        applyLayoutOverride(ownLayout);
-        after.push(document.activeElement && document.activeElement.id);
-        window.dispatchEvent(new Event('resize'));
-        setTimeout(() => {
-          after.push(document.activeElement && document.activeElement.id);
-          resolve(JSON.stringify({ ok: true, focusable: field.offsetParent !== null, shown: [...shownModules], after }));
-        }, 150);
-      });
       // PR #102 Miguel Y4: the vault's NEW-secret field as it is now. `reveal` clicks its show/hide button as a
       // pointer would; `type` focuses it and puts dummy text in it (never a real secret). Reports what is on screen.
       case 'secretField': {
@@ -5269,24 +5253,6 @@ if (new URLSearchParams(location.search).get('probe') === '1') {
           return JSON.stringify({ ok: true });
         }
         return JSON.stringify({ ok: false, error: 'unknown shortcutsDo op' });
-      }
-      case 'measure': {
-        // #9: does each showing panel's content reach the bottom of its zone?
-        const out = {};
-        for (const p of document.querySelectorAll('.zone-panels > .panel.on')) {
-          const kids = [...p.children].filter(c => getComputedStyle(c).display !== 'none');
-          // The panel's own bottom padding is spacing, not blank space.
-          const pad = parseFloat(getComputedStyle(p).paddingBottom) || 0;
-          out[p.dataset.panel] = {
-            holderBottom: p.parentElement.getBoundingClientRect().bottom - pad,
-            contentBottom: Math.max(...kids.map(c => c.getBoundingClientRect().bottom)),
-            // Diagnostics for a FAIL: who ends lowest, and the panel itself.
-            last: (kids.reduce((a, c) => (!a || c.getBoundingClientRect().bottom > a.getBoundingClientRect().bottom ? c : a), null) || {}).id || null,
-            panelBottom: p.getBoundingClientRect().bottom,
-            scrollTop: p.scrollTop,
-          };
-        }
-        return JSON.stringify({ ok: true, panels: out });
       }
       default: return JSON.stringify({ ok: false, error: 'unknown action' });
     }
