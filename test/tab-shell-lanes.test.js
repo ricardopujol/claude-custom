@@ -12,6 +12,7 @@ const os = require('os');
 
 const { createShell } = require('../app/tab-shell');
 const { normPath } = require('../host/project-layout');
+const tabLanesApi = require('../app/tab-lanes');
 
 const ROOT = path.join(os.tmpdir(), 'cc-tabshell-lanes');
 const wt = (name) => path.join(ROOT, name);
@@ -36,7 +37,7 @@ function memoryLayout(seed = { order: [], closed: [] }) {
   return l;
 }
 
-function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, markers = {}, laneHosts } = {}) {
+function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, markers = {}, laneHosts, briefs } = {}) {
   const h = {
     running: { ...running }, spawns: [], controls: [], looks: [], logs: [], listText: list, markers: { ...markers }, clock: 1_000_000_000, layout, confirm: true,
   };
@@ -77,6 +78,7 @@ function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, mark
   if (laneHosts) deps.hosts.laneHosts = laneHosts;
   if (layout) deps.layout = layout;
   if (occupancy) deps.occupancy = occupancy;
+  if (briefs) deps.briefs = briefs;
   h.shell = createShell(deps);
   h.endSession = (name) => { for (const [p, cwd] of Object.entries(h.running)) if (normPath(cwd) === key(name)) delete h.running[p]; };
   return h;
@@ -140,6 +142,50 @@ test('a merged lane with no session is a Merged row; once its session is running
   await flush();
   assert.deepStrictEqual(menuKeys(h, 'merged'), []);
   assert.strictEqual(h.shell.snapshot().strip.find(e => e.key === key('feat-a')).badge, 'merged');
+});
+
+test('#210 A: the shell asks the brief reader about a merged lane: no brief is unlisted, a brief is "merged, more work"', async () => {
+  const asked = [];
+  const has = { 'feat/a': false, 'feat/b': true };
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a', [key('feat-b')]: 'feat/b' },
+    briefs: { has: (branch, folder) => { asked.push([branch, normPath(folder)]); return has[branch]; } },
+  });
+  assert.deepStrictEqual(menuKeys(h, 'merged'), [key('feat-b')]);
+  assert.strictEqual(h.shell.snapshot().lanes.merged[0].state, 'merged, more work');
+  assert.ok(!menuKeys(h, 'notStarted').includes(key('feat-a')), 'feat-a is listed nowhere');
+  assert.deepStrictEqual(h.shell.lanesMenu([]).map(r => r.label), ['Not started', 'feat/c', 'Merged', 'feat/b']);
+  assert.ok(asked.some(([b, f]) => b === 'feat/a' && f === key('feat-a')), 'asked with the branch and its folder');
+  assert.ok(!asked.some(([b]) => b === 'feat/c'), 'a lane that is not merged is never asked about');
+});
+
+test('#210 A: a brief reader that throws or answers junk says "not known": the merged lane stays listed', async () => {
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a', [key('feat-b')]: 'feat/b' },
+    briefs: { has: (branch) => { if (branch === 'feat/a') throw new Error('disk'); return 'yes'; } },
+  });
+  assert.deepStrictEqual(menuKeys(h, 'merged'), [key('feat-a'), key('feat-b')]);
+  assert.deepStrictEqual(h.shell.snapshot().lanes.merged.map(r => r.state), ['merged', 'merged']);
+});
+
+test('PR #276 Miguel L3: the brief reader is asked once per merged lane per git refresh, not on every model() / publish', async () => {
+  const asked = [];
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a' },
+    briefs: { has: (branch) => { asked.push(branch); return false; } },
+  });
+  const afterOpen = asked.length;
+  assert.ok(afterOpen >= 1, 'asked at least once');
+  for (let i = 0; i < 5; i++) { h.shell.snapshot(); h.shell.lanesMenu([]); }
+  assert.strictEqual(asked.length, afterOpen, 'snapshots and menus read the cached answer: no disk work');
+  await h.shell.poll();
+  await flush();
+  assert.ok(asked.length > afterOpen, 'a git refresh asks again (a brief written or removed since is seen)');
+});
+
+test('PR #276 Miguel L2: tab-lanes exports its merged phases, frozen (tab-shell reads them; test/source-contracts.test.js pins that)', () => {
+  assert.deepStrictEqual(tabLanesApi.MERGED_PHASES, ['finishing', 'kept']);
+  assert.ok(Object.isFrozen(tabLanesApi.MERGED_PHASES), 'nobody can add a phase to it by accident');
 });
 
 test('Ctrl+Tab steps through the tabs you can see, and never starts a lane that is only a menu row', async () => {

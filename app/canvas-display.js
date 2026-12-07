@@ -61,8 +61,9 @@ function cleanShelf(list) {
 }
 
 /**
- * A `canvas` frame (or the hello's payload). A refusal (`ok:false`) carries the true state and a reason. A new session is an
- * empty panel. A frame carrying html that is not the signature we already know is a stale answer and changes nothing.
+ * A `canvas` frame (or the hello's payload). A refusal (`ok:false`) carries the true state and a reason. A new session starts the
+ * panel's own state over (its shelf is the session's); the page is the project's (#175), so it is asked for again and comes straight
+ * back. A frame carrying html that is not the signature we already know is a stale answer and changes nothing.
  */
 function withFrame(state, frame) {
   if (!isPayload(frame)) return state;

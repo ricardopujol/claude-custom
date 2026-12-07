@@ -2,12 +2,13 @@
 /**
  * Where Claude's panel lives on disk (BACKLOG #71, documentation/DESIGN_LIVE_PANEL.md call 1).
  *
- *   <state>/canvas/<cli-session-id>/index.html   the page Claude wrote (at most 1 MB)
- *   <state>/canvas/<cli-session-id>/hosts.json   the hosts the person approved / denied for THIS panel
- *   <state>/canvas/<cli-session-id>/shelf.json   the artifact shelf (host/canvas-shelf.js)
+ *   <state>/canvas/_project-<hash>/index.html    the page Claude wrote (at most 1 MB), the PROJECT's (BACKLOG #175)
+ *   <state>/canvas/<cli-session-id>/hosts.json   the hosts the person approved / denied in one session (PR #276 H1)
+ *   <state>/canvas/<cli-session-id>/shelf.json   the artifact shelf of one session (host/canvas-shelf.js)
  *
- * Keyed by the CLI's session id, so `--resume` brings the panel back and a new session starts empty. The id comes from a
- * hook payload and goes into a path, so it is checked first: a plain token, never a separator or a dot-segment.
+ * The page is keyed by the project (develop and every lane share it; last writer wins). The host answers and the shelf are keyed
+ * by the CLI's session id, so `--resume` brings them back and a new session starts empty. The id comes from a hook payload and goes into a path, so it
+ * is checked first: a plain token, never a separator or a dot-segment. Pages written per session before #175 are not moved.
  *
  * `index.html` is written by Claude's MCP tool (host/canvas-mcp.js, atomically) and read here with a size cap: a page over
  * 1 MB is REPORTED (its size, never its content) and the panel says so. A missing file is "empty", not an error.
@@ -17,6 +18,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { renameWithRetry } = require('./atomic-write');
 const { hostOrigin } = require('./canvas-origin');
+const { normPath } = require('./project-layout');
 
 const MAX_HTML_BYTES = 1024 * 1024;
 const MAX_HOSTS = 100;
@@ -28,6 +30,26 @@ const validSessionId = (id) => typeof id === 'string' && SESSION_ID.test(id);
 function panelDir(root, id) {
   if (typeof root !== 'string' || !root || !validSessionId(id)) return null;
   return path.join(root, 'canvas', id);
+}
+
+// BACKLOG #175 (Ricardo, 2026-11-06 "Per project"): the PAGE is stored per project (host answers stay per session: PR #276 H1), so develop and every lane
+// of it share one page (last writer wins). The key is a hash of the project folder as host/project-layout.js normPath spells it (case,
+// trailing separator and junctions folded), so one folder is one page however it is spelled. It starts with `_`, which a session id
+// never does (SESSION_ID), so a page folder and a session folder can never be the same folder.
+const PAGE_KEY = /^_project-[0-9a-f]{16}$/;
+const validPageKey = (k) => typeof k === 'string' && PAGE_KEY.test(k);
+
+/** The page key of a project folder, or null for no folder. */
+function projectPageKey(projectRoot) {
+  const key = typeof projectRoot === 'string' && projectRoot ? normPath(projectRoot) : null;
+  if (!key) return null;
+  return `_project-${crypto.createHash('sha1').update(key).digest('hex').slice(0, 16)}`;
+}
+
+/** `<root>/canvas/<page key>`, or null when the key is not exactly a page key. */
+function projectPageDir(root, key) {
+  if (typeof root !== 'string' || !root || !validPageKey(key)) return null;
+  return path.join(root, 'canvas', key);
 }
 
 /**
@@ -50,8 +72,29 @@ function readPage(dir, { fsImpl = fs } = {}) {
   const html = buf.toString('utf8');
   const decoded = Buffer.byteLength(html);
   if (decoded > MAX_HTML_BYTES) return { status: 'toobig', bytes: decoded, signature: `${decoded}:big:${Math.floor(st.mtimeMs)}` };
-  const hash = crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12);
-  return { status: 'ok', html, bytes: buf.length, signature: `${buf.length}:${hash}` };
+  return { status: 'ok', html, bytes: buf.length, signature: pageSignature(buf) };
+}
+
+/** The signature readPage gives a readable page with these contents (a string is taken as its UTF-8 bytes). */
+function pageSignature(content) {
+  const buf = Buffer.isBuffer(content) ? content : Buffer.from(String(content), 'utf8');
+  return `${buf.length}:${crypto.createHash('sha1').update(buf).digest('hex').slice(0, 12)}`;
+}
+
+// PR #276 Miguel M1 / Dexter F5: every host of the project watches the one page, so "the page changed" no longer means "THIS
+// tab's Claude rendered". canvas_render writes `{ sessionId, signature }` here just before the page; a host docks the panel (and
+// counts a render) only when the page on disk is the one its own session wrote. The signature ties the note to one page, so a
+// note left by an earlier write, or by a writer that lost the race, names nobody.
+const WRITER_FILE = 'writer.json';
+
+/** The session that wrote `page` (readPage's answer for `dir`), or null when that is not known. */
+function writtenBy(dir, page, { fsImpl = fs } = {}) {
+  if (!page || page.status !== 'ok') return null;
+  try {
+    const w = JSON.parse(fsImpl.readFileSync(path.join(dir, WRITER_FILE), 'utf8'));
+    if (w === null || typeof w !== 'object' || w.signature !== page.signature || !validSessionId(w.sessionId)) return null;
+    return w.sessionId;
+  } catch { return null; }
 }
 
 const origins = (list) => [...new Set((Array.isArray(list) ? list : []).map(hostOrigin).filter(Boolean))].slice(0, MAX_HOSTS);
@@ -91,4 +134,7 @@ function setHostDecision(dir, origin, action) {
   return next;
 }
 
-module.exports = { validSessionId, panelDir, readPage, readHosts, setHostDecision, MAX_HTML_BYTES, MAX_HOSTS };
+module.exports = {
+  validSessionId, panelDir, validPageKey, projectPageKey, projectPageDir, readPage, pageSignature, writtenBy, WRITER_FILE, readHosts, setHostDecision,
+  MAX_HTML_BYTES, MAX_HOSTS,
+};

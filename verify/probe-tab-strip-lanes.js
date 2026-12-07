@@ -90,6 +90,9 @@ function makeContainer() {
   // feat-11 has merged (contract B): the marker sits in the worktree's own git dir.
   const gitDir = git(path.join(container, 'feat-11'), 'rev-parse', '--absolute-git-dir').trim();
   fs.writeFileSync(path.join(gitDir, 'claude-merged.json'), JSON.stringify({ branch: 'feat/11', pr: 11, mergedAt: '2026-10-29T00:00:00Z' }));
+  // #210 A: a merged lane is listed only while its branch has a brief (more work on it); feat/11 has one.
+  fs.mkdirSync(path.join(dev, 'documentation', 'handoffs'), { recursive: true });
+  fs.writeFileSync(path.join(dev, 'documentation', 'handoffs', 'CURRENT-feat-11.md'), '# brief');
 }
 
 // The frameless pass writes this worktree's own chrome setting (never the install's): set aside first, put back at the end.
@@ -220,9 +223,21 @@ async function main() {
   remember(s);
   check('1B: on open only develop has a tab (main says so, and the page painted exactly that)',
     s.stripKeys.length === 1 && JSON.stringify(paintedLabels(s)) === JSON.stringify(['develop']), `keys ${s.stripKeys.length}, painted ${paintedLabels(s).join(', ')}`);
-  check('1B: ten lanes are Not started rows and the merged one is a Merged row',
+  check('1B: ten lanes are Not started rows with no suffix (#210), and the merged one with a brief is "merged, more work"',
     s.lanes.notStarted.length === 10 && s.lanes.merged.length === 1 && s.lanes.merged[0].label === 'feat/11'
-      && s.lanes.notStarted.every(r => r.state === 'not started'), JSON.stringify({ n: s.lanes.notStarted.length, m: s.lanes.merged.map(r => r.label) }));
+      && s.lanes.merged[0].state === 'merged, more work' && s.lanes.notStarted.every(r => r.state === ''), JSON.stringify({ n: s.lanes.notStarted.length, m: s.lanes.merged.map(r => r.label) }));
+  // PR #276 Miguel L5: #210 A in a real window: with its brief gone, the merged lane leaves the Lanes menu on the next git refresh
+  // (3 s; the brief answer is cached until then); with the brief back, it returns. The brief is put back for the steps below.
+  const brief11 = path.join(dev, 'documentation', 'handoffs', 'CURRENT-feat-11.md');
+  fs.rmSync(brief11, { force: true });
+  const hidden11 = await waitFor(async () => { const x = await state(app); return x.lanes.merged.length === 0 ? x : null; }, 20000);
+  check('1B #210 A: a merged lane with NO brief is not listed: feat/11 left the Lanes menu once its brief went', !!hidden11
+    && !hidden11.lanes.notStarted.some(r => r.label === 'feat/11') && !hidden11.stripKeys.some(k => /feat-11$/.test(k)),
+    JSON.stringify(hidden11 ? hidden11.lanes : (await state(app)).lanes));
+  fs.writeFileSync(brief11, '# brief');
+  s = await waitFor(async () => { const x = await state(app); return x.lanes.merged.length === 1 ? x : null; }, 20000) || s;
+  check('1B #210 A: ...and its brief back lists it again as "merged, more work"', s.lanes.merged.length === 1 && s.lanes.merged[0].state === 'merged, more work',
+    JSON.stringify(s.lanes.merged));
   check('1B: the Lanes ▾ button is drawn, in the project window', s.stripLayout && s.stripLayout.lanes.hidden === false && s.stripLayout.lanes.text === 'Lanes ▾',
     JSON.stringify(s.stripLayout && s.stripLayout.lanes));
   const devTab = painted(s)[0];

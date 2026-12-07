@@ -175,11 +175,13 @@ app.on('ready', async () => {
     const idle = () => until(async () => (await js(`inputState(screenLines())`)) === 'ready', 20000);
 
     // --- boot -----------------------------------------------------------------
-    const booted = await until(async () => /claude-/.test((await chip('tb-model')).text), 45000, 500);
-    check('boot: the model chip shows the statusLine model id', !!booted, (await chip('tb-model')).text);
+    // #214: the chip names the model ("Opus 5.5"); the statusLine's id is its hover text ("model: claude-opus-5-5").
+    const booted = await until(async () => /claude-/.test((await chip('tb-model')).title), 45000, 500);
+    check('boot: the model chip names the statusLine model, with its id on hover', !!booted
+      && !/claude/i.test((await chip('tb-model')).text), JSON.stringify(await chip('tb-model')));
     check('boot: the host received Status documents', /\[host\] live model/.test(hostLog));
     await idle();
-    const startModel = (await chip('tb-model')).text;
+    const startModel = (await chip('tb-model')).title;
     const startEffort = (await chip('tb-effort')).text;
     console.log(`      started on ${startModel} / ${startEffort}`);
     await shot('1-boot');
@@ -254,7 +256,7 @@ app.on('ready', async () => {
     await js(`document.getElementById('tb-model').click();
       document.querySelector('[data-model="${wantFamily}"]').click(); true`);
     const modelDone = await until(async () => {
-      const c = await chip('tb-model'); return !c.pending && new RegExp(wantFamily).test(c.text) && c;
+      const c = await chip('tb-model'); return !c.pending && new RegExp(`claude-${wantFamily}`).test(c.title) && c;
     }, 10000);
     check(`model: a click on "${wantFamily}" is confirmed with a claude-${wantFamily}-* id`, !!modelDone,
       JSON.stringify(await chip('tb-model')));
@@ -268,7 +270,7 @@ app.on('ready', async () => {
     await js(`requestSwitch('model', 'sonnet[1m]'); true`);
     const oneM = await until(async () => { const c = await chip('tb-model'); return !c.pending && c; }, 10000);
     check('1m: sonnet[1m] is confirmed by a claude-sonnet-*[1m] id, with no notice',
-      !!oneM && /sonnet.*\[1m\]$/.test(oneM.text) && !oneM.notice, JSON.stringify(await chip('tb-model')));
+      !!oneM && /sonnet.*\[1m\]$/.test(oneM.title) && / · 1M$/.test(oneM.text) && !oneM.notice, JSON.stringify(await chip('tb-model')));
 
     // --- dialog -----------------------------------------------------------------------
     await idle();

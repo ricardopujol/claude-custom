@@ -220,10 +220,12 @@
     #index-note { flex: 1 1 auto; min-width: 0; height: 100%; border: 0; outline: none; background: transparent;
       color: var(--text); font: inherit; font-size: 12px; padding: 0; user-select: text; }
     #index-note::placeholder { color: var(--dim); }
-    #index-chip { flex: 0 1 auto; min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      border: 1px solid var(--border); background: transparent; color: var(--dim); border-radius: 4px; cursor: pointer;
+    /* #201 A (Ricardo, 2026-12-06): "→ <project> ▾" with the accent as its edge, so it reads as a choice. */
+    #index-chip { flex: 0 1 auto; min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+      background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text); border-radius: 4px; cursor: pointer;
       font: 11px/16px Consolas, "Cascadia Mono", monospace; padding: 0 6px; }
-    #index-chip:hover { color: var(--text); border-color: var(--dim); }
+    #index-chip:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
     #index-count { flex: 0 0 auto; align-self: center; margin-right: 6px; height: 20px; border: 1px solid var(--border);
       background: color-mix(in srgb, var(--accent) 6%, var(--chrome)); color: var(--text); border-radius: 4px; cursor: pointer;
       font: 11px/18px Consolas, "Cascadia Mono", monospace; padding: 0 6px; white-space: nowrap; }
@@ -293,7 +295,7 @@
       id="strip-alert" hidden></div><form id="index" autocomplete="off"><input id="index-note"
       placeholder="Note an idea, a bug, a fix…" spellcheck="false" maxlength="10000"
       aria-label="Note for the indexing assistant (Ctrl+Alt+N)" /><button type="button" id="index-chip"
-      title="Adds to this project's backlog inbox. Click to switch project.">…</button></form><button type="button" id="index-count"
+      title="Adds to this project's backlog inbox. Click to choose another project.">…</button></form><button type="button" id="index-count"
       aria-expanded="false" title="Today's notes: Undo, or Copy one that wasn't filed">0 filed</button><button type="button" id="lean-btn"
       title="Lean mode: just the terminal. Panels, pollers and animations stop; the look stays. A /bedtime night turns it on by itself.">☾ Lean</button><span id="lean-faces" hidden></span><span
       id="lean-chip" hidden><span id="lean-chip-label"></span><span id="lean-chip-night" hidden></span><button type="button"

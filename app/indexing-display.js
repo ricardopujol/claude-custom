@@ -171,8 +171,11 @@ function paintStrip(doc, state) {
   const chip = doc.getElementById('index-chip');
   const count = doc.getElementById('index-count');
   const label = typeof s.label === 'string' && s.label !== '' ? s.label : 'this project';
-  chip.textContent = label;
-  chip.title = `Adds to ${label}'s backlog inbox. Click to switch project.`;
+  // #201 A (Ricardo, 2026-12-06): a button that reads as a choice. It is a <button>, so Enter and Space open its menu as a click does.
+  chip.textContent = `→ ${label} ▾`;
+  chip.title = "Adds to this project's backlog inbox. Click to choose another project.";
+  chip.setAttribute('aria-label', `Notes go to ${label}. Choose another project`);
+  chip.setAttribute('aria-haspopup', 'menu');
   count.textContent = counterText(s.counts);
   count.setAttribute('aria-expanded', String(s.listOpen === true));
   const c = s.counts && typeof s.counts === 'object' ? s.counts : {};

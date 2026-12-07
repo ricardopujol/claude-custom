@@ -77,6 +77,7 @@ const { probePort } = require('../host/port-probe');
 const { createOps, scriptsDir } = require('../host/worktree-ops');
 const { createIssueService, issueForBranch, resolveIssueUrl } = require('../host/issues');
 const { createLaneBriefWriter } = require('../host/issue-lane');
+const { hasLiveBrief } = require('../host/lane-brief');
 const { createIssueLinks, issueLinksFileFor } = require('../host/issue-links');
 const { createStripLayout, stripLayoutFileFor } = require('../host/strip-layout');
 const { readMergedMarker } = require('../host/merged-marker');
@@ -1647,6 +1648,8 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
       log: (...a) => console.log(...a),
       git: { list: listWorktrees, marker: readMergedMarker },
       marks: { markFor: (branch) => tabMarks.markFor(marks.store, branch) },
+      // #210 A: a merged lane with no handoff brief is not listed in the Lanes menu (the remover's own places, host/lane-brief.js).
+      briefs: { has: (branch, folder) => hasLiveBrief({ dev: HOST_PROJECT.dev, branch, worktree: folder }) },
       // #63: each tab's "over 40% CPU for 30 s" chip, from the Resources service (cleared while the panel is hidden).
       resources: { warnFor: (key) => (getResources() ? getResources().warnFor(key) : null) },
       // #44 + #47: the live claims (the strip's hatched edge, each page's banner and card lines).

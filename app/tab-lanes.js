@@ -14,7 +14,7 @@
  *   Drag to reorder: develop is first and never moves; every other lane has a place in a saved order: applyOrder, moveKey.
  *
  * Entries are the strip model's (app/tab-model.js, as app/tab-shell.js fills them in): `{ key, label, isDev, selected,
- * started, starting, ended, phase, badge, setup, briefing, side, shell, parentKey }`. A side or shell tab (`side` /
+ * started, starting, ended, phase, badge, setup, briefing, brief, side, shell, parentKey }`. A side or shell tab (`side` /
  * `shell`, with a `parentKey`) is a companion: it follows its lane and is never a menu row of its own.
  *
  * WRAPPED IN AN IIFE (every plain <script> page shares one global scope). One name leaves it: `tabLanes`.
@@ -27,7 +27,7 @@ const MIN_TAB = 112;
 const isString = s => typeof s === 'string';
 const isEntry = e => !!e && typeof e === 'object' && isString(e.key);
 const isCompanion = e => e.side === true || e.shell === true;
-const MERGED_PHASES = ['finishing', 'kept'];
+const MERGED_PHASES = Object.freeze(['finishing', 'kept']);   // tab-shell asks the brief reader about exactly these (PR #276 L2)
 
 /** A session is running, starting, or the tab is being made ready: it keeps its tab. Only real `true`s count. */
 function isRunning(e) {
@@ -71,8 +71,11 @@ const rowOf = (e, state) => ({ key: e.key, label: isString(e.label) && e.label !
 /**
  * placeLanes(entries, closedRows) -> { strip: entries[], menu: { develop: row | null, notStarted: row[], merged: row[] } }
  * `closedRows` are the lanes closed by hand (`{ key, label, isDev? }`), which are not entries at all. A row is
- * `{ key, label, state: 'not started' | 'ended' | 'merged' | 'closed', closed }`. Every entry is in `strip` or is a
- * menu row, exactly once; a closed row never repeats a lane that has an entry. A closed develop (BACKLOG #160) is
+ * `{ key, label, state: '' | 'ended' | 'merged' | 'merged, more work' | 'closed', closed }` ('' is a lane with no session
+ * yet: #210 dropped its "(not started)"). Every entry is in `strip` or is a menu row, exactly once, except a merged lane
+ * whose `brief` is `false` (#210 A: nothing left on it, so it waits for its removal unlisted). `brief` is the shell's
+ * brief reader's answer for a merged lane: true, false, or absent/null for "not known" (then listed, as before #210).
+ * A closed row never repeats a lane that has an entry. A closed develop (BACKLOG #160) is
  * `menu.develop`, never a Not started row: the menus list it first.
  */
 function placeLanes(entries, closedRows) {
@@ -92,8 +95,13 @@ function placeLanes(entries, closedRows) {
       continue;
     }
     if (onStrip.has(e.key)) { strip.push(e); continue; }
-    if (MERGED_PHASES.includes(e.phase)) merged.push(rowOf(e, 'merged'));
-    else notStarted.push(rowOf(e, e.started === true ? 'ended' : 'not started'));
+    if (MERGED_PHASES.includes(e.phase)) {
+      // #210 A (Ricardo, 2026-12-06): a merged lane with no brief has nothing left; it waits for its removal, unlisted.
+      // An agent still WRITING in it keeps it a Merged row, brief or not (PR #275 F7, PR #276 Dexter F4): someone works there.
+      if (e.brief === false && !isOccupied(e)) continue;
+      // A brief means more work on the branch. 'kept' is the remover keeping the folder for its brief, so it says so too.
+      merged.push(rowOf(e, e.brief === true || e.phase === 'kept' ? 'merged, more work' : 'merged'));
+    } else notStarted.push(rowOf(e, e.started === true ? 'ended' : ''));   // #210: no "(not started)": no session is no dot
   }
   const known = new Set(list.map(e => e.key));
   let develop = null;
@@ -247,8 +255,8 @@ function lanesMenuRows(menu, hiddenEntries) {
   const dev = isEntry(m.develop) ? m.develop : null;
   if (dev) out.push({ type: 'row', label: isString(dev.label) && dev.label !== '' ? dev.label : dev.key, key: dev.key, state: 'closed', action: 'reopen' });
   const hidden = (Array.isArray(hiddenEntries) ? hiddenEntries : []).filter(isEntry)
-    // A claim-only lane (#223) runs no session: it is not "running" (PR #275 Dexter F3).
-    .map(e => ({ type: 'row', label: isString(e.label) && e.label !== '' ? e.label : e.key, key: e.key, state: claimOnly(e) ? 'not started' : 'running', action: 'select' }));
+    // A claim-only lane (#223) runs no session: it is not "running" (PR #275 Dexter F3), and no "not started" suffix either (#210).
+    .map(e => ({ type: 'row', label: isString(e.label) && e.label !== '' ? e.label : e.key, key: e.key, state: claimOnly(e) ? '' : 'running', action: 'select' }));
   const asRows = (rows) => (Array.isArray(rows) ? rows : []).filter(isEntry)
     .map(r => ({ type: 'row', label: isString(r.label) && r.label !== '' ? r.label : r.key, key: r.key, state: isString(r.state) ? r.state : '', action: r.closed === true ? 'reopen' : 'select' }));
   const rest = [];
@@ -261,7 +269,7 @@ function lanesMenuRows(menu, hiddenEntries) {
   return out;
 }
 
-const api = { MIN_TAB, isRunning, needsYou, hasMessages, placeLanes, capacityFor, splitOverflow, applyOrder, moveKey, launchSet, dropBefore, leaving, lanesMenuRows };
+const api = { MIN_TAB, MERGED_PHASES, isRunning, needsYou, hasMessages, placeLanes, capacityFor, splitOverflow, applyOrder, moveKey, launchSet, dropBefore, leaving, lanesMenuRows };
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = api;
