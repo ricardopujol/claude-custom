@@ -2767,9 +2767,7 @@ wss.on('connection', (ws, req) => {
   // rather than starting another.
   if (!lastUsage) {
     refreshUsage()
-      .then((usage) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'usage', usage });
-      })
+      .then((usage) => sendControl(ws, { type: 'usage', usage }))
       .catch(() => { /* the next tick will carry it */ });
   }
 
@@ -2779,9 +2777,7 @@ wss.on('connection', (ws, req) => {
   // which on a project being read rather than worked is never.
   if (!lastAgentStats.ok) {
     refreshAgentStats()
-      .then((stats) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'agentStats', stats });
-      })
+      .then((stats) => sendControl(ws, { type: 'agentStats', stats }))
       .catch(() => { /* the next finish will carry it */ });
   }
 
@@ -2792,9 +2788,7 @@ wss.on('connection', (ws, req) => {
   // agentStats above.
   if (!lastRosterIndex.complete) {
     refreshRosterIndex()
-      .then((rosterIndex) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'rosterIndex', rosterIndex });
-      })
+      .then((rosterIndex) => sendControl(ws, { type: 'rosterIndex', rosterIndex }))
       .catch(() => { /* the next attach will carry it */ });
   }
 
@@ -2825,9 +2819,7 @@ wss.on('connection', (ws, req) => {
   // sit on "reading…" until the next poll a minute later.
   if (!lastQuota && !SHELL) {
     refreshQuota()
-      .then((quota) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'quota', quota });
-      })
+      .then((quota) => sendControl(ws, { type: 'quota', quota }))
       .catch(() => { /* the next poll will carry it */ });
   }
 
@@ -3443,7 +3435,7 @@ function shutdown({ removeIdentity = true } = {}) {
       // is safe to swallow, and why the pid check exists instead of relying on it.
       () => { if (removeIdentity) fs.unlinkSync(fileFor(HARNESS_DIR, PORT)); },
       // #222: and its token file, so the next host on this port finds none to mistake for its own (a killed host still leaves one).
-      () => { if (removeIdentity && boundPort === PORT) fs.unlinkSync(PORT_TOKEN_FILE); },
+      () => { if (removeIdentity) fs.unlinkSync(PORT_TOKEN_FILE); },
     ],
   });
 }
@@ -3457,13 +3449,17 @@ process.on('SIGTERM', () => { shutdown(); process.exit(0); });
 // outright leaves it behind with a dead pid, which the next window takes over
 // silently -- release() only ever removes our own lock, so running it twice
 // (here and in shutdown) is harmless.
-process.on('exit', () => { killTree(healthChild); releaseSessionLock(SESSION_LOCK, lockOwner); });
 // The quota poller's lease goes too, so another host polls on its next tick, not after the bound.
-process.on('exit', () => { hostQuota.release(); });
 // This session's scheduled work is over with it: neighbours see "session ended" at once (and a durable cron job stays on the list).
-process.on('exit', () => { schedulesControl.end(); });
 // #222: ... and so are its identity and token files, on EVERY exit path that runs JS, endHost's (claude exited) included; a host that never bound leaves the winner's.
-process.on('exit', removeOwnFiles);
+// One handler, in this order: a throw stops the later steps exactly as it stopped the later listeners when they were four.
+process.on('exit', () => {
+  killTree(healthChild);
+  releaseSessionLock(SESSION_LOCK, lockOwner);
+  hostQuota.release();
+  schedulesControl.end();
+  removeOwnFiles();
+});
 
 // --- the claude-custom mod (BACKLOG #119 A2) ------------------------------------------------------------------------
 // mods/claude-custom is loaded into `claude` with --plugin-dir. It reads the CLI's own usage, subagent states and permission asks and

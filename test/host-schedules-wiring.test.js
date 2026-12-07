@@ -70,5 +70,5 @@ test('a heartbeat keeps a host with rows alive, and a clean exit says so', () =>
   assert.match(HOST, /setInterval\(\(\) => \{ schedulesControl\.beat\(\); \}, 30_000\)/);
   const shut = HOST.slice(HOST.indexOf('function shutdown('), HOST.indexOf('// SIGINT is not how this host usually dies'));
   assert.match(shut, /schedulesControl\.end\(\)/);
-  assert.match(HOST, /process\.on\('exit', \(\) => \{ schedulesControl\.end\(\); \}\);/);
+  assert.match(HOST, /process\.on\('exit', \(\) => \{[^}]*\bschedulesControl\.end\(\);[^}]*\}\);/);
 });
