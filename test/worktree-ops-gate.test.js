@@ -112,3 +112,40 @@ test('parseRemoveSpike: removed, already removed, refused (exit 2, its words), f
   assert.deepStrictEqual(parseRemoveSpike(run({ code: 2 })), { ok: false, refused: true, error: 'the remover gave no reason' }, 'G3: never "not removed" twice');
   assert.match(parseRemoveSpike(run({ code: null, timedOut: true })).error, /didn't finish in time; it may still be running/);
 });
+
+// PR #270 tail re-check R2: the last look happens INSIDE the gate, after an earlier removal is done and before the script starts, so a
+// session started while this removal waited (a Lanes-menu start) is seen.
+test('R2: precheck runs inside the gate, after the earlier remover EXITS and before the spawn; a reason refuses with nothing started', async () => {
+  const s = spawner();
+  const order = [];
+  const a = opsWith(s).remove({ path: 'C:\p\feat-a' });
+  await tick();
+  const b = opsWith(s).remove({ path: 'C:\p\feat-b', precheck: async () => { order.push(`check after ${s.calls.length} spawn(s), first exited: ${s.calls[0].exited === true}`); return 'has a running session'; } });
+  await tick();
+  assert.deepStrictEqual(order, [], 'not while the first remover runs');
+  s.calls[0].exited = true;
+  finish(s.calls[0].child, 0, 'removed: C:\p\feat-a\n');
+  await a;
+  assert.deepStrictEqual(await b, { ok: false, precheck: 'has a running session' });
+  assert.deepStrictEqual(order, ['check after 1 spawn(s), first exited: true']);
+  assert.strictEqual(s.calls.length, 1, 'the refused removal never started');
+  const c = opsWith(s).remove({ path: 'C:\p\feat-c' });
+  await tick();
+  assert.strictEqual(s.calls.length, 2, 'a refusal releases the gate at once');
+  finish(s.calls[1].child, 0, 'removed: C:\p\feat-c\n');
+  assert.deepStrictEqual(await c, { ok: true, already: false });
+});
+
+test('R2: a precheck that passes (null) runs the remover; one that THROWS refuses ("could not be checked"); removeSpike takes one too', async () => {
+  const s = spawner();
+  const ok = opsWith(s).remove({ path: 'C:\p\feat-a', precheck: async () => null });
+  await tick();
+  assert.strictEqual(s.calls.length, 1);
+  finish(s.calls[0].child, 0, 'removed: C:\p\feat-a\n');
+  assert.deepStrictEqual(await ok, { ok: true, already: false });
+  assert.deepStrictEqual(await opsWith(s).remove({ path: 'C:\p\feat-b', precheck: async () => { throw new Error('ps'); } }),
+    { ok: false, precheck: 'its sessions could not be checked' });
+  assert.deepStrictEqual(await opsWith(s).removeSpike({ path: 'C:\p\spike-z', branch: 'spike/z', precheck: () => 'has a running session' }),
+    { ok: false, precheck: 'has a running session' });
+  assert.strictEqual(s.calls.length, 1, 'neither refused removal started');
+});

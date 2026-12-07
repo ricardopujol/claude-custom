@@ -33,7 +33,7 @@ const { createProjectLifecycle } = require('./project-lifecycle');
 const { anyWindowHidden, needsYouKeys, windowlessItems, hidesOnClose, startsHidden } = require('./tray-model');
 const { createHomeWindow } = require('./home-window');
 const { createHomeController, windowFacts, sessionFacts } = require('./home-controller');
-const { createWorktreeCleanup, cleanupProjects, cleanupSessions, liveSessionTabs, recentsForIdle, cleanupFence, keepOnly } = require('./worktree-cleanup');
+const { createWorktreeCleanup, cleanupProjects, cleanupSessions, sessionTabsOf, recentsForIdle, cleanupFence, keepOnly } = require('./worktree-cleanup');
 const { IDLE_SPIKE_MS } = require('./worktree-cleanup-model');
 const { listProjectWorktrees, readWorktreeFacts, strictKeyOf } = require('../host/worktree-facts');
 const { createOps, scriptsDir } = require('../host/worktree-ops');
@@ -522,15 +522,15 @@ const worktreeCleanup = createWorktreeCleanup({
   projects: () => cleanupProjects(homeRecord.readFresh(), homePaths.projectOf, normPath),
   list: (container) => listProjectWorktrees(container),
   facts: (row, dev) => readWorktreeFacts({ path: row.path, branch: row.branch, dev }),
-  sessions: async () => cleanupSessions(await sharedBackground.refresh({ fresh: true }).catch(() => null), liveSessionTabs(registry.list().flatMap((p) => (p.tabShell ? p.tabShell.snapshot().tabs : [])))),
+  sessions: async () => cleanupSessions(await sharedBackground.refresh({ fresh: true }).catch(() => null), sessionTabsOf(registry.list().map((p) => (p.tabShell ? p.tabShell.snapshot() : null)))),
   recents: () => recentsForIdle(homeController.recentsNow(), HOME_RECENTS, Date.now(), IDLE_SPIKE_MS),
   keep: () => { const v = uiStore.read(CLEANUP_KEY, {}); return v && typeof v.keptSpikes === 'object' && v.keptSpikes ? v.keptSpikes : {}; },
   setKeep: (k, at) => uiStore.update(CLEANUP_KEY, {}, (prev) => {
     const p = prev && typeof prev === 'object' ? prev : {};
     return { ...p, keptSpikes: { ...(p.keptSpikes && typeof p.keptSpikes === 'object' ? p.keptSpikes : {}), [k]: at } };
   }),
-  remove: (p) => cleanupOps.remove({ path: p }),
-  removeSpike: (o) => cleanupOps.removeSpike({ path: o.path, branch: o.branch }),
+  remove: (p, o) => cleanupOps.remove({ path: p, precheck: o && o.precheck }),
+  removeSpike: (o) => cleanupOps.removeSpike({ path: o.path, branch: o.branch, precheck: o.precheck }),
   // the kept spikes are trimmed to those that still exist (PR #270 Miguel G5)
   // the folders that hold the running app are never removed (PR #270 Dexter N3)
   ownFolders: () => [app.getAppPath(), __dirname, path.dirname(process.execPath)],

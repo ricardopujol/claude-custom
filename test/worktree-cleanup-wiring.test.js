@@ -91,6 +91,40 @@ test('PR #270 tail: liveSessionTabs keeps only a tab record whose host runs or m
   assert.deepStrictEqual(liveSessionTabs([null, 3, rec({ started: true })]).length, 1);
 });
 
+// PR #270 tail re-check R1: a lane where an agent WRITES (the occupancy mark the Lanes menu reads, app/tab-lanes.js isOccupied) is a
+// session for the cleanup, even when its own record never started (a builder in feat-x working from dev's session).
+const { planCleanup } = require('../app/worktree-cleanup-model');
+const keyW = (p) => (typeof p === 'string' && p ? p.replace(/[\\/]+$/, '').toLowerCase() : null);
+const DONE = { marker: true, brief: false, dirty: 0, lastCommitAt: 1 };
+const LANE = { path: 'C:\\a\\feat-x', branch: 'feat/x', isDev: false, locked: false, prunable: false };
+const planWith = (sessions) => planCleanup({ worktrees: [LANE], facts: { 'c:\\a\\feat-x': DONE }, sessions, recents: [], keep: {}, now: 2, keyOf: keyW, matchKeyOf: keyW });
+const notLive = { key: 'c:\\a\\feat-x', cwd: 'C:\\a\\feat-x', closed: false, started: false, starting: false, ended: false, pending: null, unconfirmed: null, attachBusy: false };
+
+test('PR #270 tail R1 (a): an OCCUPIED lane (writers in it) is a session: never planned for removal; readers only, or nobody, is not', () => {
+  const { sessionTabsOf } = require('../app/worktree-cleanup');
+  const snap = (occupancy) => ({ tabs: [notLive], model: [{ key: 'c:\\a\\feat-x', isDev: false, occupancy }] });
+  const verified = { rows: [], verified: true, doubts: [] };
+  const occupied = sessionTabsOf([snap({ tags: ['b-x'], count: 1 })]);
+  assert.deepStrictEqual(occupied.map((t) => t.cwd), ['C:\\a\\feat-x'], 'the lane\'s folder, spelled as its record has it');
+  const plan = planWith(cleanupSessions(verified, occupied));
+  assert.ok(!plan.some((x) => x.kind === 'remove'), 'never removed');
+  assert.deepStrictEqual(plan.map((x) => x.kind), ['blocked']);
+  assert.deepStrictEqual(sessionTabsOf([snap({ tags: ['b-x'], count: 0 })]), [], 'readers only: nobody writes');
+  assert.deepStrictEqual(sessionTabsOf([snap(null)]), []);
+  assert.deepStrictEqual(planWith(cleanupSessions(verified, sessionTabsOf([snap(null)]))).map((x) => x.kind), ['remove'], 'nobody: removable');
+  // no record for the key (a model row without one): the key itself is the folder
+  assert.deepStrictEqual(sessionTabsOf([{ tabs: [], model: [{ key: 'c:\\a\\feat-y', occupancy: { tags: ['t'], count: 2 } }] }]).map((t) => t.cwd), ['c:\\a\\feat-y']);
+  // live records still count; dev's mark never matters (dev is never a candidate); junk is skipped
+  assert.strictEqual(sessionTabsOf([{ tabs: [{ ...notLive, started: true }], model: [] }]).length, 1);
+  assert.deepStrictEqual(sessionTabsOf([null, {}, { tabs: 3, model: 'x' }]), []);
+});
+
+test('PR #270 tail R1 (b): a record that is NOT live but has a host row in the same folder still blocks (the host list covers it)', () => {
+  const { liveSessionTabs } = require('../app/worktree-cleanup');
+  const plan = planWith(cleanupSessions({ rows: [{ cwd: 'C:\\a\\feat-x' }], verified: true, doubts: [] }, liveSessionTabs([notLive])));
+  assert.deepStrictEqual(plan.map((x) => x.kind), ['blocked']);
+});
+
 test('main wires the cleanup: the record\'s containers, fresh sessions, the real removers, and in a probe ONLY the temp folder', () => {
   const MAIN = require('./main-source').mainOnly({ strip: true });
   assert.match(MAIN, /const worktreeCleanup = createWorktreeCleanup\(\{/);
@@ -98,11 +132,13 @@ test('main wires the cleanup: the record\'s containers, fresh sessions, the real
   assert.match(MAIN, /list: \(container\) => listProjectWorktrees\(container\),/);
   assert.match(MAIN, /facts: \(row, dev\) => readWorktreeFacts\(\{ path: row\.path, branch: row\.branch, dev \}\),/);
   // every tab of every window, and a host list read AFTER the ask (never the tray's read in flight)
-  // ... only the tab records whose host runs or may run (PR #270 tail: every lane of an open window has a record)
-  assert.match(MAIN, /sessions: async \(\) => cleanupSessions\(await sharedBackground\.refresh\(\{ fresh: true \}\)\.catch\(\(\) => null\), liveSessionTabs\(registry\.list\(\)\.flatMap\(\(p\) => \(p\.tabShell \? p\.tabShell\.snapshot\(\)\.tabs : \[\]\)\)\)\),/);
-  assert.match(MAIN, /remove: \(p\) => cleanupOps\.remove\(\{ path: p \}\),/);
+  // ... only the tab records whose host runs or may run (PR #270 tail: every lane of an open window has a record), plus every lane an
+  // agent writes in (R1), from ONE snapshot per window
+  assert.match(MAIN, /sessions: async \(\) => cleanupSessions\(await sharedBackground\.refresh\(\{ fresh: true \}\)\.catch\(\(\) => null\), sessionTabsOf\(registry\.list\(\)\.map\(\(p\) => \(p\.tabShell \? p\.tabShell\.snapshot\(\) : null\)\)\)\),/);
+  // PR #270 tail R2: the cleanup's last look rides into the gate (host/worktree-ops.js withPrecheck)
+  assert.match(MAIN, /remove: \(p, o\) => cleanupOps\.remove\(\{ path: p, precheck: o && o\.precheck \}\),/);
   // PR #270 Dexter 1-3, Miguel B1: an idle spike goes through the skill's guards (host/remove-idle-spike.ps1) and the removal gate
-  assert.match(MAIN, /removeSpike: \(o\) => cleanupOps\.removeSpike\(\{ path: o\.path, branch: o\.branch \}\),/);
+  assert.match(MAIN, /removeSpike: \(o\) => cleanupOps\.removeSpike\(\{ path: o\.path, branch: o\.branch, precheck: o\.precheck \}\),/);
   assert.doesNotMatch(MAIN, /removeSpikeWorktree/, 'never a plain git worktree remove');
   // any probe or headless switch (PR #270 Dexter 12) fences the cleanup to the temp folder: never a real worktree
   assert.match(MAIN, /allowed: cleanupFence\(process\.env, os\.tmpdir\(\), normPath\),/);

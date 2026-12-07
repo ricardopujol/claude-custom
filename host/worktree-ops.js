@@ -273,6 +273,22 @@ async function throughRemovalGate(waitMs, run) {
   return r;
 }
 
+/**
+ * PR #270 tail re-check R2: the caller's last look, INSIDE the gate (the earlier remover has exited, this one has not started). A
+ * reason (a non-empty string) or a throw refuses: the gate is released at once and nothing is spawned. null/undefined lets it run.
+ */
+const PRECHECK_FAILED = 'its sessions could not be checked';
+function withPrecheck(precheck, start) {
+  if (typeof precheck !== 'function') return start;
+  return async (onExit) => {
+    let why;
+    try { why = await precheck(); } catch { why = PRECHECK_FAILED; }
+    if (typeof why === 'string' && why !== '') { onExit(); return { precheck: why }; }
+    if (why !== null && why !== undefined) { onExit(); return { precheck: PRECHECK_FAILED }; }
+    return start(onExit);
+  };
+}
+
 const SPIKE_SCRIPT = path.join(__dirname, 'remove-idle-spike.ps1');
 /** host/remove-idle-spike.ps1's answer: removed / already removed (exit 0), refused with its words (exit 2), failed, timed out. */
 function parseRemoveSpike(run) {
@@ -354,20 +370,22 @@ function createOps({
       return parseCreate(r, container);
     },
 
-    async remove({ path: wt } = {}) {
+    async remove({ path: wt, precheck } = {}) {
       if (!available(dir, exists).remove) return { ok: false, error: missing('remove') };
-      const r = await throughRemovalGate(gateWaitMs, (onExit) => runScript({ script: scriptPath('remove'), timeoutMs: removeTimeoutMs, spawn, args: [psArg('Path', wt)], onExit }));
+      const r = await throughRemovalGate(gateWaitMs, withPrecheck(precheck, (onExit) => runScript({ script: scriptPath('remove'), timeoutMs: removeTimeoutMs, spawn, args: [psArg('Path', wt)], onExit })));
+      if (r.precheck) return { ok: false, precheck: r.precheck };
       return r.gateBusy ? { ok: false, error: GATE_BUSY } : parseRemove(r);
     },
 
     /** An idle spike's FOLDER, with the skill's guards (host/remove-idle-spike.ps1); its branch stays. Through the same gate. */
-    async removeSpike({ path: wt, branch } = {}) {
+    async removeSpike({ path: wt, branch, precheck } = {}) {
       if (typeof wt !== 'string' || !wt || typeof branch !== 'string' || !branch) return { ok: false, error: 'no spike to remove' };
       if (!exists(path.join(dir, 'Worktree.ps1'))) return { ok: false, error: `Worktree.ps1 isn't installed (looked in ${dir}).` };
-      const r = await throughRemovalGate(gateWaitMs, (onExit) => runScript({
+      const r = await throughRemovalGate(gateWaitMs, withPrecheck(precheck, (onExit) => runScript({
         script: SPIKE_SCRIPT, timeoutMs: removeTimeoutMs, spawn, onExit,
         args: [psArg('Path', wt), psArg('Branch', branch), psArg('ScriptsDir', dir)],
-      }));
+      })));
+      if (r.precheck) return { ok: false, precheck: r.precheck };
       // PR #270 G3: the page adds "was not removed" itself
       return r.gateBusy ? { ok: false, error: SPIKE_GATE_BUSY } : parseRemoveSpike(r);
     },

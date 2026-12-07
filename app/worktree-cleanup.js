@@ -25,13 +25,15 @@
  *
  * deps: projects() -> [{ key, container }], list(container) -> Promise<rows | null> (host/worktree-facts.js listProjectWorktrees),
  * facts(row, dev) -> Promise<facts> (readWorktreeFacts), sessions() -> Promise<{ tabs, hosts }>, recents() -> rows, keep() -> {},
- * setKeep(key, at), remove(path) -> Promise<host/worktree-ops.js parseRemove's answer>, removeSpike({ dev, path, branch }) -> Promise<{ ok }>,
+ * setKeep(key, at), remove(path, { precheck }) -> Promise<host/worktree-ops.js parseRemove's answer, or { ok: false, precheck: reason }>,
+ * removeSpike({ dev, path, branch, precheck }) -> Promise<{ ok }> (precheck: the last session look, run inside the removal gate),
  * allowed(path) -> bool, now(), keyOf, log, onChange(); optional matchKeyOf, pruneKeep(spikeKeys) (Miguel G5), plan (the model; a
  * test seam).
  */
 
 const path = require('path');
 const { planCleanup: planModel, rowsAt, blockersOf, sessionsState, insideFolder } = require('./worktree-cleanup-model');
+const tabLanes = require('./tab-lanes');     // isOccupied: the Lanes menu's own "an agent writes here" rule (PR #270 tail R1)
 
 const isDevPath = (p) => typeof p !== 'string' || /[\\/]dev[\\/]?$/i.test(p);
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
@@ -86,6 +88,15 @@ function createWorktreeCleanup(deps) {
     return { plan: plan.find((x) => x && x.path === r.path) || null, f, s };
   }
 
+  // PR #270 tail R2: the last look, run by host/worktree-ops.js INSIDE the removal gate (after an earlier removal, before the script):
+  // the sessions (and the occupancy marks) read again, so a session started after the plan read them refuses the removal. A reason
+  // ("has a running session", "its sessions could not be checked") or null.
+  const lastLook = (p) => async () => {
+    const s = await readSessions();
+    const { known, running } = sessionsState(s, p, matchKeyOf);
+    return blockersOf({ dirty: 0, running, sessionsKnown: known, locked: false })[0] || null;
+  };
+
   async function removeOne(r, dev, out, key, rows) {
     const { plan } = await freshPlan(r, dev, rowsAt(rows, r.path, keyOf));
     if (!plan || plan.kind !== 'remove') {
@@ -103,7 +114,12 @@ function createWorktreeCleanup(deps) {
       return;
     }
     let res;
-    try { res = await remove(r.path); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
+    try { res = await remove(r.path, { precheck: lastLook(r.path) }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
+    if (res && typeof res.precheck === 'string' && res.precheck) {
+      out.blocked.push(`${r.branch} is merged but ${res.precheck}.`);
+      log(`[main] cleanup: ${r.path} not removed: ${res.precheck} (the last look, inside the removal gate)`);
+      return;
+    }
     if (res && res.ok === true) {
       // "already removed": another remover got there first; this one removed nothing, so it says nothing (Miguel G6)
       if (res.already !== true) addRemoved(key, `Removed ${r.branch}: merged, nothing unsaved.`);
@@ -232,7 +248,8 @@ function createWorktreeCleanup(deps) {
     if (holdsJiandu(offer.path)) return { ok: false, error: 'it holds the running Jiandu' };
     if (!ok || isDevPath(offer.path)) return { ok: false, error: 'it is outside the folders this Jiandu may clean' };
     let res;
-    try { res = await removeSpike({ dev: offer.dev, path: offer.path, branch: offer.branch }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
+    try { res = await removeSpike({ dev: offer.dev, path: offer.path, branch: offer.branch, precheck: lastLook(offer.path) }); } catch (err) { res = { ok: false, error: String((err && err.message) || err) }; }
+    if (res && typeof res.precheck === 'string' && res.precheck) return { ok: false, error: res.precheck.startsWith('its ') ? res.precheck : `it ${res.precheck}` };
     if (!res || res.ok !== true) return { ok: false, error: res && typeof res.error === 'string' && res.error ? res.error : 'the remover gave no reason' };
     dropOffer(key, offer.path);
     removals += 1;
@@ -296,6 +313,27 @@ function liveSessionTabs(records) {
     (t.started === true && t.ended !== true) || t.starting === true || !!t.pending || !!t.unconfirmed || t.attachBusy === true));
 }
 
+/**
+ * The session folders of the open windows, from ONE `tabShell.snapshot()` each (PR #270 tail re-check R1): the live tab records
+ * (liveSessionTabs), plus every lane an agent WRITES in, by the Lanes menu's own rule (app/tab-lanes.js isOccupied: a builder in
+ * feat-x working from dev's session has no record of its own running and no host there, and the remover's busy check cannot see
+ * it). An occupied lane is spelled as its record has it, else by its key. Returns `{ cwd }` rows for cleanupSessions.
+ */
+function sessionTabsOf(snapshots) {
+  const out = [];
+  for (const snap of Array.isArray(snapshots) ? snapshots : []) {
+    if (!snap || typeof snap !== 'object') continue;
+    const records = Array.isArray(snap.tabs) ? snap.tabs : [];
+    out.push(...liveSessionTabs(records));
+    for (const e of Array.isArray(snap.model) ? snap.model : []) {
+      if (!e || typeof e !== 'object' || typeof e.key !== 'string' || !e.key || !tabLanes.isOccupied(e)) continue;
+      const rec = records.find((t) => t && t.key === e.key && typeof t.cwd === 'string' && t.cwd);
+      out.push({ cwd: rec ? rec.cwd : e.key });
+    }
+  }
+  return out;
+}
+
 /** The probe's guard: only a path inside `folder` may be cleaned; no folder, nothing. */
 function allowedUnder(folder, keyOf) {
   return (p) => typeof folder === 'string' && folder !== '' && insideFolder(p, folder, keyOf);
@@ -341,4 +379,4 @@ function keepOnly(kept, keys, containers) {
   return Object.fromEntries(Object.entries(k).filter(([key]) => live.has(key) || !readProject(key)));
 }
 
-module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, liveSessionTabs, allowedUnder, recentsForIdle, cleanupFence, keepOnly };
+module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, liveSessionTabs, sessionTabsOf, allowedUnder, recentsForIdle, cleanupFence, keepOnly };

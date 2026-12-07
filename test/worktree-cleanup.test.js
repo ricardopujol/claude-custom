@@ -29,14 +29,20 @@ function rig(over = {}) {
     recents: () => [],
     keep: () => s.kept,
     setKeep: (k, at) => { s.kept = { ...s.kept, [k]: at }; },
-    remove: async (p) => {
+    // as host/worktree-ops.js's gate: the precheck runs first, and a reason refuses with nothing removed (PR #270 tail R2)
+    remove: async (p, opts) => {
+      const why = opts && typeof opts.precheck === 'function' ? await opts.precheck() : null;
+      if (why) return { ok: false, precheck: why };
       s.inFlight++; s.maxInFlight = Math.max(s.maxInFlight, s.inFlight);
       await flush();
       s.inFlight--;
       s.removed.push(p);
       return s.removeAnswer(p);
     },
-    removeSpike: async ({ path, branch, dev }) => { s.spikesRemoved.push(path); s.spikeAsks = [...(s.spikeAsks || []), { path, branch, dev }]; return { ok: true }; },
+    removeSpike: async ({ path, branch, dev, precheck }) => {
+      const why = typeof precheck === 'function' ? await precheck() : null;
+      if (why) return { ok: false, precheck: why };
+      s.spikesRemoved.push(path); s.spikeAsks = [...(s.spikeAsks || []), { path, branch, dev }]; return { ok: true }; },
     allowed: () => true,
     now: () => NOW, keyOf, log: () => {}, onChange: () => { s.changes++; },
     ...over,
@@ -325,7 +331,31 @@ test('Miguel Y4: a scan reads the sessions ONCE, and only when some worktree is 
   busy.s.facts = { 'c:\\p\\feat-a': done, 'c:\\q\\feat-a': done };
   await busy.c.scan();
   assert.strictEqual(busy.s.removed.length, 2);
-  assert.strictEqual(reads, 1 + 2, 'one for the scan, one fresh per removal');
+  assert.strictEqual(reads, 1 + 2 * 2, 'one for the scan; per removal, one fresh for its plan and one inside the gate (PR #270 tail R2)');
+});
+
+test('PR #270 tail R2: a session that starts AFTER the removal planned (a Lanes-menu start) is seen inside the gate: nothing removed, a blocked line', async () => {
+  let reads = 0;
+  const live = { tabs: ['C:\\p\\feat-a'], hosts: { ok: true, rows: [], doubts: [] } };
+  const quiet = { tabs: [], hosts: { ok: true, rows: [], doubts: [] } };
+  // read 1: the scan; read 2: the removal's plan; read 3 (inside the gate): the session has started
+  const t = rig({ sessions: async () => { reads++; return reads >= 3 ? live : quiet; } });
+  await t.c.scan();
+  assert.deepStrictEqual(t.s.removed, []);
+  assert.ok(t.c.linesFor('c:\\p').blocked.includes('feat/a is merged but has a running session.'), JSON.stringify(t.c.linesFor('c:\\p').blocked));
+  // the same for a spike click
+  let sr = 0;
+  const sp = spikeRig({ sessions: async () => { sr++; return sr >= 2 ? { tabs: ['C:\\p\\spike-z'], hosts: { ok: true, rows: [], doubts: [] } } : quiet; } });
+  await sp.c.scan();
+  sr = 0;
+  assert.deepStrictEqual(await sp.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'it has a running session' });
+  assert.deepStrictEqual(sp.s.spikesRemoved, []);
+  // sessions that cannot be read inside the gate refuse too
+  let ur = 0;
+  const un = rig({ sessions: async () => { ur++; if (ur >= 3) throw new Error('powershell'); return quiet; } });
+  await un.c.scan();
+  assert.deepStrictEqual(un.s.removed, []);
+  assert.ok(un.c.linesFor('c:\\p').blocked.includes('feat/a is merged but its sessions could not be checked.'));
 });
 
 test('Dexter 10 A: the cleanup matches sessions with its STRICT key (matchKeyOf): a session folder it cannot key blocks the removal', async () => {
