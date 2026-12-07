@@ -136,3 +136,18 @@ test('the page loads the reader before renderer.js, and reads the five settings 
   assert.match(fonts, /apply: \(r\) => takeFontSettings\(r\.settings\),/);
   assert.match(js, /else fontSetting\.refresh\(\); \}\)\s*\.catch\(\(\) => fontSetting\.refresh\(\)\);/, 'a failed font save re-reads');
 });
+
+test('loaded as plain scripts in one scope, setting-reader.js and dock-probe.js publish their one name on window', () => {
+  // The renderer reaches both through `window.` (CLAUDE.md, "Traps", the first one): only a vm run sees the browser branch.
+  const fs = require('fs');
+  const path = require('path');
+  const vm = require('node:vm');
+  const ctx = vm.createContext({});
+  ctx.window = ctx;
+  for (const f of ['setting-reader.js', 'dock-probe.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', f), 'utf8'), ctx, { filename: f });
+  }
+  assert.strictEqual(typeof ctx.settingReader.create, 'function');
+  assert.strictEqual(typeof ctx.dockProbe.install, 'function');
+  assert.strictEqual(ctx.__dockProbe, undefined, 'loading the driver installs nothing: renderer.js calls install() on a ?probe=1 page');
+});
