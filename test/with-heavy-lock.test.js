@@ -329,3 +329,34 @@ test('BACKLOG #112: a hard kill during the start-time query still leaves the sui
   await p;
   assert.deepStrictEqual(seen, [{ pid: 4242, start: null }], 'listed with an unknown start before the query returned');
 });
+
+// ---- BACKLOG #115 S3, S4 (Mortimer 2026-10-18, High) ---------------------------------------------------------------------------------
+
+test('#115 S3: a child that exits with no code (killed by a signal this wrapper never got) gives exactly 1, never null or 0', async () => {
+  for (const [code, sig] of [[null, 'SIGKILL'], [undefined, undefined]]) {
+    const r = rig();
+    const p = main(['node'], r.deps);
+    r.child.emit('exit', code, sig);
+    assert.strictEqual(await p, 1, String(code));
+  }
+});
+
+test('#115 S4: the child is recorded in the work file only when it has a pid, and a lock with no addWork is fine', async () => {
+  const r = rig();
+  r.child.pid = undefined;
+  const p = main(['node'], r.deps);
+  r.child.emit('exit', 0, null);
+  await p;
+  assert.ok(!r.events.some((e) => e.startsWith('work:')), 'no pid, nothing recorded');
+  const s = rig();
+  const acquire = s.deps.acquire;
+  s.deps.acquire = (o) => { const l = acquire(o); delete l.addWork; return l; };
+  const q = main(['node'], s.deps);
+  s.child.emit('exit', 0, null);
+  assert.strictEqual(await q, 0, 'a lock without addWork still runs the command');
+  const t = rig();
+  const q2 = main(['node'], t.deps);
+  t.child.emit('exit', 0, null);
+  await q2;
+  assert.deepStrictEqual(t.events.filter((e) => e.startsWith('work:') || e.startsWith('provisional:')), ['work:4242', 'provisional:4242', 'work:4242']);
+});

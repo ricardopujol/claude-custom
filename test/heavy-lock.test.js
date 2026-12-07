@@ -1272,3 +1272,25 @@ test('#237 Miguel M6: parseStatus reads every status line the script prints, and
   assert.ok(!/\/\^held: /.test(src), 'no status regex of its own');
   assert.strictEqual(LOAD_GATE, '8 GB free RAM and under 70% CPU');
 });
+
+// ---- BACKLOG #115 S1 (Mortimer 2026-10-18, High): the pids joined into a PowerShell -Command string are filtered -------------------
+
+test('#115 S1: queryStarts passes only whole positive pids, once each, into the PowerShell script', () => {
+  const { queryStarts } = require('../host/heavy-lock');
+  const scripts = [];
+  const fakeSpawn = (_exe, args) => { scripts.push(args[args.length - 1]); return { stdout: '4 133\r\nEND\r\n' }; };
+  const out = queryStarts(['1; calc', 2.5, -3, 0, 4, 4, '5', null, NaN], fakeSpawn);
+  assert.strictEqual(scripts.length, 1);
+  const s = scripts[0];
+  assert.ok(s.includes('Get-Process -Id 4 |'), s);
+  for (const bad of ['calc', '2.5', '-3', ',0', '0,', '5', 'null', 'NaN', '4,4']) assert.ok(!s.includes(bad), `"${bad}" must not reach the script`);
+  assert.deepStrictEqual([...out], [[4, '133']]);
+});
+
+test('#115 S1: with no valid pid there is no PowerShell call and the answer is an empty map', () => {
+  const { queryStarts } = require('../host/heavy-lock');
+  let calls = 0;
+  const out = queryStarts(['1; calc', 0, -1, 1.5], () => { calls += 1; return { stdout: 'END' }; });
+  assert.strictEqual(calls, 0);
+  assert.deepStrictEqual([...out], []);
+});
