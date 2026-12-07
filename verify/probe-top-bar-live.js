@@ -40,11 +40,15 @@ const { spawnElectron, noteChild } = require('./lib/launch-electron');
 const { createSettingsGuard, openDurableSettingsGuard } = require('./lib/settings-guard');
 const { durableSnapshot, recoverLeftover } = require('./lib/file-snapshot');
 const { settleAfterChild } = require('./lib/guarded-parent');
+const { liveHostsUnder } = require('./lib/run-hosts');
+const { createSeenPids } = require('./lib/seen-pids');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
 
 const REPO = path.join(__dirname, '..');
+// The host's port; the parent needs it too, to find the host its child started (Dexter 9).
+const PORT = 7841;
 // Every settings file /model or /effort could rewrite. Guarded TWICE (2026-12-06, the probe-debt lane):
 //   - here, in the plain-node parent, durably: the originals go to the per-user stash folder first, and the
 //     parent puts the files back when the Electron child ends in ANY way (a crash, a hard kill of the child, the 300 s bail);
@@ -72,9 +76,17 @@ if (!process.versions.electron) {
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawnElectron(require('electron'), [__filename, ...process.argv.slice(2)],
     { stdio: 'inherit', windowsHide: true, env }, { keepEnv: ['CLAUDE_CUSTOM_CWD', 'CLAUDE_CUSTOM_HELPER', 'CLAUDE_CUSTOM_PORT', 'CLAUDE_CUSTOM_TOKEN'] });
-  // A signal death or a failed restore is never exit 0 (PR #284 r1 Y3; verify/lib/guarded-parent.js).
+  // A signal death or a failed restore is never exit 0 (PR #284 r1 Y3; verify/lib/guarded-parent.js). Dexter 9: the host the child
+  // started (this checkout's folder, this probe's PORT) is ended through its proven start first; one left alive keeps the stash.
   child.on('exit', (code, signal) => {
-    process.exit(settleAfterChild({ code, signal, guard: opened.guard, userSettings: guarded[0] }));
+    process.exit(settleAfterChild({ code, signal, guard: opened.guard, userSettings: guarded[0],
+      findSurvivors: () => liveHostsUnder(path.join(REPO, '.harness'), REPO, { exact: true }).filter((h) => h.port === PORT),
+      endSurvivors: (list) => {
+        const seen = createSeenPids();
+        for (const h of list) seen.add(h.pid, h.processStartedAt);
+        const { left } = seen.endAll();
+        return list.filter((h) => left.includes(h.pid));
+      } }));
   });
   return;
 }
@@ -83,7 +95,6 @@ const { app, BrowserWindow } = require('electron');
 const { probeWindowOptions } = require('../host/probe-window');
 const crypto = require('crypto');
 const OUT_DIR = process.argv[2] || path.join(REPO, '.harness', 'top-bar-shots');
-const PORT = 7841;
 const TOKEN = crypto.randomBytes(16).toString('hex');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 

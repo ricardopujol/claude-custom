@@ -111,9 +111,13 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null,
       err.changed = changed;
       throw err;
     }
-    if (onRestored) onRestored();
+    if (onRestored && !held) onRestored();
     return changed;
   }
+  // Sticky: once a caller knows a process it started may still write the files (PR #284 r1 Dexter 9), no later restore -- the
+  // 'exit' handler's included -- drops the durable stash.
+  let held = false;
+  const holdStash = () => { held = true; };
 
   function installExitRestore() {
     if (exitListener) return;
@@ -127,7 +131,7 @@ function createSettingsGuard(files, { snapshot: given = null, onRestored = null,
     exitListener = null;
   }
 
-  const api = { restore, installExitRestore, uninstallExitRestore, stashFile: null, _snapshot: snapshot };
+  const api = { restore, holdStash, installExitRestore, uninstallExitRestore, stashFile: null, _snapshot: snapshot };
   return api;
 }
 

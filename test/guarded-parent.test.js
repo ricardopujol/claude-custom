@@ -54,3 +54,49 @@ test('Y3: probe-top-bar-live opens the durable guard before it spawns Electron, 
   assert.match(src, /process\.exit\(settleAfterChild\(\{/);
   assert.doesNotMatch(src, /process\.exit\(code \?\? 0\)/, 'no "a signal death is 0" left');
 });
+
+// ---- PR #284 r1 (Dexter 9): the stash stays until no process the probe started is alive ----
+const { openDurableSettingsGuard } = require('../verify/lib/settings-guard');
+
+function guardedRun() {
+  const dir = tmpDir('cc-guarded-parent-');
+  const stash = path.join(dir, 'stash');
+  const user = path.join(dir, 'settings.json');
+  fs.writeFileSync(user, '{"model":"opus"}');
+  const { guard } = openDurableSettingsGuard([user], stash);
+  fs.writeFileSync(user, '{"model":"sonnet"}');                     // the child's /model, then the child is killed
+  return { guard, user };
+}
+
+test('Dexter 9: a host the child started is ended through its proven start before the restore; then the stash goes', () => {
+  const { guard, user } = guardedRun();
+  const ended = [];
+  const lines = [];
+  const code = settleAfterChild({ code: 0, guard, userSettings: user, log: (m) => lines.push(m),
+    findSurvivors: () => [{ pid: 501, port: 7841, processStartedAt: '134000000000000000' }],
+    endSurvivors: (list) => { ended.push(...list.map((h) => h.pid)); return []; } });
+  assert.deepStrictEqual(ended, [501]);
+  assert.strictEqual(code, 0);
+  assert.strictEqual(fs.readFileSync(user, 'utf8'), '{"model":"opus"}');
+  assert.ok(!fs.existsSync(guard.stashFile), 'nothing the probe started is alive: the stash is dropped');
+});
+
+test('Dexter 9: a survivor that could not be ended keeps the stash, says so, and is a non-zero exit', () => {
+  const { guard, user } = guardedRun();
+  const lines = [];
+  const code = settleAfterChild({ code: 0, guard, userSettings: user, log: (m) => lines.push(m),
+    findSurvivors: () => [{ pid: 502, port: 7841, processStartedAt: null }],
+    endSurvivors: (list) => list });
+  assert.strictEqual(fs.readFileSync(user, 'utf8'), '{"model":"opus"}', 'the files are still put back now');
+  assert.ok(fs.existsSync(guard.stashFile), 'but the stash is kept: the survivor may write the settings again');
+  assert.match(lines.join('\n'), /502[\s\S]*still alive[\s\S]*stash/);
+  assert.strictEqual(code, RESTORE_FAILED_EXIT);
+  guard.restore();                                                     // the process 'exit' handler's own pass
+  assert.ok(fs.existsSync(guard.stashFile), 'a later restore (the exit handler) does not drop it either');
+});
+
+test('Dexter 9: probe-top-bar-live hands settleAfterChild its own hosts (port, folder, proven start), ended through seen-pids', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'verify', 'probe-top-bar-live.js'), 'utf8');
+  assert.match(src, /findSurvivors: \(\) => liveHostsUnder\(path\.join\(REPO, '\.harness'\), REPO, \{ exact: true \}\)\.filter\(\(h\) => h\.port === PORT\)/);
+  assert.match(src, /seen\.add\(h\.pid, h\.processStartedAt\)/);
+});
