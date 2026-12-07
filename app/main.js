@@ -144,7 +144,7 @@ const { stopHost } = require('../host/stop-holder');
 const { createHomeActions } = require('./home-actions');
 // The tray icon (BACKLOG #119 A8): the needs-you count, show/hide, start minimised, minimise on close.
 const { createTrayController } = require('./tray-controller');
-const { createSharedRead } = require('./shared-read');
+const { createSharedRead } = require('../host/shared-read');
 const { renderTrayIcon } = require('./tray-icon');
 const { readTraySettings, writeTraySetting, registerTrayHandlers } = require('./tray-settings');
 // The indexing assistant (#66): a field in the strip; Enter appends the note verbatim to the selected project's backlog
@@ -418,7 +418,7 @@ function listBackground() {
 // The sessions with no window: ONE list for the process, with the tab ports of every window (a tab of any window is not "windowless").
 // fix/tray-menu-speed: the list costs two powershell.exe runs in sequence (7.7-9.2 s measured on Raider, 2026-11-28; #240 adds a third, in
 // parallel with the second, only while a live pid's start is unreadable), so it is read ONCE for the
-// process (app/shared-read.js): the tray and Home's cards share a read in flight, and the tray's menu opens from the last one that landed.
+// process (host/shared-read.js): the tray and Home's cards share a read in flight, and the tray's menu opens from the last one that landed.
 const sharedBackground = createSharedRead({ read: () => listBackground() });
 // `opts`: { fresh: true } for an ask made after a Stop, so it never gets a read that started before it (PR #267 Dexter 1, Miguel Y1).
 async function appBackgroundModel(opts) { return backgroundModelOf(await sharedBackground.refresh(opts)); }
@@ -495,7 +495,7 @@ const homeWindow = createHomeWindow({
 // The sessions with no window, as host rows: ONE read for the cards' counts and for Stop's choice (app/home-actions.js selectRows).
 // O1: the same read's every running host too (with a window or not), so a card held after its window closed knows when its sessions
 // ended; and what the read is unsure of, so an OS timeout changes no card's place (app/home-controller.js sessionFacts, PR #269
-// Dexter 1). On the process's ONE shared read (app/shared-read.js, PR #267): `opts.fresh`, a read that starts after this ask.
+// Dexter 1). On the process's ONE shared read (host/shared-read.js, PR #267): `opts.fresh`, a read that starts after this ask.
 async function homeSessionRows(opts) { return sessionFacts(await sharedBackground.refresh(opts), backgroundModelOf, windowlessItems); }
 const homeActions = createHomeActions({
   // the raw list (with `verified`), then the same menu model and windowless filter the cards count through

@@ -44,92 +44,18 @@ function validResizeDims(cols, rows) {
   return dim(cols) && dim(rows);
 }
 
-// The complete vocabulary of client->host control messages. Dexter + Miguel,
-// 2026-09-15: the first version of this classifier accepted ANY JSON object
-// carrying a string `type`, so a pasted JSON Schema fragment or a Google
-// service-account key (both start `{"type":"..."}`) matched the classifier,
-// matched no handler in host.js's dispatch, and was silently discarded with
-// no log and no trace -- a regression versus the pre-fix behaviour, which
-// typed it. Classifying by IDENTITY (is this one of ours?) rather than by
-// SHAPE (does it look like it could be one of ours?) restores the old
-// fall-through for everything else.
-const CONTROL_TYPES = new Set([
-  'resize', 'health', 'input', 'models', 'seat', 'fog', 'drop',
-  // #225 part 2: the Models tab asks for the council's real seats and saved runs. Off this list the frame is TYPED into the pty as JSON.
-  'council', 'council-run',
-  // Lean mode's "this window is lean" (#62): off the list it would be TYPED into the pty as JSON.
-  'lean',
-  // Both sides of this merge added a type. Taking either alone makes the
-  // other's frames fall through to `term.write` -- verbatim JSON typed into
-  // a session running --dangerously-skip-permissions. That has happened
-  // twice in this repo already (#24's `drop`, #29's `bugvault`), both times
-  // by resolving this exact list in favour of one side. `portrait` is FF7's.
-  'bugvault', 'projects', 'open', 'style', 'portrait',
-  // The tool belt (BACKLOG #17). Left off this list, an equip frame would be
-  // TYPED into the pty as literal JSON -- the hole described above.
-  'loadout-equip', 'loadout-unequip',
-  // The wand (BACKLOG #51): favourites edits and the skill rescan. Same hole if left off.
-  'wand-add', 'wand-update', 'wand-delete', 'wand-move', 'wand-skills', 'wand-reset',
-  // Claude's panel (BACKLOG #71): the window asks for the page and answers a host question. Same hole if left off.
-  'canvas-get', 'canvas-hosts',
-  // BACKLOG #14: {type:'roster', action:'hide'|'unhide', agent}. Absent from
-  // this list, a hide click would be typed into the session as JSON.
-  'roster',
-  // BACKLOG #10: open/close an agent's activity log. Listed here or the frame
-  // is typed into the pty (see the comment above).
-  'agent-log',
-  // BACKLOG #80: give / remove a medal, and the speech bubbles' switch. Off this list the frame is TYPED into the pty as JSON.
-  'medal', 'bubbles',
-  // Usage counters (audit move 2): the renderer reports a feature was used. Off this list the frame is TYPED into the pty as JSON.
-  'usage',
-  // Extension X1: *Open anyway* on a window the session lock blocked. Typed
-  // into the pty instead, it would reach a pty that doesn't exist yet.
-  'lock-override',
-  // Worktree tabs (PR 2). `stop`: closing a tab by hand ends its host; typed
-  // into the pty it would land in a session that may be running
-  // --dangerously-skip-permissions. `raise`: *Go to that session* asks the
-  // host to bring its windows forward -- the same hole if it is left off.
-  'stop', 'raise',
-  // *Stop that session* on a blocked pane: this host ends the lock's holder
-  // (host/stop-holder.js). Typed into the pty it would be the hole above.
-  'lock-stop-holder',
-  // ...and what it asks the holder: stop, but only with no window attached --
-  // decided by the holder in one step (idleStopVerdict below).
-  'stop-if-idle',
-  // Layout pass L1: a tab's own layout (*Just this tab*), kept by this host.
-  // Off this list the layout JSON would be TYPED into the session.
-  'layout-override',
-  // Layout pass L3: the Git panel asks for the tree (documentation/PLAN_GIT_TREE.md). Off this list,
-  // its every 30s re-ask would be TYPED into the session as JSON.
-  'git-tree',
-  // The Git panel's Graph view asks for the last 50 commits (host/git-graph.js), every 30s while it shows. Same hole.
-  'git-graph',
-  // The repo browser and code reader (#45 / #32): list / overlay / read / stat / diff, by `action`
-  // (host/repo-service.js). Off this list a `read` frame would be TYPED into the pty as JSON.
-  'repo',
-  // Docs drift (BACKLOG #39 job 2): dismiss a note / ask for the list. Off this list a dismiss would be TYPED into the pty as JSON.
-  'docs-drift',
-  // "Ask the repo" (BACKLOG #33): status / places / ask / explain / start-ollama, by `op` (host/ask-service.js). Off this list a question
-  // would be TYPED into the pty as JSON.
-  'ask',
-  // The Changes panel (BACKLOG #119 A3): list / base by `action` (host/changes.js), and the host's `changed` push. Off this list a list
-  // request would be TYPED into the pty as JSON.
-  'changes',
-  // The Map panel (BACKLOG #120) asks for the event rates and the tool in hand every few seconds while it shows. Off this list the
-  // frame would be TYPED into the pty as JSON.
-  'map',
-  // The Schedules panel (BACKLOG #119 A7): a window asks for the current list when the panel opens (host/schedules-control.js). Off this
-  // list the frame is TYPED into the pty as JSON.
-  'schedules',
-  // OSC 7501 (BACKLOG #116): the CLI's own state, host -> window. Listed so the hello tells a window the host sends it (an older host
-  // never does) and so a stray frame of this type is never TYPED into the pty as JSON.
-  'program-status',
-]);
-
-// `null` means "treat this frame as literal input"; otherwise the parsed
-// control message. A frame is control JSON only if it parses AND carries a
-// KNOWN type -- see CONTROL_TYPES above.
-function parseControlFrame(text) {
+// A frame is control only if its type is REGISTERED (host/control-registry.js), which the caller hands in as
+// `isControlType`. There is no list here: the allowed set is the set of registered handlers (Vladimir P5), so a type can
+// never be allowed with no handler, nor handled without being allowed.
+//
+// Classified by IDENTITY (is this one of ours?), never by SHAPE (could it be one of ours?). Dexter + Miguel,
+// 2026-09-15: a classifier that accepted ANY JSON object with a string `type` swallowed a pasted JSON Schema fragment or
+// a Google service-account key (both start `{"type":"..."}`) with no log and no trace. Anything not registered falls
+// through to literal input, as typed text always did.
+//
+// `null` means "treat this frame as literal input"; otherwise the parsed control message.
+function parseControlFrame(text, isControlType) {
+  if (typeof isControlType !== 'function') throw new TypeError('parseControlFrame needs isControlType (host/control-registry.js)');
   if (!text.startsWith('{')) return null;
   let msg;
   try {
@@ -137,15 +63,15 @@ function parseControlFrame(text) {
   } catch {
     return null;
   }
-  if (!msg || typeof msg !== 'object' || !CONTROL_TYPES.has(msg.type)) return null;
+  if (!msg || typeof msg !== 'object' || !isControlType(msg.type)) return null;
   return msg;
 }
 
 /**
  * The classify/dispatch/fall-through shape, extracted so it can be tested
  * without a live pty or websocket. `dispatch(msg)` is the caller's actual
- * handler (the resize/health/input/models/seat/fog if-chain in host.js);
- * `writeInput(text)` is `term.write`.
+ * handler (host.js: the registry's dispatch); `writeInput(text)` is
+ * `term.write`; `isControlType` is the registry's.
  *
  * Returns `{ handled, msg?, error? }`. `handled: false` means the frame was
  * literal input and `writeInput` was called with it. `handled: true` means
@@ -157,8 +83,8 @@ function parseControlFrame(text) {
  * original B1 finding, and it lives here now instead of only in host.js's
  * untested wiring.
  */
-function handleFrame(text, dispatch, writeInput) {
-  const msg = parseControlFrame(text);
+function handleFrame(text, dispatch, writeInput, isControlType) {
+  const msg = parseControlFrame(text, isControlType);
   if (msg) {
     try {
       dispatch(msg);
@@ -248,5 +174,5 @@ module.exports = {
   raiseTargets, idleStopVerdict, leftAsWindow, WINDOW_GONE_GRACE_MS, ONE_SHOT_MAX_MS,
   validAgentLogRequest, MAX_AGENT_NAME,
   validResizeDims, parseControlFrame, handleFrame,
-  MIN_TERMINAL_DIM, MAX_TERMINAL_DIM, CONTROL_TYPES,
+  MIN_TERMINAL_DIM, MAX_TERMINAL_DIM,
 };

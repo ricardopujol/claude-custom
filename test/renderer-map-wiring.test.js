@@ -23,7 +23,7 @@ const HOST_SRC = strip(fs.readFileSync(path.join(HOST, 'host.js'), 'utf8').repla
 const SHELL = strip(fs.readFileSync(path.join(APP, 'tab-shell.js'), 'utf8').replace(/\r\n/g, '\n'));
 const DOCK = fs.readFileSync(path.join(APP, 'dock-tree.js'), 'utf8');
 const { TABS } = require('../app/side-tabs');
-const { CONTROL_TYPES, parseControlFrame } = require('../host/control');
+const { CONTROL_TYPES, parseControlFrame } = require('./host-controls');
 const icons = require('../app/rail-icons');
 
 const START = RAW.indexOf('// MAP-BEGIN');
@@ -124,7 +124,7 @@ test('HOST: every hook event is counted, before the early returns that would hid
   const note = HOST_SRC.indexOf('mapFeed.note(ev)');
   const firstReturn = HOST_SRC.indexOf('if (isOccupancyOnly(ev)) { mood.handle(ev); return; }');
   assert.ok(note !== -1 && firstReturn !== -1 && note < firstReturn);
-  assert.match(HOST_SRC, /if \(msg\.type === 'map'\) \{[^}]*ws\.send\(JSON\.stringify\(\{ type: 'map', \.\.\.mapFeed\.snapshot\(\) \}\)\)/);
+  assert.match(HOST_SRC, /controls\.register\('map', \(msg, \{ ws \}\) => \{[^}]*ws\.send\(JSON\.stringify\(\{ type: 'map', \.\.\.mapFeed\.snapshot\(\) \}\)\)/);
   assert.match(HOST_SRC, /const mapFeed = createMapFeed\(\{ startedAt: Date\.now\(\) \}\)/);
 });
 

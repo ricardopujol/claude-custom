@@ -14,12 +14,6 @@ const path = require('path');
 
 const HOST = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
 
-function blockFrom(marker) {
-  const start = HOST.indexOf(marker);
-  assert.ok(start !== -1, `host.js must contain ${marker}`);
-  return HOST.slice(start, HOST.indexOf('\n    }', start));
-}
-
 test('the host remembers a tab\'s own layout in memory only, starting with none', () => {
   assert.match(HOST, /\nlet layoutOverride = null;/);
   assert.doesNotMatch(HOST, /store\.\w+\([^)]*layoutOverride/, 'never persisted: it dies with the session');
@@ -31,7 +25,7 @@ test('every attaching window is told the tab\'s own layout in its hello', () => 
 });
 
 test('a layout-override is checked, kept, and broadcast to every window on this host', () => {
-  const block = blockFrom("if (msg.type === 'layout-override') {");
+  const block = require('./host-controls').controlHandler('layout-override');
   assert.match(block, /const r = acceptOverride\(msg\.layout\);/);
   assert.match(block, /if \(!r\.ok\) \{[^}]*return;/);
   assert.match(block, /layoutOverride = r\.value;/);

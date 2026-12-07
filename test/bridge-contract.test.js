@@ -397,10 +397,10 @@ test('every password field in the lock panel has a real label', () => {
 });
 
 // --- host control frames added by worktree tabs ------------------------------
-// A control type missing from CONTROL_TYPES is typed into the pty as literal
-// JSON (happened twice). Each of these must be a known type AND have a
-// dispatch branch in host.js, or the frame is dropped after being classified.
-const { parseControlFrame } = require('../host/control');
+// A control type with no registered handler is typed into the pty as literal
+// JSON (happened twice while the allowed list and the handlers were two lists).
+// Each of these must be registered in host.js (host/control-registry.js).
+const { parseControlFrame, controlHandler } = require('./host-controls');
 const HOST_SRC = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
 
 for (const type of ['stop', 'raise']) {
@@ -409,7 +409,7 @@ for (const type of ['stop', 'raise']) {
   });
 
   test(`host.js dispatches ${type}`, () => {
-    assert.ok(HOST_SRC.includes(`msg.type === '${type}'`), `dispatchControl must handle ${type}`);
+    assert.ok(controlHandler(type), `host.js must register ${type}`);
   });
 }
 
@@ -419,13 +419,12 @@ test('hello tells every client which control types this host accepts', () => {
   const at = HOST_SRC.indexOf("type: 'hello'");
   assert.ok(at !== -1);
   const hello = HOST_SRC.slice(at, HOST_SRC.indexOf('});', at));
-  assert.match(hello, /controls:\s*\[\.\.\.CONTROL_TYPES\]/);
-  assert.match(HOST_SRC, /\bCONTROL_TYPES\b[^;]*\}\s*=\s*require\('\.\/control'\)/);
+  assert.match(hello, /controls:\s*controls\.types\(\)/);
+  assert.match(HOST_SRC, /const controls = createControlRegistry\(\);/);
 });
 
 test('raise answers the sender with raised + a window count, and tells every window', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'raise'");
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+  const branch = controlHandler('raise');
   // The sender is a one-shot client, not a window: `windows` counts the OTHERS,
   // and only they are told to come forward.
   assert.match(branch, /const targets = raiseTargets\(clients, ws\)/);
@@ -435,8 +434,7 @@ test('raise answers the sender with raised + a window count, and tells every win
 });
 
 test('stop runs shutdown() and then exits', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'stop'");
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+  const branch = controlHandler('stop');
   assert.ok(branch.indexOf('shutdown()') !== -1 && branch.indexOf('process.exit(0)') > branch.indexOf('shutdown()'));
 });
 

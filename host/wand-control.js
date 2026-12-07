@@ -37,7 +37,7 @@ const nodeFs = require('fs');
 const wand = require('./wand');
 
 const STORE_KEY = 'wand';
-// Every message type this control answers. host/control.js CONTROL_TYPES must list each, or the frame is
+// Every message type this control answers. host.js must register each (host/control-registry.js), or the frame is
 // typed into the pty as literal JSON (test/wand-wiring.test.js checks both lists against each other).
 const WAND_TYPES = Object.freeze(['wand-add', 'wand-update', 'wand-delete', 'wand-move', 'wand-skills', 'wand-reset']);
 

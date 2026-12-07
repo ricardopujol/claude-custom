@@ -75,7 +75,7 @@ test('H-PR3 (PR #265 Miguel Y1): the Stop and New lane effects are app/home-acti
   assert.match(MAIN, /async function homeSessionRows\(opts\) \{ return sessionFacts\(await sharedBackground\.refresh\(opts\), backgroundModelOf, windowlessItems\); \}/);
   // PR #265 Dexter R2-1: the raw list, so a stop can tell a verified read from an unverified one; the cards' own model and filter
   assert.match(MAIN, /const homeActions = createHomeActions\(\{[^\n]*\n\s*readList: \(\) => listBackground\(\),\s*itemsOf: \(list\) => backgroundModelOf\(list\)\.items,\s*windowlessOf: \(items\) => windowlessItems\(\{ items \}\),\s*stopHost: \(row\) => stopHost\(\{ row \}, hostStopDeps\(\)\),\s*projectOf: homePaths\.projectOf, keyOf: normPath,/);
-  // fix/tray-menu-speed: the cards' read is the tray's too (ONE shared read of the list: app/shared-read.js); Stop's readList stays fresh
+  // fix/tray-menu-speed: the cards' read is the tray's too (ONE shared read of the list: host/shared-read.js); Stop's readList stays fresh
   assert.match(MAIN, /async function appBackgroundModel\(opts\) \{ return backgroundModelOf\(await sharedBackground\.refresh\(opts\)\); \}/);
   // the cards count from the same rows, with the same projectOf and keyOf (PR #265 Dexter 2)
   // a forced refresh (after a Stop) asks the shared read fresh (PR #267 Dexter 1, Miguel Y1)
@@ -84,7 +84,7 @@ test('H-PR3 (PR #265 Miguel Y1): the Stop and New lane effects are app/home-acti
   assert.match(MAIN, /onSourcesChanged: \(\) => homePaths\.clear\(\),\s*visible: \(\) => homeWindow\.isOpen\(\) && homeWindow\.isVisible\(\),/);
   assert.match(MAIN, /askStop: \(key\) => homeActions\.ask\(key\),\s*stopSessions: \(key, token\) => homeActions\.stop\(key, token\),\s*newLane: \(root, branch\) => homeActions\.newLane\(root, branch\),/);
   assert.doesNotMatch(MAIN, /stopFolder\(/, 'never the folder stop: it matches a row\'s install (PR #265 Dexter 1)');
-  // PR #267: a session Home's Stop ended is dropped from the tray's kept list (app/shared-read.js forget, host/background-hosts.js withoutHost)
+  // PR #267: a session Home's Stop ended is dropped from the tray's kept list (host/shared-read.js forget, host/background-hosts.js withoutHost)
   assert.match(MAIN, /projectOf: homePaths\.projectOf, keyOf: normPath,\s*ended: \(row\) => sharedBackground\.forget\(\(list\) => withoutHost\(list, row\)\),/);
 });
 

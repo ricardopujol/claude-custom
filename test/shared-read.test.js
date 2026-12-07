@@ -1,8 +1,8 @@
 'use strict';
-// app/shared-read.js: one slow read for the process (the background-session list), shared while in flight, its last good answer kept.
+// host/shared-read.js: one slow read for the process (the background-session list), shared while in flight, its last good answer kept.
 const test = require('node:test');
 const assert = require('node:assert');
-const { createSharedRead } = require('../app/shared-read');
+const { createSharedRead } = require('../host/shared-read');
 
 function deferred() {
   let resolve; let reject;

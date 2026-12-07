@@ -7,7 +7,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { parseControlFrame, CONTROL_TYPES } = require('../host/control');
+const { parseControlFrame, CONTROL_TYPES, controlHandler } = require('./host-controls');
 
 const HOST_SRC = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
 
@@ -17,12 +17,9 @@ test('the ask frame is a known control type, never pty input', () => {
 });
 
 test('host.js dispatches ask to the service and answers on the same socket', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'ask'");
-  assert.ok(at !== -1, 'dispatchControl must handle ask');
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf("if (msg.type ===", at + 10));
+  const branch = controlHandler('ask');
   assert.match(branch, /askService\.handle\(msg\)/);
   assert.match(branch, /ws\.send\(JSON\.stringify\(reply\)\)/);
-  assert.match(branch, /return;/);
 });
 
 test('the host builds the Claude answerer from the claude it resolved for the session, with no API key of its own', () => {
@@ -52,8 +49,7 @@ test('a new window is handed the explainer in its handshake', () => {
 });
 
 test('the `panel` op tells the explainer which window has the panel open, is never answered, and a closed window stops counting', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'ask'");
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf("if (msg.type ===", at + 10));
+  const branch = controlHandler('ask');
   assert.match(branch, /msg\.op === 'panel'\) \{ askExplainer\.setPanel\(ws, msg\.open === true\); return; \}/);
   assert.ok(branch.indexOf("msg.op === 'panel'") < branch.indexOf('askService.handle(msg)'), 'before the service, which would answer it as an unknown op');
   assert.match(HOST_SRC, /askExplainer\.dropViewer\(ws\)/);

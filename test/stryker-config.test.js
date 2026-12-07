@@ -83,6 +83,9 @@ const REPO_SCANNING = new Set([
   'bounded-shutdown-process.test.js',   // #121 (PR #217): real children with a blocked event loop and a real watchdog; the pure tests are in bounded-shutdown.test.js, which IS in the command
   'canvas-mcp-process.test.js',    // #125: spawns the MCP server as a real process and names its script; split out of canvas-mcp.test.js so the in-process tests can be mutated
   'job-guard-process.test.js',     // #127: a real Job Object (real PowerShell, real sleepers, seconds per case); the pure tests are in job-guard.test.js
+  // Vladimir P5: the oracle half reads host.js's registrations as source text; it requires canvas-control / wand-control only for
+  // their type lists, which canvas-wiring and wand-wiring pin themselves. The pure half (control-registry.test.js) IS in the command.
+  'control-registry-oracle.test.js',
 ]);
 
 const testFiles = fs.readdirSync(path.join(ROOT, 'test'))
@@ -530,6 +533,14 @@ test('Jiandu Home H-PR2: the controller (every act validated) and the size-and-p
   for (const module of ['app/home-controller.js', 'app/home-bounds.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
   const cmd = conf.commandRunner.command.split(/\s+/);
   for (const t of ['test/home-controller.test.js', 'test/home-bounds.test.js', 'test/home-launch.test.js']) assert.ok(cmd.includes(t), `${t} is in the command`);
+});
+
+test('the control boundary (control or keystrokes) and the held events are mutated by their pure tests; the oracle stays out (PR #281 Miguel M2)', () => {
+  // host/control-registry.js decides whether a frame is a control or the person's own input. Not listing it is silent: no mutant, no number.
+  for (const module of ['host/control-registry.js', 'host/held-events.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+  const cmd = conf.commandRunner.command.split(/\s+/);
+  for (const t of ['test/control-registry.test.js', 'test/held-events.test.js']) assert.ok(cmd.includes(t), `${t} is in the command`);
+  assert.ok(!cmd.includes('test/control-registry-oracle.test.js'), 'the oracle reads host.js source: it stays out of the run');
 });
 
 test('the pty environment builder is mutated, and its tests are in the run (#74 F2, PR #246 Miguel Y6)', () => {

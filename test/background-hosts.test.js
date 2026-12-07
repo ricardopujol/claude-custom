@@ -505,7 +505,7 @@ test('M12: identitiesIn opens only <digits>.json, and reads the port from the na
   assert.deepStrictEqual(got.find(x => x.port === 5).parsed, { name: '5.json' });
 });
 
-// PR #267 Dexter 2: a session stopped from the tray's menu is dropped from the kept list (app/shared-read.js forget).
+// PR #267 Dexter 2: a session stopped from the tray's menu is dropped from the kept list (host/shared-read.js forget).
 test('withoutHost drops the row of exactly that host (pid, port and OS start), and keeps everything else of the list', () => {
   const { withoutHost } = require('../host/background-hosts');
   const a = { pid: 10, port: 7701, processStartedAt: '111', cwd: 'C:\a' };

@@ -252,7 +252,7 @@ test('the service shares one read between overlapping asks and never rejects', a
 });
 
 test('`git-graph` is on the control allow-list: off it, the panel\'s ask would be TYPED into the session as JSON', () => {
-  const { CONTROL_TYPES, parseControlFrame } = require('../host/control');
+  const { CONTROL_TYPES, parseControlFrame } = require('./host-controls');
   assert.ok(CONTROL_TYPES.has('git-graph'));
   assert.deepStrictEqual(parseControlFrame(JSON.stringify({ type: 'git-graph' })), { type: 'git-graph' });
 });
