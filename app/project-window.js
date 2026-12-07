@@ -1,25 +1,25 @@
 'use strict';
 /**
- * claude-custom :: one project's window, as an object (single-instance PR 1; several of them in one process since PR 2).
+ * claude-custom :: one project's window, as an object; one process can hold several.
  *
- * Everything that belongs to ONE project's window used to be a module-level `let` or `const` in app/main.js, because there was
- * exactly one project per Electron process: the launch folder and what it makes of itself (PROJECT, MODE, ...), the BrowserWindow,
- * its tab shell, marks, strip layout, occupancy and transcript scanners, issues, canvas and preview views, dev servers, focus mode,
- * cue and focus state, the close question and the one-window claim. They live here, in a closure made by createProjectWindow() and
- * started by its own start(); main.js keeps them in a registry (app/project-registry.js), one per project open in the process.
+ * Everything that belongs to ONE project's window lives here, in a closure made by createProjectWindow() and started by its own
+ * start(): the launch folder and what it makes of itself (PROJECT, MODE, ...), the BrowserWindow, its tab shell, marks, strip
+ * layout, occupancy and transcript scanners, issues, canvas and preview views, dev servers, focus mode, cue and focus state, the
+ * close question and the one-window claim. main.js keeps the windows in a registry (app/project-registry.js), one per project open
+ * in the process. The probe-only half (the probe driver's api, the screenshot path) is app/project-window-probe.js.
  *
  * WHAT STAYS IN main.js: every ipcMain registration (ipcMain.handle throws on a second one, so a window never touches ipcMain), the
  * app-wide services (the UI store, the tray, the Resources service and sampler, the quit handlers), the per-project records and units
  * it makes for each window (secrets, layout; lean, the indexing overlay) and the per-process constants. A window is HANDED what it needs:
  *
  *   electron   { app, BrowserWindow, WebContentsView, Menu, dialog, session }: this module never requires 'electron', so it loads
- *              under plain `node --test`, and the moved code keeps its text (`win = new BrowserWindow(...)`)
+ *              under plain `node --test`
  *   config     per-process constants (EXPLICIT_PORT, STRIP_HEIGHT, POLL_MS, PROBE_PORT, ...); a window that is not the process's own
  *              launch window is handed EXPLICIT_PORT null (a port-named launch is its own process)
  *              ATTACH_PORT (optional, #239): the ▾ menu's Open named this host; its folder's tab asks it first, once (app/attach-hint.js, per folder; a hint, never a refusal)
  *   services   app-wide effects the window calls (uiStore, forProbe, openInBrowser, the host helpers, isQuitting / setQuitting, and
  *              getResources / getTray / seenChanged / onWindowCreated / onClosed, which it reads live). EVERY window holds its own
- *              one-window claim (single-instance PR 3): `windowRouter` is the process's one window pipe (host/window-router.js), where the
+ *              one-window claim: `windowRouter` is the process's one window pipe (host/window-router.js), where the
  *              claim registers this window's entry, and `onProcessExit(pw, fn)` is main's one process 'exit' hook
  *   attach()   this window's OWN lean unit and indexing overlay, handed over before start()
  *
@@ -601,23 +601,11 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
     if (sel && !sel.webContents.isDestroyed()) { sel.webContents.focus(); lastFocusedView = sel; }
   }
 
-  // Attention raised from main, not from the page. The renderer's own
-  // Notification is subject to page permission and can neither flash the
-  // taskbar nor focus the window when clicked; this can do all three.
-  // FF4: a cue that survives until the window is LOOKED AT. The taskbar flash
-  // stops at the OS's discretion and is invisible in alt-tab, which shows a title
-  // and a thumbnail and nothing else. A border is part of the thumbnail, so it is
-  // legible exactly where you decide which window to return to.
-  //
-  // DECLARED ABOVE ITS CALLER. Miguel, PR #33, A7: it used to sit 23 lines
-  // below the handler that calls it, safe only because that handler runs
-  // asynchronously -- one synchronous call away from a TDZ ReferenceError.
-  //
-  // The state is kept here, not only in the pages. A5: `webContents.send`
-  // before the renderer has registered its listener is dropped on the floor,
-  // and a reload while the cue is up would clear it permanently -- a cue that
-  // silently stops meaning anything is worse than no cue, because the next
-  // real one says nothing either.
+  // Attention raised from main, not from the page: the renderer's own Notification is subject to page permission and can neither
+  // flash the taskbar nor focus the window when clicked. The cue survives until the window is LOOKED AT: the taskbar flash stops
+  // at the OS's discretion and is invisible in alt-tab, but a border is part of the thumbnail.
+  // The state is kept here, not only in the pages: a `webContents.send` before the renderer has registered its listener is
+  // dropped, and a reload while the cue is up would otherwise clear it for good.
   function setCue(on) {
     const flash = cueFlash(cueOn, !!on, focused);
     cueOn = !!on;
