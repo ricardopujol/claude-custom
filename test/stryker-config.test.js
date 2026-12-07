@@ -532,6 +532,14 @@ test('Jiandu Home H-PR2: the controller (every act validated) and the size-and-p
   for (const t of ['test/home-controller.test.js', 'test/home-bounds.test.js', 'test/home-launch.test.js']) assert.ok(cmd.includes(t), `${t} is in the command`);
 });
 
+test('the control boundary (control or keystrokes) and the held events are mutated by their pure tests; the oracle stays out (PR #281 Miguel M2)', () => {
+  // host/control-registry.js decides whether a frame is a control or the person's own input. Not listing it is silent: no mutant, no number.
+  for (const module of ['host/control-registry.js', 'host/held-events.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+  const cmd = conf.commandRunner.command.split(/\s+/);
+  for (const t of ['test/control-registry.test.js', 'test/held-events.test.js']) assert.ok(cmd.includes(t), `${t} is in the command`);
+  assert.ok(!cmd.includes('test/control-registry-oracle.test.js'), 'the oracle reads host.js source: it stays out of the run');
+});
+
 test('the pty environment builder is mutated, and its tests are in the run (#74 F2, PR #246 Miguel Y6)', () => {
   // It decides what every session the host starts inherits (PYTHON_BASIC_REPL, no provider or mod token in a shell tab). Not listing it is silent.
   for (const module of ['host/pty-env.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
