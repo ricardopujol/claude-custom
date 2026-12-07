@@ -8,22 +8,54 @@
  * ~/.claude/settings.json modified. `restore()` is SYNCHRONOUS, so it is safe on
  * the 'exit' event -- which DOES fire for process.exit() -- and `installExitRestore`
  * registers it there. Call it BEFORE anything that can rewrite the files.
+ *
+ * Every write is a temp file + rename in the same folder (CLAUDE.md: never open the
+ * real file with 'w' before the write is sure to succeed): a failed restore leaves
+ * the file as it was, never truncated.
+ *
+ * DURABLE (`openDurableSettingsGuard`, 2026-12-06, the probe-debt lane): a HARD kill
+ * (TerminateProcess, a tool timeout) runs no exit handler, so an in-memory snapshot
+ * dies with the process and ~/.claude/settings.json keeps whatever /model wrote.
+ * The durable guard also writes the originals to `<stashDir>/settings-stash.json`
+ * and removes it only once every file is back. The next run looks first:
+ *   - a stash whose files all still equal their originals: the earlier run did
+ *     restore (or touched nothing); the stash is dropped and the run goes on;
+ *   - a stash with a file that differs: the run is REFUSED, naming the file and
+ *     the stash. It never writes the stale original over the user's settings on
+ *     its own: the user may have edited them since.
  */
 const fs = require('fs');
+const path = require('path');
 
-function createSettingsGuard(files) {
-  const snapshot = new Map(files.map((f) => [f, fs.existsSync(f) ? fs.readFileSync(f) : null]));
+const STASH_NAME = 'settings-stash.json';
+
+function writeAtomic(file, bytes) {
+  const tmp = `${file}.restore${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, bytes);
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* never made */ }
+    throw err;
+  }
+}
+
+const readOrNull = (f) => { try { return fs.readFileSync(f); } catch { return null; } };
+const sameBytes = (a, b) => (a === null ? b === null : (b !== null && a.equals(b)));
+
+function createSettingsGuard(files, { snapshot: given = null, onRestored = null } = {}) {
+  const snapshot = given || new Map(files.map((f) => [f, readOrNull(f)]));
   let exitListener = null;
 
   // Returns the files that had changed (and are now put back). Idempotent.
   function restore() {
     const changed = [];
     for (const [f, before] of snapshot) {
-      const now = fs.existsSync(f) ? fs.readFileSync(f) : null;
-      if (before === null ? now === null : (now !== null && before.equals(now))) continue;
+      if (sameBytes(before, readOrNull(f))) continue;
       changed.push(f);
-      if (before === null) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, before);
+      if (before === null) fs.rmSync(f, { force: true }); else writeAtomic(f, before);
     }
+    if (onRestored) onRestored();
     return changed;
   }
 
@@ -42,4 +74,40 @@ function createSettingsGuard(files) {
   return { restore, installExitRestore, uninstallExitRestore, _snapshot: snapshot };
 }
 
-module.exports = { createSettingsGuard };
+/** What a leftover stash says: { files: [{ file, original: Buffer|null }] }, or null when there is none (or it can't be read). */
+function readStash(stashDir) {
+  let doc;
+  try { doc = JSON.parse(fs.readFileSync(path.join(stashDir, STASH_NAME), 'utf8')); } catch { return null; }
+  if (!doc || !Array.isArray(doc.files)) return null;
+  return { pid: doc.pid, at: doc.at, files: doc.files.filter((e) => e && typeof e.file === 'string')
+    .map((e) => ({ file: e.file, original: typeof e.b64 === 'string' ? Buffer.from(e.b64, 'base64') : null })) };
+}
+
+/**
+ * `{ refused: false, guard }` or `{ refused: true, why }`. The guard's restore() also drops the stash once every file is back.
+ */
+function openDurableSettingsGuard(files, stashDir) {
+  const stashFile = path.join(stashDir, STASH_NAME);
+  const left = readStash(stashDir);
+  if (left) {
+    const differs = left.files.filter((e) => !sameBytes(e.original, readOrNull(e.file)));
+    if (differs.length) {
+      return { refused: true, why: `a killed earlier run (pid ${left.pid}, ${left.at}) left ${differs.map((e) => e.file).join(', ')} `
+        + `different from the original it saved in ${stashFile}. Compare them and put back what you want, then delete that stash.` };
+    }
+    fs.rmSync(stashFile, { force: true });
+  } else if (fs.existsSync(stashFile)) {
+    return { refused: true, why: `${stashFile} exists but cannot be read; look at it, then delete it.` };
+  }
+  const snapshot = new Map(files.map((f) => [f, readOrNull(f)]));
+  fs.mkdirSync(stashDir, { recursive: true });
+  writeAtomic(stashFile, JSON.stringify({ pid: process.pid, at: new Date().toISOString(),
+    files: [...snapshot].map(([file, b]) => ({ file, b64: b === null ? null : b.toString('base64') })) }));
+  const dropStash = () => {
+    // Only when every file is really back: a restore that failed half-way keeps the stash for the next run to judge.
+    if ([...snapshot].every(([f, b]) => sameBytes(b, readOrNull(f)))) fs.rmSync(stashFile, { force: true });
+  };
+  return { refused: false, guard: createSettingsGuard(files, { snapshot, onRestored: dropStash }) };
+}
+
+module.exports = { createSettingsGuard, openDurableSettingsGuard, readStash, STASH_NAME };

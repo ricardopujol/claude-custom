@@ -37,24 +37,56 @@
    child, exactly as app/main.js does. */
 const { spawn } = require('child_process');
 const { spawnElectron, noteChild } = require('./lib/launch-electron');
+const { createSettingsGuard, openDurableSettingsGuard } = require('./lib/settings-guard');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+const REPO = path.join(__dirname, '..');
+// Every settings file /model or /effort could rewrite. Guarded TWICE (2026-12-06, the probe-debt lane):
+//   - here, in the plain-node parent, durably: the originals go to .harness/probe-top-bar-live/settings-stash.json first, and the
+//     parent puts the files back when the Electron child ends in ANY way (a crash, a hard kill of the child, the 300 s bail);
+//     a hard kill of the parent itself leaves the stash, and the next run refuses to start until a person has looked
+//     (verify/lib/settings-guard.js openDurableSettingsGuard);
+//   - in the Electron child, in memory, at its own finish and process exit, as before.
+// Every write is temp + rename, and the parent checks that ~/.claude/settings.json still parses after the restore.
+const guarded = [
+  path.join(os.homedir(), '.claude', 'settings.json'),
+  path.join(os.homedir(), '.claude', 'settings.local.json'),
+  path.join(REPO, '.claude', 'settings.json'),
+  path.join(REPO, '.claude', 'settings.local.json'),
+];
 
 if (!process.versions.electron) {
+  const opened = openDurableSettingsGuard(guarded, path.join(REPO, '.harness', 'probe-top-bar-live'));
+  if (opened.refused) {
+    console.log(`REFUSED: ${opened.why}`);
+    process.exit(2);
+  }
+  opened.guard.installExitRestore();
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawnElectron(require('electron'), [__filename, ...process.argv.slice(2)],
     { stdio: 'inherit', windowsHide: true, env }, { keepEnv: ['CLAUDE_CUSTOM_CWD', 'CLAUDE_CUSTOM_HELPER', 'CLAUDE_CUSTOM_PORT', 'CLAUDE_CUSTOM_TOKEN'] });
-  child.on('exit', (code) => process.exit(code ?? 0));
+  child.on('exit', (code) => {
+    let changed = [];
+    try { changed = opened.guard.restore(); } catch (err) { console.log(`settings restore FAILED in the parent: ${err.message}`); }
+    if (changed.length) console.log(`parent restored (the child had not): ${changed.join(', ')}`);
+    const user = guarded[0];
+    if (fs.existsSync(user)) {
+      try { JSON.parse(fs.readFileSync(user, 'utf8')); console.log(`${user} parses after the run`); } catch (err) {
+        console.log(`FAIL  ${user} does NOT parse after the run: ${err.message}`);
+        process.exit(1);
+      }
+    }
+    process.exit(code ?? 0);
+  });
   return;
 }
 
 const { app, BrowserWindow } = require('electron');
 const { probeWindowOptions } = require('../host/probe-window');
 const crypto = require('crypto');
-const fs = require('fs');
-const os = require('os');
-
-const REPO = path.join(__dirname, '..');
 const OUT_DIR = process.argv[2] || path.join(REPO, '.harness', 'top-bar-shots');
 const PORT = 7841;
 const TOKEN = crypto.randomBytes(16).toString('hex');
@@ -65,23 +97,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const HELPER = [path.join(REPO, '.harness', 'hook-helper.exe'),
   path.join(REPO, '..', 'claude-custom', '.harness', 'hook-helper.exe')].find(p => fs.existsSync(p));
 
-const guarded = [
-  path.join(os.homedir(), '.claude', 'settings.json'),
-  path.join(os.homedir(), '.claude', 'settings.local.json'),
-  path.join(REPO, '.claude', 'settings.json'),
-  path.join(REPO, '.claude', 'settings.local.json'),
-];
-const snapshot = new Map(guarded.map(f => [f, fs.existsSync(f) ? fs.readFileSync(f) : null]));
-function restore() {
-  const changed = [];
-  for (const [f, before] of snapshot) {
-    const now = fs.existsSync(f) ? fs.readFileSync(f) : null;
-    if (before === null ? now === null : (now !== null && before.equals(now))) continue;
-    changed.push(f);
-    if (before === null) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, before);
-  }
-  return changed;
-}
+const settingsGuard = createSettingsGuard(guarded);
+settingsGuard.installExitRestore();
+const restore = () => settingsGuard.restore();
 
 let host = null;
 let hostLog = '';
@@ -97,7 +115,8 @@ async function finish(code) {
   clearTimeout(bail);
   try { if (host) host.kill(); } catch {}
   await sleep(1500);
-  const changed = restore();
+  let changed = [];
+  try { changed = restore(); } catch (err) { console.log(`settings restore FAILED in the child (the parent tries again): ${err.message}`); }
   console.log(`\nsettings restored: ${changed.length ? changed.join(', ') : 'nothing had changed'}`);
   process.exitCode = code;
   app.quit();
@@ -261,14 +280,23 @@ app.on('ready', async () => {
     check(`model: a click on "${wantFamily}" is confirmed with a claude-${wantFamily}-* id`, !!modelDone,
       JSON.stringify(await chip('tb-model')));
     const accent = await js(`getComputedStyle(document.documentElement).getPropertyValue('--model-accent').trim()`);
-    const expected = { sonnet: '#4c8bf5', haiku: '#4caf6a' }[wantFamily];
-    check(`model: the accent is the ${wantFamily} colour`, accent.toLowerCase() === expected, accent);
+    // Backlog #64 (app/top-bar-display.js cueColour): an accent the person CHOSE beats the family cue, so on a machine with a
+    // chosen look (Raider: #ffdd00) the family colour is never on screen. Measured 2026-12-06: the old check expected the
+    // family colour regardless and failed on a correct window. Read the chosen accent from the page and expect it when set.
+    const chosen = String(await js(`(typeof chosenAccent === 'function' && chosenAccent(currentTheme)) || ''`) || '').toLowerCase();
+    const expected = chosen || { sonnet: '#4c8bf5', haiku: '#4caf6a' }[wantFamily];
+    check(chosen ? `model: the accent stays the CHOSEN accent ${chosen} (#64), not the ${wantFamily} colour` : `model: the accent is the ${wantFamily} colour`,
+      accent.toLowerCase() === expected, accent);
     await shot('3-model');
 
     // --- Dexter r2 N4: a [1m] alias is confirmed, not timed out ----------------
     await idle();
     await js(`requestSwitch('model', 'sonnet[1m]'); true`);
-    const oneM = await until(async () => { const c = await chip('tb-model'); return !c.pending && c; }, 10000);
+    // Wait past the app's own pending timeout (app/top-bar-display.js PENDING_TIMEOUT_MS, 15 s), not 10 s: a switch the CLI never
+    // confirms must end here as the app's own timeout notice. With 10 s the chip was still PENDING when the next cases ran, and
+    // the two bad-id checks below then read the stuck switch instead of their own refusal (measured 2026-12-06).
+    const pendingLimit = (await js(`typeof PENDING_TIMEOUT_MS === 'number' ? PENDING_TIMEOUT_MS : 15000`)) + 3000;
+    const oneM = await until(async () => { const c = await chip('tb-model'); return !c.pending && c; }, pendingLimit);
     check('1m: sonnet[1m] is confirmed by a claude-sonnet-*[1m] id, with no notice',
       !!oneM && /sonnet.*\[1m\]$/.test(oneM.title) && / · 1M$/.test(oneM.text) && !oneM.notice, JSON.stringify(await chip('tb-model')));
 
