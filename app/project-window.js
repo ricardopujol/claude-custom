@@ -13,7 +13,8 @@
  * it makes for each window (secrets, layout; lean, the indexing overlay) and the per-process constants. A window is HANDED what it needs:
  *
  *   electron   { app, BrowserWindow, WebContentsView, Menu, dialog, session }: this module never requires 'electron', so it loads
- *              under plain `node --test`
+ *              under plain `node --test`; destructured, not `electron.BrowserWindow`, because two wiring tests pin
+ *              `win = new BrowserWindow(`
  *   config     per-process constants (EXPLICIT_PORT, STRIP_HEIGHT, POLL_MS, PROBE_PORT, ...); a window that is not the process's own
  *              launch window is handed EXPLICIT_PORT null (a port-named launch is its own process)
  *              ATTACH_PORT (optional, #239): the ▾ menu's Open named this host; its folder's tab asks it first, once (app/attach-hint.js, per folder; a hint, never a refusal)
@@ -694,9 +695,6 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
     return view;
   }
 
-  // --- Claude's panel (BACKLOG #71) -------------------------------------------------------------
-  // One sealed WebContentsView per tab, laid over the dock panel's body (app/canvas-views.js). The tab's page is the trusted
-  // controller: it says when to show, where, and with which page, and relays the person's answer about a host.
   // How a tab's child view (Claude's panel, the Preview) sits in this window: the same four for both.
   const childViewHost = {
     addChild: (v) => win.contentView.addChildView(v),
@@ -705,6 +703,10 @@ function createProjectWindow({ launchCwd, electron, config, services }) {
     // a view made for a tab that is not the selected one must start hidden (a setOwnerVisible that came before it can't be replayed)
     isOwnerVisible: (owner) => { const sel = selectedView(); return !!sel && sel.webContents === owner; },
   };
+
+  // --- Claude's panel (BACKLOG #71) -------------------------------------------------------------
+  // One sealed WebContentsView per tab, laid over the dock panel's body (app/canvas-views.js). The tab's page is the trusted
+  // controller: it says when to show, where, and with which page, and relays the person's answer about a host.
   const canvasViews = createCanvasViews({
     WebContentsView, session,
     resolveHost: canvasProbeResolve,

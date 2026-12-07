@@ -1,7 +1,7 @@
 'use strict';
 /**
  * claude-custom :: a project window's probe-only half, in the main process (Vladimir P2): the tab probe driver's api and the
- * CLAUDE_CUSTOM_SCREENSHOT path. Moved out of app/project-window.js unchanged; it reads the window through `pw`, the view
+ * CLAUDE_CUSTOM_SCREENSHOT path. Moved out of app/project-window.js with identical behaviour; it reads the window through `pw`, the view
  * createProjectWindow hands it: live state (win, tabShell, focusMode, leanBridge, marks) through getters, read at the moment of
  * use as before, and the window's helpers and handed services as plain values.
  */
