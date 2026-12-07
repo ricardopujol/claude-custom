@@ -108,6 +108,7 @@ function summarize(run, key) {
     runId: run.runId,
     label: run.label,
     startedAt: run.startedAt,
+    finishedAt: run.finishedAt,
     costUsd: run.costUsd,
     verdict: run.verdict,
     seats: run.seats.map((s) => ({ model: s.model, label: s.label, pick: s.pick, status: s.status, error: s.error,
@@ -191,13 +192,19 @@ function createRunsCache({ dir, fsp = fs.promises } = {}) {
   return { refresh, readRun };
 }
 
-/** This UTC calendar month's runs: `{ month: 'YYYY-MM', runs, knownUsd, unknown }`. */
+/**
+ * This UTC calendar month's runs: `{ month: 'YYYY-MM', runs, knownUsd, unknown }`.
+ * The SOURCE OF TRUTH for spend is council-mcp's ledger, which charges each call in the month it was made; this is only the
+ * saved runs (hence "in saved runs" on screen). A run counts in the month it FINISHED, when that is known, else the month it
+ * started: its calls are closer to its end (PR #279 Dexter F7).
+ */
 function monthSummary(runs, now) {
   const d = new Date(now);
   const y = d.getUTCFullYear(); const m = d.getUTCMonth();
   let n = 0; let knownUsd = 0; let unknown = 0;
   for (const r of runs || []) {
-    const t = timeOf(r);
+    const f = r && typeof r.finishedAt === 'string' ? Date.parse(r.finishedAt) : NaN;
+    const t = Number.isFinite(f) ? f : timeOf(r);
     if (t === null) continue;
     const rd = new Date(t);
     if (rd.getUTCFullYear() !== y || rd.getUTCMonth() !== m) continue;

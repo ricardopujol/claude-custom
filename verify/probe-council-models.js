@@ -14,7 +14,8 @@
  *   2  the REAL-shaped seats file: three seats, "· 3", the button says "Ask all 3"
  *   3  the month line counts the known cost only and says the unknown one ("in saved runs")
  *   4  two runs, newest first, with dots; the unknown cost reads "cost unknown", never $0; a v:2 file is skipped and said
- *   5  typing a question shows council-mcp's worst case (~ $0.53 for a short prompt) and enables the button
+ *   5  typing a question shows the skill's worst case ($0.55 for a short prompt, each seat rounded up) and enables the button;
+ *      5b a question naming a .md file shows no number, and one ending in an @word cannot be sent (PR #279 Dexter)
  *   6  a run opens to its verdict, each seat folded; a seat opens to its answer; the note and run paths are shown
  *   7  a run file written while the window is open appears at the top (the host watches the folder), and an opened run stays open
  *   8  "Ask all" goes through the typing gate: the stand-in CLI (cmd.exe) has no Claude box, so it is refused and said -- nothing typed
@@ -227,7 +228,7 @@ async function main() {
 
   // 3 ------------------------------------------------------------------------------
   check('3: the month line: known cost of the cap, "in saved runs", the unknown run said',
-    s1.month === '$0.12 of $20 this month, in saved runs (1 run with cost unknown)', JSON.stringify(s1.month));
+    s1.month === '≥ $0.12 of $20 this month, in saved runs (1 run with cost unknown, 1 file unreadable)', JSON.stringify(s1.month));
 
   // 4 ------------------------------------------------------------------------------
   const [r0, r1] = s1.runs;
@@ -240,10 +241,18 @@ async function main() {
   await sleep(300);
   await shoot(app, '1-council');
 
+  // 5b (PR #279 Dexter F3 and the @word note) ----------------------------------------
+  await view(app, 'councilDo', { action: 'type', text: 'C:\\notes\\question.md' });
+  const s5md = await waitFor(async () => { const p = await council(app); return p && p.worst === 'worst case shown when the skill plans it' ? p : null; }, 5000);
+  check('5b: a question naming a .md file shows no number', !!s5md, '');
+  await view(app, 'councilDo', { action: 'type', text: 'look at @src/ma' });
+  const s5at = await waitFor(async () => { const p = await council(app); return p && p.send && p.send.disabled === true ? p : null; }, 5000);
+  check('5b: ...a question ending in an @word cannot be sent', !!s5at, '');
+
   // 5 ------------------------------------------------------------------------------
   await view(app, 'councilDo', { action: 'type', text: 'Postgres or\nSQLite?' });
   const s5 = await waitFor(async () => { const p = await council(app); return p && p.send && p.send.disabled === false ? p : null; }, 5000);
-  check('5: a typed question shows council-mcp\'s worst case and enables "Ask all 3"', !!s5 && s5.worst === 'worst case \u2248 $0.53', JSON.stringify(s5 && [s5.worst, s5.send]));
+  check('5: a typed question shows council-mcp\'s worst case and enables "Ask all 3"', !!s5 && s5.worst === 'worst case \u2248 $0.55', JSON.stringify(s5 && [s5.worst, s5.send]));
 
   // 6 ------------------------------------------------------------------------------
   await view(app, 'councilDo', { action: 'openRun', index: 1 });
@@ -265,7 +274,7 @@ async function main() {
   fs.writeFileSync(path.join(runsDir, 'probe-c.json'), JSON.stringify(RUN_C));
   const s7 = await waitFor(async () => { const p = await council(app); return p && p.runs.length === 3 ? p : null; }, 15000);
   check('7: a run saved while the window is open appears at the top', !!s7 && s7.runs[0].label === RUN_C.label && /^(just now|1 min ago)$/.test(s7.runs[0].when), JSON.stringify(s7 && s7.runs.map(r => [r.label, r.when])));
-  check('7: ...the month line moved with it', !!s7 && s7.month === '$0.17 of $20 this month, in saved runs (1 run with cost unknown)', JSON.stringify(s7 && s7.month));
+  check('7: ...the month line moved with it', !!s7 && s7.month === '≥ $0.17 of $20 this month, in saved runs (1 run with cost unknown, 1 file unreadable)', JSON.stringify(s7 && s7.month));
   check('7: ...and the run that was open is still open after the re-read', !!s7 && s7.runs[2].label === RUN_A.label && s7.runs[2].open === true, JSON.stringify(s7 && s7.runs.map(r => r.open)));
   check('7: ...with its opened seat still open (PR #279 Miguel F3: rows are updated by key, not rebuilt)',
     !!s7 && s7.runs[2].seats.length === 3 && s7.runs[2].seats[0].open === true && s7.runs[2].seats[1].open === false, JSON.stringify(s7 && s7.runs[2].seats.map(s => s.open)));

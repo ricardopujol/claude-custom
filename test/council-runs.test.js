@@ -247,3 +247,36 @@ test('councilFrame: seats, the newest 50 summaries, the month from ALL runs, and
   assert.strictEqual(f.seats.capUsd, 20);
   assert.ok(!JSON.stringify(f).includes('"answer"'), 'no answers in the frame');
 });
+
+// ---- PR #279 Dexter ---------------------------------------------------------------------------------------------------
+
+test('D-F2: an unreadable runs folder (EPERM) gives a frame with the error, and its month line is not "$0.00"', async () => {
+  const D = require('../app/council-display');
+  const e = Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+  const listing = await createRunsCache({ dir: 'D:/runs', fsp: { readdir: async () => { throw e; } } }).refresh();
+  const f = councilFrame({ dir: 'D:/runs', seats: null, listing, now: Date.parse('2026-12-06T00:00:00Z') });
+  assert.match(f.error, /EPERM/);
+  assert.doesNotMatch(D.monthLine(f.month, 20, f), /\$0\.00/);
+  // a cut file this month: skipped, and the line says so
+  const listing2 = await createRunsCache({ dir: 'D:/runs', fsp: fakeFsp({ 'cut.json': '{"v":1,"run_id":"x","sea' }) }).refresh();
+  const f2 = councilFrame({ dir: 'D:/runs', seats: null, listing: listing2, now: Date.parse('2026-12-06T00:00:00Z') });
+  assert.strictEqual(f2.skipped, 1);
+  assert.strictEqual(D.monthLine(f2.month, 20, f2), 'cost unknown (1 file unreadable) this month, in saved runs');
+});
+
+test('D-F7: a run counts in the month it FINISHED in (when known), else the month it started', () => {
+  const now = Date.parse('2026-12-06T12:00:00Z');
+  const s = monthSummary([
+    { startedAt: '2026-11-30T23:59:58Z', finishedAt: '2026-12-01T00:00:09Z', costUsd: 0.1 },   // December
+    { startedAt: '2026-12-31T23:59:58Z', finishedAt: '2027-01-01T00:00:05Z', costUsd: 5 },     // January
+    { startedAt: '2026-12-02T00:00:00Z', finishedAt: 'garbage', costUsd: 0.2 },                // no finish: its start
+    { startedAt: '2026-12-02T00:00:00Z', costUsd: 0.3 },
+  ], now);
+  assert.strictEqual(s.runs, 3);
+  assert.ok(Math.abs(s.knownUsd - 0.6) < 1e-9);
+});
+
+test('D-F7: a summary carries finishedAt', async () => {
+  const r = await createRunsCache({ dir: 'D:/runs', fsp: fakeFsp({ 'real.json': REAL }) }).refresh();
+  assert.strictEqual(r.runs[0].finishedAt, '2026-12-06T10:16:10.000Z');
+});

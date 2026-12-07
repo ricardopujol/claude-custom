@@ -7145,10 +7145,11 @@ function renderCouncilAsk() {
   // F8: a seats file council-mcp refuses is no council to ask
   btn.disabled = !D.canAsk(councilInfo && councilInfo.seats) || councilTyping || !plan.line;
   // the question as it will be sent (joined lines, quotes when F7 adds them)
-  const w = D.worstCaseUsd(plan.line ? plan.line.slice('/council '.length) : prompt.value, seats);
-  worst.textContent = seats.length ? (w === null ? 'worst case: cost unknown' : 'worst case ≈ ' + D.usd(w)) : '';
-  worst.title = 'council-mcp\'s reservation for this question: its bytes + the /council skill\'s system role + 64 tokens in, ' +
-    'each seat\'s max_tokens out, at the prices in seats.toml. Context the skill adds to the prompt costs more.';
+  // PR #279 Dexter F3/F4: the skill's own cost line (rounded up per seat); no number for a question that names a .md file
+  worst.textContent = D.worstCase(plan.line ? plan.line.slice('/council '.length) : prompt.value, seats).text;
+  worst.title = 'The /council skill\'s cost line for this question: its bytes + the skill\'s system role + 64 tokens in, ' +
+    'each seat\'s max_tokens out, at the prices in seats.toml, each seat rounded up to the cent. ' +
+    'If the skill adds a Context section, its own line before the call is higher.';
 }
 
 function renderCatalogueTitle() {
@@ -7165,7 +7166,7 @@ function renderCouncil() {
   const count = document.getElementById('council-seat-count');
   const seats = document.getElementById('council-seats');
   const runs = document.getElementById('council-runs');
-  if (month) month.textContent = councilInfo ? D.monthLine(councilInfo.month, councilInfo.seats && councilInfo.seats.capUsd) : '';
+  if (month) month.textContent = councilInfo ? D.monthLine(councilInfo.month, councilInfo.seats && councilInfo.seats.capUsd, councilInfo) : '';
   if (count) count.textContent = councilInfo ? '· ' + councilSeatList().length : '';
   if (seats) D.paintSeats(seats, councilInfo && councilInfo.seats, document);
   if (runs) D.paintRuns(runs, councilInfo, Date.now(), { doc: document, onOpen: requestCouncilRun });

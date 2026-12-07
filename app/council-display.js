@@ -2,10 +2,9 @@
 /**
  * #225 part 2, option A: the Models tab's council section -- pure decisions and HTML strings, no DOM.
  *
- *   - worstCaseUsd: council-mcp's OWN reservation rule (src/council_mcp/server.py estimate_micro): input tokens
- *     bounded by the prompt's UTF-8 BYTE count plus 64 overhead tokens, output by the seat's max_tokens, at the
- *     seat's configured prices, summed over the seats. An unpriced seat makes the whole estimate unknown (null):
- *     unknown is never shown as $0.
+ *   - worstCase: the skill's own cost line (council-plan.js), which is council-mcp's reservation rule (server.py
+ *     estimate_micro): (prompt bytes + system role bytes + 64) in, max_tokens out, each seat rounded UP to the cent.
+ *     An unpriced seat, or a question that names a .md file, gives no number: unknown is never shown as $0.
  *   - askLine: what "Ask all N" types into THIS tab's session -- one line, `/council <text>`. Jiandu itself
  *     never calls OpenRouter and never spends: the session's /council skill does, through council-mcp's budget gate.
  *   - monthLine / paintSeats / paintRuns / fillRun: the header, the real seats and the run rows, painted as DOM nodes by
@@ -32,17 +31,53 @@ function utf8Bytes(s) {
   return unescape(encodeURIComponent(s)).length;
 }
 
-/** USD worst case for one council question, or null when it cannot be known. */
-function worstCaseUsd(text, seats) {
-  if (!Array.isArray(seats) || seats.length === 0) return null;
-  const inTokens = utf8Bytes(typeof text === 'string' ? text : '') + utf8Bytes(SYSTEM_ROLE) + OVERHEAD_TOKENS;
-  let micro = 0;
-  for (const s of seats) {
-    if (!s || !isNum(s.promptPerM) || !isNum(s.completionPerM) || !isNum(s.maxTokens)) return null;
-    // USD per million tokens == micro-dollars per token
-    micro += inTokens * s.promptPerM + s.maxTokens * s.completionPerM;
+/**
+ * A price as [digits, decimals] for the exact decimal value of String(n), the same digits as the server's
+ * Decimal(str(price)) and the skill's council-plan.js decimal(): 0.15 -> [15n, 2]. null when it is not a plain number >= 0.
+ */
+function decimal(n) {
+  const m = /^(\d+)(?:\.(\d+))?(?:e([+-]\d+))?$/.exec(String(n));
+  if (!m) return null;
+  const frac = m[2] || '';
+  const digits = BigInt(m[1] + frac);
+  const exp = Number(m[3] || 0) - frac.length;
+  return exp >= 0 ? [digits * 10n ** BigInt(exp), 0] : [digits, -exp];
+}
+
+/** One seat's worst case in micro-dollars, rounded UP (council-plan.js worstCaseMicro), or null when it is unpriced. */
+function seatMicro(seat, inTokens) {
+  if (!seat || !isNum(seat.maxTokens)) return null;
+  const pin = isNum(seat.promptPerM) ? decimal(seat.promptPerM) : null;
+  const pout = isNum(seat.completionPerM) ? decimal(seat.completionPerM) : null;
+  if (!pin || !pout) return null;
+  const d = Math.max(pin[1], pout[1]);
+  const scale = (x, from) => x * 10n ** BigInt(d - from);
+  const num = BigInt(inTokens) * scale(pin[0], pin[1]) + BigInt(seat.maxTokens) * scale(pout[0], pout[1]);
+  const den = 10n ** BigInt(d);
+  return Number((num + den - 1n) / den);   // USD per Mtok == micro-dollars per token
+}
+
+// The skill reads an argument that ends in .md as a FILE and sends its text (SKILL.md section 1), so the box cannot know the bytes.
+const NAMES_FILE = /\.md"?$/i;
+
+/**
+ * PR #279 Dexter F3/F4 (Miguel F4): ONE rule, the skill's own cost line. Per seat: (question bytes + the system role's bytes + 64)
+ * in at the prompt price, max_tokens out, rounded up to the micro-dollar and then to the cent; the cents summed
+ * (council-plan.js shownTotalCents). Returns { cents, text }; cents is null when it cannot be known, and the text says why.
+ * The skill can still add a "## Context" section; the tooltip says so (PR open question).
+ */
+function worstCase(text, seats) {
+  if (!Array.isArray(seats) || seats.length === 0) return { cents: null, text: '' };
+  const q = typeof text === 'string' ? text.trim() : '';
+  if (NAMES_FILE.test(q)) return { cents: null, text: 'worst case shown when the skill plans it' };
+  const inTokens = utf8Bytes(q) + utf8Bytes(SYSTEM_ROLE) + OVERHEAD_TOKENS;
+  let cents = 0;
+  for (const seat of seats) {
+    const micro = seatMicro(seat, inTokens);
+    if (micro === null) return { cents: null, text: 'worst case: cost unknown' };
+    cents += Math.ceil(micro / 10000);
   }
-  return micro / 1e6;
+  return { cents, text: 'worst case \u2248 $' + (cents / 100).toFixed(2) };
 }
 
 /** Money for a person: null/undefined is "cost unknown", never $0. */
@@ -62,6 +97,9 @@ function askLine(text) {
   if (t.length > ASK_MAX) return no(`the question is longer than ${ASK_MAX} characters`);
   if (CONTROL.test(t)) return no('the question has a control character, and only plain text can be typed');
   if (t.endsWith('\\')) return no('a question ending in a backslash cannot be typed: the terminal would take the Enter as a new line');
+  // PR #279 Dexter: a last word that starts with @ may leave the CLI's file list open, and the Enter could take a suggestion
+  // instead of sending. Not measured with the real CLI (PR open question); refused until it is.
+  if (/(^|\s)@\S*$/.test(t)) return no('a question ending in an @word cannot be typed: the terminal may take the Enter as a file pick. Add a word after it');
   // PR #279 Miguel F7: the skill reads `runs [N | run_id]` as "list runs" and an argument ending in .md as a file to read.
   // A question that looks like either is sent in double quotes, so the skill asks it instead.
   const quoted = /^runs(\s|$)/i.test(t) || /\.md$/i.test(t);
@@ -70,17 +108,26 @@ function askLine(text) {
 
 const plural = (n, one, many) => n + ' ' + (n === 1 ? one : many);
 
-/** "$0.42 of $20 this month, in saved runs (1 run with cost unknown)". From the saved runs, not the ledger. */
-function monthLine(month, capUsd) {
+/**
+ * "$0.42 of $20 this month, in saved runs (1 run with cost unknown)". From the saved runs, not the ledger.
+ * `listing` is the council frame: an unreadable folder (`error`) or files that could not be read (`skipped`) make the total
+ * a lower bound or unknown, never a confident $0.00 (PR #279 Dexter F2). A skipped file's month cannot be read, so all count.
+ */
+function monthLine(month, capUsd, listing) {
+  if (listing && typeof listing.error === 'string' && listing.error) return 'cannot read runs: this month\'s cost is unknown';
   if (!month || typeof month !== 'object') return '';
   const known = isNum(month.knownUsd) ? month.knownUsd : 0;
-  const unknownRuns = isNum(month.unknown) ? month.unknown : 0;
+  const unknownRuns = isNum(month.unknown) && month.unknown > 0 ? month.unknown : 0;
+  const skipped = listing && isNum(listing.skipped) && listing.skipped > 0 ? listing.skipped : 0;
+  const files = skipped ? plural(skipped, 'file', 'files') + ' unreadable' : '';
   // PR #279 Miguel F5: nothing known is not $0.00 (the absence-reported-as-zero trap). Wording is Ricardo's (PR open question).
-  if (known === 0 && unknownRuns > 0) return 'cost unknown (' + plural(unknownRuns, 'run', 'runs') + ') this month, in saved runs';
+  if (known === 0 && (unknownRuns > 0 || skipped > 0)) {
+    const parts = [unknownRuns ? plural(unknownRuns, 'run', 'runs') : '', files].filter(Boolean);
+    return 'cost unknown (' + parts.join(', ') + ') this month, in saved runs';
+  }
   const cap = isNum(capUsd) ? ' of ' + (Number.isInteger(capUsd) ? '$' + capUsd : usd(capUsd)) : '';
-  const unknown = isNum(month.unknown) && month.unknown > 0
-    ? ' (' + plural(month.unknown, 'run', 'runs') + ' with cost unknown)' : '';
-  return usd(known) + cap + ' this month, in saved runs' + unknown;
+  const notes = [unknownRuns ? plural(unknownRuns, 'run', 'runs') + ' with cost unknown' : '', files].filter(Boolean);
+  return (skipped ? '\u2265 ' : '') + usd(known) + cap + ' this month, in saved runs' + (notes.length ? ' (' + notes.join(', ') + ')' : '');
 }
 
 function whenText(iso, now) {
@@ -269,7 +316,7 @@ function fillRun(root, reply, doc) {
   row.dataset.loaded = row.dataset.sig;
 }
 
-const api = { worstCaseUsd, usd, askLine, monthLine, whenText, seatDot, errorText, canAsk, paintSeats, paintRuns, fillRun, ASK_MAX, SYSTEM_ROLE };
+const api = { worstCase, usd, askLine, monthLine, whenText, seatDot, errorText, canAsk, paintSeats, paintRuns, fillRun, ASK_MAX, SYSTEM_ROLE };
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = api;

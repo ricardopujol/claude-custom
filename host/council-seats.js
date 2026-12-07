@@ -21,7 +21,12 @@ const DEFAULT_MAX_TOKENS = 8000;
 
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const str = (v) => (typeof v === 'string' && v !== '' ? v : null);
-const posInt = (v) => (Number.isInteger(v) && v > 0 ? v : null);
+// pydantic's lax int (council-mcp config.py `max_tokens: int, gt=0`): a whole number, 16000.0 included, or a string of digits.
+// 16000.5 and 0 are refused (PR #279 Dexter F5).
+const posInt = (v) => {
+  const n = typeof v === 'string' && /^\s*[+-]?\d+\s*$/.test(v) ? Number(v) : v;
+  return Number.isInteger(n) && n > 0 ? n : null;
+};
 
 /** Strips a trailing `# comment` that is outside any quoted string. */
 function stripComment(line) {
@@ -96,7 +101,10 @@ function parseSeatsToml(text) {
   }
 
   const maxTokens = posInt(tables.limits.max_tokens) || DEFAULT_MAX_TOKENS;
-  const refusal = refusalOf(tables, rawSeats);
+  // PR #279 Dexter F5: the server reads the file with read_text("utf-8"), which keeps a BOM, and tomllib refuses it.
+  const refusal = text.charCodeAt(0) === 0xfeff
+    ? 'the file starts with a BOM (byte order mark), which council-mcp cannot read; save it as UTF-8 without BOM'
+    : refusalOf(tables, rawSeats);
   const seats = [];
   for (const s of rawSeats) {
     const id = str(s.id);
@@ -125,6 +133,9 @@ function refusalOf(tables, rawSeats) {
   const cap = tables.budget.monthly_cap_usd;
   if (cap === undefined) return '[budget] monthly_cap_usd is missing';
   if (typeof cap === 'number' && !(cap >= 0)) return '[budget] monthly_cap_usd is below 0';
+  if (tables.limits.max_tokens !== undefined && !posInt(tables.limits.max_tokens)) {
+    return '[limits] max_tokens must be a whole number above 0';
+  }
   const ids = [];
   for (const s of rawSeats) {
     if (typeof s.id !== 'string' || s.id === '') return 'a [[seat]] has no id';

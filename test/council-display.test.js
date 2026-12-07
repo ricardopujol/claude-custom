@@ -11,32 +11,15 @@ const SEATS = [
   { id: 'x-ai/grok-4.7', label: 'Grok 4.7', provider: 'xAI', promptPerM: 2, completionPerM: 6, maxTokens: 8000 },
 ];
 
-test('worstCaseUsd: council-mcp rule -- (UTF-8 bytes + 64) in at the prompt price, max_tokens out, summed over seats', () => {
-  // the README's figure: about $0.53 for a short prompt (the system role adds about $0.002)
-  assert.strictEqual(D.usd(D.worstCaseUsd('hi', SEATS)), '$0.53');
-  // bytes, not characters: 'é' is 2 bytes
-  const one = [SEATS[0]];
-  assert.ok(Math.abs(D.worstCaseUsd('é', one) - D.worstCaseUsd('ab', one)) < 1e-15);
+test('worstCase: UTF-8 bytes, not characters', () => {
+  const one = [{ id: 'x/y', promptPerM: 1e6, completionPerM: 0, maxTokens: 1 }];
+  assert.strictEqual(D.worstCase('é', one).cents, D.worstCase('ab', one).cents);
+  assert.notStrictEqual(D.worstCase('é', one).cents, D.worstCase('a', one).cents);
 });
 
-// PR #279 Miguel F4: the /council skill ALWAYS sends this system role (council-plan.js DEFAULT_SYSTEM), and council-mcp's
-// reservation counts its bytes (server.py estimate_micro). Copied here by value: a change in the skill must show up as a red test.
+// PR #279 Miguel F4: the /council skill ALWAYS sends this system role (council-plan.js DEFAULT_SYSTEM). Copied here by value.
 const SKILL_SYSTEM = 'You are one seat on an advisory council. Answer independently and concretely; say what you are unsure of.';
-
-test('F4: the worst case counts the skill\'s system role, as council-mcp reserves it', () => {
-  assert.strictEqual(D.SYSTEM_ROLE, SKILL_SYSTEM);
-  const inTok = Buffer.byteLength(SKILL_SYSTEM, 'utf8') + 64;     // empty question
-  const micro = inTok * 8 + 8000 * 40 + inTok * 4 + 8000 * 20 + inTok * 2 + 8000 * 6;
-  assert.ok(Math.abs(D.worstCaseUsd('', SEATS) - micro / 1e6) < 1e-12);
-  const q = 'Postgres or SQLite?';
-  assert.ok(Math.abs(D.worstCaseUsd(q, [SEATS[0]]) - ((Buffer.byteLength(q) + inTok) * 8 + 8000 * 40) / 1e6) < 1e-12);
-});
-
-test('worstCaseUsd: an unpriced seat, or no seats, is UNKNOWN (null), never $0', () => {
-  assert.strictEqual(D.worstCaseUsd('x', [{ ...SEATS[0], completionPerM: null }]), null);
-  assert.strictEqual(D.worstCaseUsd('x', []), null);
-  assert.strictEqual(D.worstCaseUsd('x', null), null);
-});
+test('F4: the system role is the skill\'s', () => { assert.strictEqual(D.SYSTEM_ROLE, SKILL_SYSTEM); });
 
 test('usd: null says "cost unknown"; small amounts keep two significant figures', () => {
   assert.strictEqual(D.usd(null), 'cost unknown');
@@ -257,3 +240,57 @@ test('F3: the painters never use innerHTML', () => {
 
 // The shared-scope check (only `councilDisplay` leaks) lives in test/source-contracts.test.js and test/renderer-scope.test.js:
 // it reads the module as text, which the mutation command must not do.
+
+// ---- PR #279 Dexter ---------------------------------------------------------------------------------------------------
+
+// D-F2: an unreadable folder, or files that could not be counted, never read as a confident "$0.00".
+test('D-F2: the month line when the runs folder cannot be read, or files were skipped', () => {
+  const m = { knownUsd: 0, unknown: 0, runs: 0 };
+  assert.strictEqual(D.monthLine(m, 20, { error: 'the runs folder could not be read (EPERM)' }), 'cannot read runs: this month\'s cost is unknown');
+  assert.strictEqual(D.monthLine(m, 20, { skipped: 2 }), 'cost unknown (2 files unreadable) this month, in saved runs');
+  assert.strictEqual(D.monthLine({ knownUsd: 0.12, unknown: 0, runs: 1 }, 20, { skipped: 1 }),
+    '\u2265 $0.12 of $20 this month, in saved runs (1 file unreadable)');
+  assert.strictEqual(D.monthLine({ knownUsd: 0.12, unknown: 1, runs: 2 }, 20, { skipped: 2 }),
+    '\u2265 $0.12 of $20 this month, in saved runs (1 run with cost unknown, 2 files unreadable)');
+  assert.strictEqual(D.monthLine({ knownUsd: 0, unknown: 1, runs: 1 }, 20, { skipped: 2 }),
+    'cost unknown (1 run, 2 files unreadable) this month, in saved runs');
+  for (const extra of [{ error: 'x' }, { skipped: 1 }, { skipped: 3 }]) assert.doesNotMatch(D.monthLine(m, 20, extra), /\$0\.00/);
+});
+
+// D-F3 + D-F4 (and Miguel F4): ONE rule, the skill's: (bytes + the 105-byte system role + 64) in, max_tokens out, each seat
+// rounded UP to the micro-dollar and then to the cent, the cents summed (council-plan.js worstCaseMicro + shownTotalCents).
+test('D-F4: the worst case matches the skill\'s cost line: system role counted, each seat rounded UP to the cent', () => {
+  assert.strictEqual(Buffer.byteLength(D.SYSTEM_ROLE, 'utf8'), 105);
+  const w = D.worstCase('a'.repeat(429), SEATS);
+  // GPT (429+105+64)*8 + 8000*40 = 324784 -> 33 c; Gemini 2392 + 160000 = 162392 -> 17 c; Grok 1196 + 48000 = 49196 -> 5 c
+  assert.deepStrictEqual(w, { cents: 55, text: 'worst case \u2248 $0.55' });
+  // a short question: the README's "about $0.53" rounded up per seat
+  assert.strictEqual(D.worstCase('hi', SEATS).cents, 33 + 17 + 5);
+  // exact decimal prices: 0.15 must not drift into an extra cent
+  const cheap = [{ id: 'x/y', promptPerM: 0.15, completionPerM: 0.6, maxTokens: 10000 }];
+  // (2+105+64)*0.15 + 10000*0.6 = 25.65 + 6000 = 6025.65 -> 6026 micro -> 1 c
+  assert.strictEqual(D.worstCase('hi', cheap).cents, 1);
+});
+
+test('D-F3: a question that names a .md file cannot be estimated here: the skill reads the file; said, not a wrong number', () => {
+  for (const q of ['C:\\notes\\question.md', 'docs/plan.MD', '"C:\\notes\\question.md"']) {
+    const w = D.worstCase(q, SEATS);
+    assert.strictEqual(w.cents, null, q);
+    assert.strictEqual(w.text, 'worst case shown when the skill plans it', q);
+  }
+  assert.deepStrictEqual(D.worstCase('x', [{ ...SEATS[0], completionPerM: null }]), { cents: null, text: 'worst case: cost unknown' });
+  assert.deepStrictEqual(D.worstCase('x', []), { cents: null, text: '' });
+});
+
+// Dexter's coverage note: a question ending in `@<partial path>` may leave the CLI's file list open, so the gate's Enter could
+// take a suggestion instead of submitting. Not measured with the real CLI (open question); the safe default refuses it.
+test('askLine refuses a question that ends in an @word', () => {
+  for (const q of ['look at @src/ma', 'see @', '@readme']) {
+    const r = D.askLine(q);
+    assert.strictEqual(r.line, null, q);
+    assert.match(r.why, /@/, q);
+  }
+  assert.ok(D.askLine('ask @dexter about it').line, 'an @word in the middle is fine');
+  assert.ok(D.askLine('mail me at a@b.com please').line);
+  assert.ok(D.askLine('mail a@b.com').line, 'an address is not an @ mention');
+});

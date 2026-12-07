@@ -147,3 +147,27 @@ test('readCouncilSeats (async, F2): reads and parses', async () => {
   assert.strictEqual(r.path, 'f');
   assert.strictEqual(r.error, null);
 });
+
+// ---- PR #279 Dexter F5: refuse what council-mcp's load_config refuses (config.py), and say why ------------------------------
+
+test('D-F5: a file that starts with a BOM is refused: Python read_text(utf-8) keeps U+FEFF and tomllib rejects it', () => {
+  const r = parseSeatsToml('\ufeff' + REAL_SHAPE);
+  assert.match(r.refusal, /BOM/);
+  assert.strictEqual(parseSeatsToml(REAL_SHAPE).refusal, null);
+});
+
+test('D-F5: max_tokens follows pydantic (lax): 16000.0 is 16000; 16000.5 or 0 is refused, in [limits] and in a seat', () => {
+  const lim = (v) => REAL_SHAPE.replace(/max_tokens = [\d_]+/, 'max_tokens = ' + v);
+  const ok = parseSeatsToml(lim('16000.0'));
+  assert.strictEqual(ok.refusal, null);
+  assert.strictEqual(ok.maxTokens, 16000);
+  assert.strictEqual(ok.seats[0].maxTokens, 16000);
+  assert.match(parseSeatsToml(lim('16000.5')).refusal, /\[limits\] max_tokens/);
+  assert.match(parseSeatsToml(lim('0')).refusal, /\[limits\] max_tokens/);
+  assert.match(parseSeatsToml(lim('"8000"')).refusal || '', /^$/, 'a numeric string is coerced by pydantic (lax), not refused');
+});
+
+test('D-F5: an unpriced seat is refused; the refusal names the seat and the key', () => {
+  const unpriced = REAL_SHAPE.replace(/\nprompt_usd_per_mtok = [^\n]*/, '');
+  assert.match(parseSeatsToml(unpriced).refusal, /has no prompt_usd_per_mtok/);
+});
