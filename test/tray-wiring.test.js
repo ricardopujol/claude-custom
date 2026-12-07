@@ -118,9 +118,13 @@ test('the preload and the Style tab: the DESIRED state goes out, the saved answe
   assert.match(JS, /id="style-tray-close"/);
   assert.match(JS, /tray\.set\('trayIcon', trayIconBox\.checked\)/);
   assert.match(JS, /tray\.set\('minimiseOnClose', trayCloseBox\.checked\)/);
-  assert.match(JS, /^refreshTraySettings\(\);/m);
-  const refresh = JS.slice(JS.indexOf('function refreshTraySettings'), JS.indexOf('function settledChrome'));
-  assert.match(refresh, /setTimeout\(refreshTraySettings/, 'a null answer asks again, never reads as OFF');
+  assert.match(JS, /^traySetting\.refresh\(\);/m);
+  assert.match(JS, /\.then\(traySetting\.settle\)\.catch\(\(\) => traySetting\.refresh\(\)\)/);
+  const at = JS.indexOf('const traySetting = window.settingReader.create({');
+  assert.ok(at !== -1);
+  const refresh = JS.slice(at, JS.indexOf('\n});', at));
+  assert.match(refresh, /accept: \(s\) => !!s && typeof s === 'object',/, 'a null answer asks again, never reads as OFF');
+  assert.match(refresh, /apply: applyTraySettings,/);
 });
 
 test('found by a probe run: main imports menuModel, which appBackgroundModel calls (the tray said "menuModel is not defined" and listed no windowless session)', () => {

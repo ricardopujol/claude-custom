@@ -7341,7 +7341,7 @@ function bindAvatarSection() {
   const statusBox = document.getElementById('style-status-in-header');
   if (statusBox && chrome) {
     statusBox.addEventListener('change', () => {
-      chrome.setStatusInHeader(statusBox.checked).then(settledChrome).catch(refreshChromeSettings);
+      chrome.setStatusInHeader(statusBox.checked).then(chromeSetting.settle).catch(() => chromeSetting.refresh());
     });
   }
   // #71 question 8: Claude's panel on or off for the next session. Send the DESIRED state; main answers what the file now says, and null
@@ -7349,14 +7349,14 @@ function bindAvatarSection() {
   const canvasMcpBox = document.getElementById('style-canvas-mcp');
   if (canvasMcpBox && window.harness && window.harness.canvas) {
     canvasMcpBox.addEventListener('change', () => {
-      window.harness.canvas.settingsSet(canvasMcpBox.checked).then(settledCanvasMcp).catch(() => refreshCanvasMcp());
+      window.harness.canvas.settingsSet(canvasMcpBox.checked).then(canvasMcpSetting.settle).catch(() => canvasMcpSetting.refresh());
     });
   }
   // BACKLOG #119 A2: the claude-custom mod's switch, the same shape: send the desired state, settle on main's answer, re-read on null.
   const ccModBox = document.getElementById('style-cc-mod');
   if (ccModBox && window.harness && window.harness.ccMod) {
     ccModBox.addEventListener('change', () => {
-      window.harness.ccMod.settingsSet(ccModBox.checked).then(settledCcMod).catch(() => refreshCcMod());
+      window.harness.ccMod.settingsSet(ccModBox.checked).then(ccModSetting.settle).catch(() => ccModSetting.refresh());
     });
   }
   // BACKLOG #119 A8: the tray icon and minimise-on-close. Send the DESIRED state; main answers what it saved, and null (a failed
@@ -7364,16 +7364,16 @@ function bindAvatarSection() {
   const tray = window.harness && window.harness.tray;
   const trayIconBox = document.getElementById('style-tray-icon');
   if (trayIconBox && tray) {
-    trayIconBox.addEventListener('change', () => { tray.set('trayIcon', trayIconBox.checked).then(settledTray).catch(refreshTraySettings); });
+    trayIconBox.addEventListener('change', () => { tray.set('trayIcon', trayIconBox.checked).then(traySetting.settle).catch(() => traySetting.refresh()); });
   }
   const trayCloseBox = document.getElementById('style-tray-close');
   if (trayCloseBox && tray) {
-    trayCloseBox.addEventListener('change', () => { tray.set('minimiseOnClose', trayCloseBox.checked).then(settledTray).catch(refreshTraySettings); });
+    trayCloseBox.addEventListener('change', () => { tray.set('minimiseOnClose', trayCloseBox.checked).then(traySetting.settle).catch(() => traySetting.refresh()); });
   }
   const framelessBox = document.getElementById('style-frameless');
   if (framelessBox && chrome) {
     framelessBox.addEventListener('change', () => {
-      chrome.setFrameless(framelessBox.checked).then(settledChrome).catch(refreshChromeSettings);
+      chrome.setFrameless(framelessBox.checked).then(chromeSetting.settle).catch(() => chromeSetting.refresh());
     });
   }
 }
@@ -7391,73 +7391,47 @@ function applyChromeSettings(settings) {
   renderStatusFields(lastStatusFields);
   renderStylePanel();
 }
-// #71 question 8: the panel's MCP switch. Null (main couldn't read the file) stays unknown and asks again; never a guessed answer.
-function settledCanvasMcp(value) {
-  if (typeof value === 'boolean') { styleState = reduceCanvasMcp(styleState, value); renderStylePanel(); } else refreshCanvasMcp();
-}
-// ONE loop at a time, backing off and then stopping (PR #125 Miguel M3): a file main cannot read used to be asked about every second for the life
-// of the window, and a failed save could stack a second loop on top of a running one.
-let canvasMcpLoop = false;
-function refreshCanvasMcp(attempt = 0) {
-  if (!(window.harness && window.harness.canvas && window.harness.canvas.settingsGet)) return;
-  if (attempt === 0) { if (canvasMcpLoop) return; canvasMcpLoop = true; }
-  const again = () => {
-    const wait = canvasMcpRetryDelay(attempt);
-    if (wait === null) { canvasMcpLoop = false; return; }
-    setTimeout(() => refreshCanvasMcp(attempt + 1), wait);
-  };
-  window.harness.canvas.settingsGet().then((v) => {
-    if (typeof v === 'boolean') { canvasMcpLoop = false; settledCanvasMcp(v); } else again();
-  }).catch(again);
-}
+// Each switch is read through app/setting-reader.js: an answer main couldn't read stays unknown and is asked again, never a guessed
+// value, and main's answer to a save settles it.
+// #71 question 8: the panel's MCP switch. ONE loop at a time, backing off and then stopping: a file main cannot read would otherwise be
+// asked about every second for the life of the window, and a failed save could stack a second loop on top of a running one.
+const canvasMcpSetting = window.settingReader.create({
+  available: () => !!(window.harness && window.harness.canvas && window.harness.canvas.settingsGet),
+  get: () => window.harness.canvas.settingsGet(),
+  accept: (v) => typeof v === 'boolean',
+  apply: (value) => { styleState = reduceCanvasMcp(styleState, value); renderStylePanel(); },
+  delay: canvasMcpRetryDelay,
+  oneLoop: true,
+});
 // BACKLOG #119 A2: the mod's switch, read the same way as the panel's (one loop, backing off with the same delays, then stopping).
-function settledCcMod(value) {
-  if (typeof value === 'boolean') { styleState = reduceCcMod(styleState, value); renderStylePanel(); } else refreshCcMod();
-}
-let ccModLoop = false;
-function refreshCcMod(attempt = 0) {
-  if (!(window.harness && window.harness.ccMod && window.harness.ccMod.settingsGet)) return;
-  if (attempt === 0) { if (ccModLoop) return; ccModLoop = true; }
-  const again = () => {
-    const wait = canvasMcpRetryDelay(attempt);
-    if (wait === null) { ccModLoop = false; return; }
-    setTimeout(() => refreshCcMod(attempt + 1), wait);
-  };
-  window.harness.ccMod.settingsGet().then((v) => {
-    if (typeof v === 'boolean') { ccModLoop = false; settledCcMod(v); } else again();
-  }).catch(again);
-}
-// BACKLOG #119 A8: main's tray switches. Null (main couldn't read the file) stays unknown and asks again, never a guessed answer.
+const ccModSetting = window.settingReader.create({
+  available: () => !!(window.harness && window.harness.ccMod && window.harness.ccMod.settingsGet),
+  get: () => window.harness.ccMod.settingsGet(),
+  accept: (v) => typeof v === 'boolean',
+  apply: (value) => { styleState = reduceCcMod(styleState, value); renderStylePanel(); },
+  delay: canvasMcpRetryDelay,
+  oneLoop: true,
+});
+// BACKLOG #119 A8: main's tray switches, asked every second until main answers.
 function applyTraySettings(settings) {
   if (!settings || typeof settings !== 'object') return;
   styleState = reduceTraySettings(styleState, settings);
   renderStylePanel();
 }
-function settledTray(saved) {
-  if (saved && typeof saved === 'object') applyTraySettings(saved);
-  else refreshTraySettings();
-}
-function refreshTraySettings() {
-  if (!(window.harness && window.harness.tray)) return;
-  window.harness.tray.get().then((s) => {
-    if (s && typeof s === 'object') applyTraySettings(s);
-    else setTimeout(refreshTraySettings, 1000);
-  }).catch(() => setTimeout(refreshTraySettings, 1000));
-}
-function settledChrome(saved) {
-  if (saved && typeof saved === 'object') applyChromeSettings(saved);
-  else refreshChromeSettings();
-}
-// Null means main couldn't read the file just then (Dexter L2 #1): stay
-// unknown and ask again, never assume OFF -- the relay reads that file on its
-// own and may already be keeping the CLI row quiet.
-function refreshChromeSettings() {
-  if (!(window.harness && window.harness.chrome)) return;
-  window.harness.chrome.get().then((s) => {
-    if (s && typeof s === 'object') applyChromeSettings(s);
-    else setTimeout(refreshChromeSettings, 1000);
-  }).catch(() => setTimeout(refreshChromeSettings, 1000));
-}
+const traySetting = window.settingReader.create({
+  available: () => !!(window.harness && window.harness.tray),
+  get: () => window.harness.tray.get(),
+  accept: (s) => !!s && typeof s === 'object',
+  apply: applyTraySettings,
+});
+// The window chrome, asked every second until main answers. Never assume OFF (Dexter L2 #1): the relay reads that file on its own and
+// may already be keeping the CLI row quiet.
+const chromeSetting = window.settingReader.create({
+  available: () => !!(window.harness && window.harness.chrome),
+  get: () => window.harness.chrome.get(),
+  accept: (s) => !!s && typeof s === 'object',
+  apply: applyChromeSettings,
+});
 
 // BACKLOG #27: cost / lines / time / ctx>200k off the host's `statusFields`
 // (or null: unknown). Shown only while "status line in the header" is on, so
@@ -7542,11 +7516,11 @@ if (window.harness && window.harness.avatar) {
 }
 if (window.harness && window.harness.chrome) {
   window.harness.chrome.onChange(applyChromeSettings);
-  refreshChromeSettings();
+  chromeSetting.refresh();
 }
-refreshTraySettings();             // BACKLOG #119 A8: the tray switches in the Style tab
-refreshCanvasMcp();                // #71 question 8: the panel's switch in the Style tab
-refreshCcMod();                    // #119 A2: the claude-custom mod's switch, next to it
+traySetting.refresh();             // BACKLOG #119 A8: the tray switches in the Style tab
+canvasMcpSetting.refresh();        // #71 question 8: the panel's switch in the Style tab
+ccModSetting.refresh();            // #119 A2: the claude-custom mod's switch, next to it
 
 // The hover pencil on a roster face: pick a file, send it as the same
 // `portrait set` a drop sends, for the state the card is showing.
@@ -7658,27 +7632,26 @@ function takeFontSettings(raw) {
   renderStylePanel();
 }
 
-function refreshFontSettings() {
-  if (!(window.harness && window.harness.fonts)) return;
-  window.harness.fonts.get().then((r) => {
-    // ok / missing / corrupt are all answers (a corrupt record reads as the defaults, and the next pick repairs it).
-    // Unreadable (a transient lock) says nothing about the person's choice: stay unknown and ask again.
-    if (r && (r.status === 'ok' || r.status === 'missing' || r.status === 'corrupt')) takeFontSettings(r.settings);
-    else setTimeout(refreshFontSettings, 1000);
-  }).catch(() => setTimeout(refreshFontSettings, 1000));
-}
+const fontSetting = window.settingReader.create({
+  available: () => !!(window.harness && window.harness.fonts),
+  get: () => window.harness.fonts.get(),
+  // ok / missing / corrupt are all answers (a corrupt record reads as the defaults, and the next pick repairs it).
+  // Unreadable (a transient lock) says nothing about the person's choice: stay unknown and ask again, every second.
+  accept: (r) => !!r && (r.status === 'ok' || r.status === 'missing' || r.status === 'corrupt'),
+  apply: (r) => takeFontSettings(r.settings),
+});
 
 // Send ONLY the changed field(s) -- main merges them into the record as it is now; it answers what it stored, and null (a failed save) re-reads the truth instead of trusting the click.
 function setFontSettings(patch) {
   if (!(window.harness && window.harness.fonts) || !fontSettings) return;
   window.harness.fonts.set(patch)
-    .then((saved) => { if (saved) takeFontSettings(saved); else refreshFontSettings(); })
-    .catch(refreshFontSettings);
+    .then((saved) => { if (saved) takeFontSettings(saved); else fontSetting.refresh(); })
+    .catch(() => fontSetting.refresh());
 }
 
 if (window.harness && window.harness.fonts) {
   window.harness.fonts.onChange(takeFontSettings);     // another window's pick
-  refreshFontSettings();
+  fontSetting.refresh();
 }
 
 let fontMeasureCtx = null;

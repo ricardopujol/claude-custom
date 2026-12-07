@@ -208,6 +208,8 @@ const ALLOWED_GLOBALS = new Set([
   'mergeCatalogueReply', 'shouldClearPending',
   // app/dock-probe.js: the ?probe=1 dock driver, installed by renderer.js. ONE name leaves its IIFE.
   'dockProbe',
+  // app/setting-reader.js: "ask main until it answers" for the Style tab's install-wide settings. ONE name leaves its IIFE.
+  'settingReader',
 ]);
 
 // The scripts renderer.html loads from ./, in document order. node_modules

@@ -71,16 +71,19 @@ test('a live statusFields message and the hello both render the fields', () => {
 
 test('main\'s chrome settings are read once and followed, and re-render the fields', () => {
   assert.match(JS, /window\.harness\.chrome\.onChange\(applyChromeSettings\)/);
-  assert.match(JS, /^\s*refreshChromeSettings\(\);/m, 'the first read goes through the retrying reader');
+  assert.match(JS, /^\s*chromeSetting\.refresh\(\);/m, 'the first read goes through the retrying reader');
   const apply = fnBody('applyChromeSettings');
   assert.match(apply, /reduceChromeSettings\(/);
   assert.match(apply, /renderStatusFields\(/);
 });
 
 test('Dexter L2 #1: an unknown answer (null, or a failed read) is asked again, never taken as OFF', () => {
-  const body = fnBody('refreshChromeSettings');
+  const at = JS.indexOf('const chromeSetting = window.settingReader.create({');
+  assert.ok(at !== -1);
+  const body = JS.slice(at, JS.indexOf('\n});', at));
   assert.match(body, /chrome\.get\(\)/);
-  assert.match(body, /setTimeout\(refreshChromeSettings/, 'a null answer schedules another read');
+  assert.match(body, /accept: \(s\) => !!s && typeof s === 'object',/, 'a null answer is not a value: the reader asks again');
+  assert.doesNotMatch(body, /delay:|oneLoop/, 'every second, until main answers (app/setting-reader.js default; test/setting-reader.test.js)');
   assert.doesNotMatch(body, /statusInHeader:\s*false/);
 });
 

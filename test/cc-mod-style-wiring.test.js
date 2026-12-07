@@ -34,14 +34,17 @@ test('the Panel section draws the mod\'s checkbox with its description, disabled
 });
 
 test('the checkbox sends the desired state, settles on main\'s answer and re-reads on null', () => {
-  assert.match(JS, /window\.harness\.ccMod\.settingsSet\(ccModBox\.checked\)\.then\(settledCcMod\)\.catch\(\(\) => refreshCcMod\(\)\);/);
-  assert.match(JS, /function settledCcMod\(value\) \{\s*if \(typeof value === 'boolean'\) \{ styleState = reduceCcMod\(styleState, value\); renderStylePanel\(\); \} else refreshCcMod\(\);/);
-  assert.match(JS, /^refreshCcMod\(\);/m);
+  assert.match(JS, /window\.harness\.ccMod\.settingsSet\(ccModBox\.checked\)\.then\(ccModSetting\.settle\)\.catch\(\(\) => ccModSetting\.refresh\(\)\);/);
+  assert.match(JS, /^ccModSetting\.refresh\(\);/m);
 });
 
-test('the re-read backs off with the panel switch\'s own delays and never stacks a second loop', () => {
-  const fn = JS.slice(JS.indexOf('function refreshCcMod('), JS.indexOf('function settledChrome('));
-  assert.match(fn, /if \(attempt === 0\) \{ if \(ccModLoop\) return; ccModLoop = true; \}/);
-  assert.match(fn, /canvasMcpRetryDelay\(attempt\)/);
-  assert.match(fn, /if \(wait === null\) \{ ccModLoop = false; return; \}/);
+test('the re-read backs off with the panel switch\'s own delays and never stacks a second loop (the loop: test/setting-reader.test.js)', () => {
+  const at = JS.indexOf('const ccModSetting = window.settingReader.create({');
+  assert.ok(at !== -1);
+  const block = JS.slice(at, JS.indexOf('\n});', at));
+  assert.match(block, /available: \(\) => !!\(window\.harness && window\.harness\.ccMod && window\.harness\.ccMod\.settingsGet\)/);
+  assert.match(block, /get: \(\) => window\.harness\.ccMod\.settingsGet\(\)/);
+  assert.match(block, /accept: \(v\) => typeof v === 'boolean'/);
+  assert.match(block, /apply: \(value\) => \{ styleState = reduceCcMod\(styleState, value\); renderStylePanel\(\); \}/);
+  assert.match(block, /delay: canvasMcpRetryDelay,\s*oneLoop: true,/);
 });
