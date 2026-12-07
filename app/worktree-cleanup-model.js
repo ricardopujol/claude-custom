@@ -85,6 +85,23 @@ function lastActive(path, f, recents, keyOf) {
   return t;
 }
 
+// a row's folder key, or null (no path, or a key that cannot be made)
+function rowKey(w, keyOf) {
+  if (!w || typeof w.path !== 'string' || !w.path) return null;
+  try { const k = keyOf(w.path); return k === undefined ? null : k; } catch { return null; }
+}
+
+/**
+ * Every row of `rows` at folder `p`, by key (PR #270 tail Dexter F3). A re-check plans on THESE rows, never on one picked from them,
+ * so planCleanup's "named twice" rule holds in the re-check as in the scan. [] when `p` cannot be keyed.
+ */
+function rowsAt(rows, p, keyOf) {
+  let k;
+  try { k = keyOf(p); } catch { k = null; }
+  if (k === null || k === undefined) return [];
+  return listOf(rows).filter((w) => rowKey(w, keyOf) === k);
+}
+
 function planCleanup({ worktrees, facts, sessions, recents, keep, now, keyOf, matchKeyOf = keyOf, idleMs = IDLE_SPIKE_MS } = {}) {
   const out = [];
   const fs = facts && typeof facts === 'object' ? facts : {};
@@ -93,9 +110,7 @@ function planCleanup({ worktrees, facts, sessions, recents, keep, now, keyOf, ma
   // are keyed by folder, so they could belong to either row. (Found by the planning property test, seed -1845897333.)
   const seen = new Map();
   for (const w of listOf(worktrees)) {
-    if (!w || typeof w.path !== 'string' || !w.path) continue;
-    let k;
-    try { k = keyOf(w.path); } catch { k = null; }
+    const k = rowKey(w, keyOf);
     if (k !== null) seen.set(k, (seen.get(k) || 0) + 1);
   }
   for (const w of listOf(worktrees)) {
@@ -124,4 +139,4 @@ function planCleanup({ worktrees, facts, sessions, recents, keep, now, keyOf, ma
   return out;
 }
 
-module.exports = { planCleanup, blockersOf, insideFolder, sessionsState, IDLE_SPIKE_MS };
+module.exports = { planCleanup, rowsAt, blockersOf, insideFolder, sessionsState, IDLE_SPIKE_MS };

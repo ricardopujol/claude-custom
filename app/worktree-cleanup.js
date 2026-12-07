@@ -31,7 +31,7 @@
  */
 
 const path = require('path');
-const { planCleanup: planModel, blockersOf, sessionsState, insideFolder } = require('./worktree-cleanup-model');
+const { planCleanup: planModel, rowsAt, blockersOf, sessionsState, insideFolder } = require('./worktree-cleanup-model');
 
 const isDevPath = (p) => typeof p !== 'string' || /[\\/]dev[\\/]?$/i.test(p);
 const sentence = (s) => (/[.!?]$/.test(s) ? s : `${s}.`);
@@ -77,15 +77,17 @@ function createWorktreeCleanup(deps) {
   const readSessions = async () => { try { return await sessions(); } catch { return null; } };
   const readFacts = async (r, dev) => { try { return await facts(r, dev); } catch { return null; } };
 
-  // one worktree's plan, on facts and sessions read NOW
-  async function freshPlan(r, dev) {
+  // one worktree's plan, on facts and sessions read NOW. `same` is EVERY row of the list at r's folder (rowsAt), so the model's
+  // "named twice" rule holds here as in the scan (PR #270 tail Dexter F3): two rows plan nothing.
+  async function freshPlan(r, dev, same) {
     const [f, s] = await Promise.all([readFacts(r, dev), readSessions()]);
     const key = keyOf(r.path);
-    return { plan: planCleanup({ worktrees: [r], facts: f ? { [key]: f } : {}, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf, matchKeyOf })[0] || null, f, s };
+    const plan = planCleanup({ worktrees: same, facts: f ? { [key]: f } : {}, sessions: s, recents: safeRecents(), keep: safeKeep(), now: now(), keyOf, matchKeyOf });
+    return { plan: plan.find((x) => x && x.path === r.path) || null, f, s };
   }
 
-  async function removeOne(r, dev, out, key) {
-    const { plan } = await freshPlan(r, dev);
+  async function removeOne(r, dev, out, key, rows) {
+    const { plan } = await freshPlan(r, dev, rowsAt(rows, r.path, keyOf));
     if (!plan || plan.kind !== 'remove') {
       if (plan && plan.kind === 'blocked') out.blocked.push(`${r.branch} is merged but ${plan.reason}.`);
       return;
@@ -138,7 +140,7 @@ function createWorktreeCleanup(deps) {
     for (const item of plan) {
       if (item.kind !== 'remove') continue;
       const r = rows.find((x) => x.path === item.path);
-      await serial(() => removeOne(r, dev, out, p.key));
+      await serial(() => removeOne(r, dev, out, p.key, rows));
     }
     out.spikes = out.spikes.filter((x) => !(removedAt.get(keyOf(x.path)) > listedAfter));
     lines.set(p.key, out);
@@ -217,9 +219,10 @@ function createWorktreeCleanup(deps) {
     // one, or a detached HEAD with commits, is not this spike) and the model planned again on facts read now: still the same idle
     // spike, or nothing is removed. host/remove-idle-spike.ps1 checks the branch once more under the folder's lock.
     const rows = await Promise.resolve().then(() => list(offer.container)).catch(() => null);
-    const r = Array.isArray(rows) ? rows.find((x) => x && typeof x.path === 'string' && keyOf(x.path) === keyOf(offer.path)) : null;
+    const same = rowsAt(rows, offer.path, keyOf);
+    const r = same[0] || null;
     if (!r) return { ok: false, error: 'it is no longer a worktree of this project' };
-    const { plan: again, f, s } = await freshPlan(r, offer.dev);
+    const { plan: again, f, s } = await freshPlan(r, offer.dev, same);
     if (!again || again.kind !== 'spike' || r.branch !== offer.branch) return { ok: false, error: 'it is not idle now (it changed since the offer)' };
     const { known, running } = sessionsState(s, offer.path, matchKeyOf);
     const reasons = blockersOf({ dirty: f ? f.dirty : null, running, sessionsKnown: known, locked: false });

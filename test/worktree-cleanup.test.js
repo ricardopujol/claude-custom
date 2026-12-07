@@ -202,6 +202,27 @@ test('Dexter 5: the click checks the folder AGAIN: a new commit, another branch,
   for (const t of [fresh, other, detached, gone]) assert.deepStrictEqual(t.s.spikesRemoved, []);
 });
 
+test('PR #270 tail Dexter F3: the spike click applies the "named twice" rule too: a re-list naming the folder twice removes nothing', async () => {
+  const t = spikeRig();
+  await t.c.scan();
+  t.s.rows = [row('dev'), row('spike-z'), row('spike-z', { path: 'C:/p/spike-z/', branch: 'feat/b' })];
+  assert.deepStrictEqual(await t.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove'), { ok: false, error: 'it is not idle now (it changed since the offer)' });
+  const same = spikeRig();
+  await same.c.scan();
+  same.s.rows = [row('dev'), row('spike-z'), row('spike-z')];
+  assert.strictEqual((await same.c.spike('c:\\p', 'C:\\p\\spike-z', 'remove')).ok, false, 'even two rows with the same branch');
+  for (const x of [t, same]) assert.deepStrictEqual(x.s.spikesRemoved, []);
+});
+
+test('PR #270 tail Dexter F3: rowsAt is the one helper: every row of the list at that folder, by key', () => {
+  const { rowsAt } = require('../app/worktree-cleanup-model');
+  const rows = [row('dev'), row('spike-z'), row('spike-z', { path: 'C:/p/spike-z/' }), null, { branch: 'x' }];
+  assert.strictEqual(rowsAt(rows, 'C:\\P\\SPIKE-Z', keyOf).length, 2);
+  assert.deepStrictEqual(rowsAt(rows, 'C:\\p\\nope', keyOf), []);
+  assert.deepStrictEqual(rowsAt(null, 'C:\\p\\spike-z', keyOf), []);
+  assert.deepStrictEqual(rowsAt(rows, 'C:\\p\\spike-z', () => { throw new Error('x'); }), []);
+});
+
 test('W4: only a spike Home offered, by its exact path; anything else is refused', async () => {
   const t = spikeRig();
   await t.c.scan();
