@@ -38,6 +38,7 @@
 const { spawn } = require('child_process');
 const { spawnElectron, noteChild } = require('./lib/launch-electron');
 const { createSettingsGuard, openDurableSettingsGuard } = require('./lib/settings-guard');
+const { durableSnapshot, recoverLeftover } = require('./lib/file-snapshot');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -99,7 +100,23 @@ const HELPER = [path.join(REPO, '.harness', 'hook-helper.exe'),
 
 const settingsGuard = createSettingsGuard(guarded);
 settingsGuard.installExitRestore();
-const restore = () => settingsGuard.restore();
+// "Status line in the header" is the DEFAULT since #67: the relay (host/status-relay.js --quiet-when) then prints nothing and the
+// CLI drops its row, so the "user line" case below saw only the mode line on every machine (measured 2026-12-06: this checkout's
+// .harness/state/chrome-global.json says statusInHeader: true). The case is about the CHAIN (the user's own statusLine still runs
+// under the relay), so this run turns the header copy off for its own host and puts this checkout's file back after (durably: a
+// hard kill leaves the original beside it, and the next run restores it first; verify/lib/file-snapshot.js).
+const CHROME_FILE = path.join(REPO, '.harness', 'state', 'chrome-global.json');
+recoverLeftover(CHROME_FILE);
+const chromeSnap = durableSnapshot(CHROME_FILE);
+process.on('exit', () => chromeSnap.restore());
+{
+  let chrome = {};
+  try { chrome = JSON.parse(fs.readFileSync(CHROME_FILE, 'utf8')) || {}; } catch { chrome = {}; }
+  fs.mkdirSync(path.dirname(CHROME_FILE), { recursive: true });
+  fs.writeFileSync(`${CHROME_FILE}.probe${process.pid}`, JSON.stringify({ ...chrome, statusInHeader: false }, null, 2));
+  fs.renameSync(`${CHROME_FILE}.probe${process.pid}`, CHROME_FILE);
+}
+const restore = () => { chromeSnap.restore(); return settingsGuard.restore(); };
 
 let host = null;
 let hostLog = '';
@@ -118,8 +135,10 @@ async function finish(code) {
   let changed = [];
   try { changed = restore(); } catch (err) { console.log(`settings restore FAILED in the child (the parent tries again): ${err.message}`); }
   console.log(`\nsettings restored: ${changed.length ? changed.join(', ') : 'nothing had changed'}`);
-  process.exitCode = code;
-  app.quit();
+  if (failures.length) console.log(`\n${failures.length} FAILED: ${failures.join('; ')}`);
+  // app.exit, not process.exitCode + app.quit(): Electron's quit exits 0 whatever process.exitCode says, so this probe reported
+  // "2 FAILED" and exited 0 (measured 2026-12-06). The pause lets the lines above reach the parent's pipe.
+  setTimeout(() => app.exit(code), 500);
 }
 
 app.on('ready', async () => {
@@ -297,8 +316,23 @@ app.on('ready', async () => {
     // the two bad-id checks below then read the stuck switch instead of their own refusal (measured 2026-12-06).
     const pendingLimit = (await js(`typeof PENDING_TIMEOUT_MS === 'number' ? PENDING_TIMEOUT_MS : 15000`)) + 3000;
     const oneM = await until(async () => { const c = await chip('tb-model'); return !c.pending && c; }, pendingLimit);
-    check('1m: sonnet[1m] is confirmed by a claude-sonnet-*[1m] id, with no notice',
-      !!oneM && /sonnet.*\[1m\]$/.test(oneM.title) && / · 1M$/.test(oneM.text) && !oneM.notice, JSON.stringify(await chip('tb-model')));
+    // Two honest outcomes (measured 2026-12-06, CLI 2.1.337: `/model sonnet[1m]` answers "Set model to Sonnet 5.5" and the status
+    // document reports plain claude-sonnet-5-5; on 2.1.283 it reported claude-sonnet-5[1m]):
+    //   - the CLI keeps a [1m] id: the chip confirms it, " · 1M", no notice (Dexter r2 N4);
+    //   - the CLI drops the suffix: the app must NOT claim 1M and must not stay pending; it ends with its notice naming the id
+    //     the session reports. Whether that notice is the right thing to show is an open question in the PR, not decided here.
+    const cliLines = (await screen()).split('\n').filter(l => /Set model to|Kept model as/.test(l));
+    const cliSaid = cliLines.length ? cliLines[cliLines.length - 1].trim() : '';
+    const cliKept1m = /1M|\[1m\]/i.test(cliSaid);
+    console.log(`      the CLI after /model sonnet[1m]: "${cliSaid}"`);
+    if (cliKept1m || (oneM && /\[1m\]$/.test(oneM.title))) {
+      check('1m: sonnet[1m] is confirmed by a claude-sonnet-*[1m] id, with no notice',
+        !!oneM && /sonnet.*\[1m\]$/.test(oneM.title) && / · 1M$/.test(oneM.text) && !oneM.notice, JSON.stringify(await chip('tb-model')));
+    } else {
+      check('1m: the CLI dropped [1m] (it reports a plain sonnet id): the chip claims no 1M and ends with a notice, not stuck pending',
+        !!oneM && !oneM.pending && oneM.notice && !/1M/.test(oneM.text) && /the session reports claude-sonnet-/.test(oneM.title),
+        `${cliSaid} | ${JSON.stringify(await chip('tb-model'))}`);
+    }
 
     // --- dialog -----------------------------------------------------------------------
     await idle();
@@ -357,7 +391,6 @@ app.on('ready', async () => {
 
     console.log(`\nshots: ${path.resolve(OUT_DIR)}`);
     await finish(failures.length ? 1 : 0);
-    if (failures.length) console.log(`\n${failures.length} FAILED: ${failures.join('; ')}`);
   } catch (err) {
     console.error('probe failed:', err && err.stack);
     console.error('--- host log tail ---\n' + hostLog.split('\n').slice(-30).join('\n'));
