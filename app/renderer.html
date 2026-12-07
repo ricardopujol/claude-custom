@@ -1265,7 +1265,7 @@
     .zone[data-shape="wide"] .panel.on > #agents,
     .zone[data-shape="wide"] .panel.on > #vault-list,
     .zone[data-shape="wide"] .panel.on > #bugvault-list,
-    .zone[data-shape="wide"] .panel.on > #model-list,
+    .zone[data-shape="wide"] .panel.on > #model-catalogue,
     .zone[data-shape="wide"] .panel.on > #files-tree,
     .zone[data-shape="wide"] .panel.on > #projects-list,
     /* the Git dial takes the whole wide zone, so its drawer can sit beside it (#46) */
@@ -1509,7 +1509,7 @@
 
     /* --- model browser ---------------------------------------------------- */
     #models-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-    #council h3, #procs h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    #council h3, #council-proposed h3, #procs h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
       color: var(--dim); margin: 0 0 4px; font-weight: 600; }
     #seat-list { display: flex; flex-direction: column; gap: 3px; }
     .seat { display: flex; align-items: center; gap: 6px; padding: 4px 6px;
@@ -1524,6 +1524,44 @@
     #seat-warnings { margin-top: 4px; display: flex; flex-direction: column; gap: 3px; }
     .seat-warn { font-size: 10px; line-height: 1.35; color: var(--accent);
       border-left: 2px solid var(--accent); padding-left: 6px; opacity: .9; }
+    /* #225 part 2 (option A): the real council, its ask box and its saved runs. */
+    #council-month { font-size: 10px; color: var(--dim); }
+    #council-seats { display: flex; flex-direction: column; gap: 3px; }
+    #council-ask { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+    #council-prompt { width: 100%; box-sizing: border-box; min-height: 48px; resize: vertical; background: var(--panel);
+      color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; font-size: 11px; }
+    #council-ask .row { display: flex; align-items: center; gap: 6px; }
+    #council-send { font-size: 11px; }
+    #council-worst { font-size: 10px; color: var(--dim); }
+    #council-status { font-size: 10px; color: var(--dim); }
+    #council-status.bad { color: var(--bad); }
+    #council-runs { display: flex; flex-direction: column; gap: 3px; }
+    .c-run { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; }
+    .c-run > summary { display: flex; align-items: center; gap: 6px; padding: 4px 6px; cursor: pointer; list-style: none; }
+    .c-run > summary::-webkit-details-marker { display: none; }
+    .c-run[open] > summary { border-bottom: 1px solid var(--border); }
+    .c-run > :not(summary) { margin: 4px 6px; }
+    .c-dots { display: inline-flex; gap: 2px; }
+    .c-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }
+    .c-dot.ok { background: var(--ok); }
+    .c-dot.cut { background: var(--warn); }
+    .c-dot.bad { background: var(--bad); }
+    .c-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .c-when, .c-cost { color: var(--dim); font-size: 10px; white-space: nowrap; }
+    .c-cost.unknown { font-style: italic; }
+    .c-prompt { color: var(--dim); font-size: 10px; white-space: pre-wrap; }
+    .c-verdict { white-space: pre-wrap; line-height: 1.4; }
+    .c-seat > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 10px; }
+    .c-seat-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .c-pick { color: var(--accent); font-size: 10px; }
+    .c-gist { font-size: 10px; color: var(--dim); margin: 2px 0 2px 13px; }
+    .c-err { font-size: 10px; color: var(--bad); margin-left: 13px; }
+    .c-answer { white-space: pre-wrap; font: inherit; font-size: 10px; max-height: 240px; overflow: auto; margin: 2px 0 4px 13px; }
+    .c-path { font-size: 10px; word-break: break-all; }
+    #model-catalogue > summary { cursor: pointer; font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+      color: var(--dim); font-weight: 600; margin-bottom: 4px; }
+    #model-catalogue .cat-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+    #council-proposed h3 { margin-top: 2px; }
     #model-controls { display: flex; flex-direction: column; gap: 4px; }
     #model-controls .row { display: flex; gap: 4px; }
     #model-controls select, #model-search { background: var(--panel); color: var(--text);
@@ -2673,8 +2711,28 @@
         </div>
         <!-- Fog of war. The DARK rows are the point: files nobody has opened. -->
         <div class="panel" data-panel="models" id="models-body">
+          <!-- #225 part 2 (option A): the REAL council (council-mcp's seats.toml), an ask box that types /council into this tab's
+               session, and the /council skill's saved runs. Jiandu itself never calls OpenRouter or spends. -->
           <div id="council">
-            <h3>Council seats <span class="dim" id="seat-count"></span></h3>
+            <div id="council-month"></div>
+            <h3>Council seats <span class="dim" id="council-seat-count"></span></h3>
+            <div id="council-seats"><div class="none">reading the council seats…</div></div>
+            <div id="council-ask">
+              <textarea id="council-prompt" placeholder="Ask the council… (typed into this session as /council)" autocomplete="off"></textarea>
+              <div class="row">
+                <button type="button" id="council-send" disabled>Ask all</button>
+                <span id="council-worst"></span>
+              </div>
+              <div id="council-status" role="status"></div>
+            </div>
+            <h3>Runs · newest first</h3>
+            <div id="council-runs"><div class="none">loading the council runs…</div></div>
+          </div>
+          <details id="model-catalogue">
+          <summary id="model-catalogue-title">OpenRouter catalogue</summary>
+          <div class="cat-body">
+          <div id="council-proposed">
+            <h3>Seats picked here <span class="dim" id="seat-count"></span></h3>
             <div id="seat-list"><div class="none">no seats — the council needs models that fail differently</div></div>
             <div id="seat-warnings"></div>
           </div>
@@ -2698,6 +2756,8 @@
             <button type="button" id="model-refresh" title="force a fresh fetch from OpenRouter">Refresh</button>
           </div>
           <div id="model-list"><div class="none">loading the catalogue…</div></div>
+          </div>
+          </details>
         </div>
         <!-- The Files tab (#45). Module id stays `fog`: saved layouts and the dock tests name it. Drawn by
              app/repo-files-panel.js; every name in the tree is set with textContent. -->
@@ -2865,6 +2925,7 @@
   <script src="./models-favourites.js"></script>
   <script src="./models-refresh.js"></script>
   <script src="./models-catalogue.js"></script>
+  <script src="./council-display.js"></script>
   <script src="./paste-action.js"></script>
   <script src="./right-click-guard.js"></script>
   <script src="./chat-blocks.js"></script>
