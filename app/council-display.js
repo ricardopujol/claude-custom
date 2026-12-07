@@ -102,7 +102,16 @@ function seatDot(seat) {
   return 'unknown';
 }
 
-const DOT_WORD = { ok: 'answered', cut: 'answered, cut at max_tokens', bad: 'failed', unknown: 'status unknown' };
+/** A parsed seat error ({code, message}, host/council-runs.js) as one line: "timeout: no answer after 120 s". null when none. */
+function errorText(e) {
+  if (!e || typeof e !== 'object') return null;
+  const code = typeof e.code === 'string' && e.code ? e.code : '';
+  const msg = typeof e.message === 'string' ? e.message : '';
+  if (code && msg) return code + ': ' + msg;
+  return code || msg || 'failed (no reason saved)';
+}
+
+const DOT_WORD ={ ok: 'answered', cut: 'answered, cut at max_tokens', bad: 'failed', unknown: 'status unknown' };
 
 /** The real seats from council-mcp's seats.toml. */
 function seatsHtml(info) {
@@ -131,7 +140,7 @@ function seatHtml(s) {
     (s.pick ? '<span class="c-pick">' + esc(s.pick) + '</span>' : '') +
     '<span class="c-cost">' + esc(usd(s.costUsd)) + '</span>';
   const body = (s.gist ? '<div class="c-gist">' + esc(s.gist) + '</div>' : '') +
-    (s.error ? '<div class="c-err">' + esc(s.error) + '</div>' : '') +
+    (s.error ? '<div class="c-err">' + esc(errorText(s.error)) + '</div>' : '') +
     (s.truncated ? '<div class="c-err">the answer was cut at max_tokens</div>' : '') +
     (s.answer ? '<pre class="c-answer">' + esc(s.answer) + '</pre>' : (s.error ? '' : '<div class="none">no answer saved</div>'));
   return '<details class="c-seat"><summary title="' + esc((s.model || '') + ' -- ' + DOT_WORD[dot]) + '">' + head +
@@ -174,7 +183,7 @@ function runsHtml(frame, now, open) {
   return out.join('');
 }
 
-const api = { worstCaseUsd, usd, askLine, monthLine, whenText, seatDot, seatsHtml, runsHtml, ASK_MAX };
+const api = { worstCaseUsd, usd, askLine, monthLine, whenText, seatDot, errorText, seatsHtml, runsHtml, ASK_MAX };
 
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = api;

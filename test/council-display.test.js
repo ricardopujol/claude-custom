@@ -79,8 +79,12 @@ test('whenText: relative for recent runs, the date for older, honest when unread
 test('seatDot: error beats everything, then a cut answer, then ok; anything else is unknown', () => {
   assert.strictEqual(D.seatDot({ status: 'ok', truncated: false }), 'ok');
   assert.strictEqual(D.seatDot({ status: 'ok', truncated: true }), 'cut');
-  assert.strictEqual(D.seatDot({ status: 'error', error: 'timeout' }), 'bad');
-  assert.strictEqual(D.seatDot({ status: 'ok', error: 'x' }), 'bad');
+  assert.strictEqual(D.seatDot({ status: 'error', error: { code: 'timeout', message: '' } }), 'bad');
+  assert.strictEqual(D.seatDot({ status: 'ok', error: { code: null, message: 'x' } }), 'bad');
+  assert.strictEqual(D.errorText({ code: 'pending', message: 'never settled' }), 'pending: never settled');
+  assert.strictEqual(D.errorText({ code: 'timeout', message: '' }), 'timeout');
+  assert.strictEqual(D.errorText({ code: null, message: 'old string error' }), 'old string error');
+  assert.strictEqual(D.errorText(null), null);
   assert.strictEqual(D.seatDot({ status: null }), 'unknown');
   assert.strictEqual(D.seatDot(null), 'unknown');
 });
@@ -100,7 +104,7 @@ const RUN = {
   verdict: 'SQLite.', note: 'C:/vault/r1.md', file: 'C:/runs/r1.json',
   seats: [
     { model: 'openai/gpt-6.2-astra', label: 'GPT', pick: 'SQLite', gist: 'small', answer: 'Long <answer>', status: 'ok', error: null, costUsd: 0.05, truncated: false },
-    { model: 'x-ai/grok-4.7', label: 'Grok', pick: null, gist: null, answer: null, status: 'error', error: 'timeout', costUsd: null, truncated: false },
+    { model: 'x-ai/grok-4.7', label: 'Grok', pick: null, gist: null, answer: null, status: 'error', error: { code: 'budget_exceeded', message: 'the monthly cap of $20.00 would be exceeded' }, costUsd: null, truncated: false },
   ],
 };
 
@@ -118,7 +122,8 @@ test('runsHtml: a row per run with dots, label, when, and cost -- unknown cost n
   assert.match(html, /SQLite\./);
   assert.match(html, /<details class="c-seat"/);
   assert.match(html, /Long &lt;answer&gt;/);
-  assert.match(html, /timeout/);
+  assert.match(html, /budget_exceeded: the monthly cap of \$20\.00 would be exceeded/, 'F1: the code and the message');
+  assert.doesNotMatch(html, /no answer saved/, 'F1: a failed seat says why, not "no answer saved"');
   assert.match(html, /C:\/vault\/r1\.md/);
 });
 

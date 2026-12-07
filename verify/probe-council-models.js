@@ -189,7 +189,9 @@ const RUN_A = { v: 1, run_id: 'probe-a', label: 'Postgres or SQLite for the ledg
 const RUN_B = { v: 1, run_id: 'probe-b', label: 'Name the cache key', prompt: 'What should the cache key include?',
   started_at: iso(5 * 60000), finished_at: iso(4 * 60000), total_cost_usd: null, verdict: 'Path + mtime + size.',
   seats: [seat('openai/gpt-6.2-astra', 'GPT-6.2 Astra', { truncated: true }), seat('google/gemini-4-argon', 'Gemini 4 Argon'),
-    seat('x-ai/grok-4.7', 'Grok 4.7', { status: 'error', error: 'timeout after 120 s', answer: null, cost_usd: null })] };
+    // the shape council-save.js writes (test/council-run.fixture.json): error is {code, message}
+    seat('x-ai/grok-4.7', 'Grok 4.7', { status: 'error', error: { code: 'pending', message: 'the call never settled; the ledger keeps its reservation' },
+      answer: null, pick: null, gist: null, cost_usd: null, prompt_tokens: null, completion_tokens: null })] };
 
 async function main() {
   fs.mkdirSync(path.dirname(seatsFile), { recursive: true });
@@ -262,6 +264,14 @@ async function main() {
   check('7: a run saved while the window is open appears at the top', !!s7 && s7.runs[0].label === RUN_C.label && /^(just now|1 min ago)$/.test(s7.runs[0].when), JSON.stringify(s7 && s7.runs.map(r => [r.label, r.when])));
   check('7: ...the month line moved with it', !!s7 && s7.month === '$0.17 of $20 this month, in saved runs (1 run with cost unknown)', JSON.stringify(s7 && s7.month));
   check('7: ...and the run that was open is still open after the re-read', !!s7 && s7.runs[2].label === RUN_A.label && s7.runs[2].open === true, JSON.stringify(s7 && s7.runs.map(r => r.open)));
+
+  // 7b (PR #279 Miguel F1) ------------------------------------------------------------
+  await view(app, 'councilDo', { action: 'openRun', index: 1 });
+  await view(app, 'councilDo', { action: 'openSeat', index: 1, seat: 2 });
+  const s7b = await waitFor(async () => { const p = await council(app); return p && p.runs[1] && p.runs[1].seats[2] && p.runs[1].seats[2].open ? p : null; }, 8000);
+  const failed = s7b && s7b.runs[1].seats[2].text;
+  check('7b: a failed seat shows its error code and message, as council-save.js writes it', !!failed
+    && /pending: the call never settled; the ledger keeps its reservation/.test(failed) && !/no answer saved/.test(failed), JSON.stringify(failed));
 
   // 8 ------------------------------------------------------------------------------
   await view(app, 'councilDo', { action: 'send' });

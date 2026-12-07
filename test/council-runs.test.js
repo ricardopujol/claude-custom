@@ -27,6 +27,32 @@ test('parseRun: a v1 run keeps its fields and its file', () => {
     answer: 'Long answer', status: 'ok', error: null, costUsd: 0.05, promptTokens: 20, completionTokens: 300, truncated: false });
 });
 
+// PR #279 Miguel F1: the REAL sidecar, built by ~/.claude/skills/council/scripts/council-save.js (build + sidecar), writes a seat's
+// error as {code, message}. test/council-run.fixture.json is that output, verbatim.
+const REAL = require('fs').readFileSync(require('path').join(__dirname, 'council-run.fixture.json'), 'utf8');
+
+test('F1: the real sidecar: a failed seat keeps its error code AND message (timeout, pending, budget_exceeded)', () => {
+  const r = parseRun(REAL, 'C:/runs/x.json');
+  assert.strictEqual(r.seats.length, 4);
+  assert.strictEqual(r.seats[0].error, null);
+  assert.strictEqual(r.seats[0].truncated, true);
+  assert.deepStrictEqual(r.seats[1].error, { code: 'timeout', message: 'no answer after 120 s' });
+  assert.deepStrictEqual(r.seats[2].error, { code: 'pending', message: 'the call never settled; the ledger keeps its reservation' });
+  assert.deepStrictEqual(r.seats[3].error, { code: 'budget_exceeded', message: 'the monthly cap of $20.00 would be exceeded' });
+  assert.strictEqual(r.costUsd, 0.25023);
+});
+
+test('F1: an older file with a string error keeps it as the message; junk error shapes still mark the seat failed', () => {
+  const one = (error) => parseRun(run({ seats: [{ model: 'm', status: 'error', error }] }), 'f').seats[0].error;
+  assert.deepStrictEqual(one('timeout after 120 s'), { code: null, message: 'timeout after 120 s' });
+  assert.deepStrictEqual(one({ code: 'timeout' }), { code: 'timeout', message: '' });
+  assert.deepStrictEqual(one({ message: 'odd' }), { code: null, message: 'odd' });
+  assert.deepStrictEqual(one({ code: 3, message: 4 }), { code: null, message: '' });
+  assert.strictEqual(one(null), null);
+  assert.strictEqual(one(undefined), null);
+  assert.strictEqual(one(''), null);
+});
+
 test('parseRun: an unknown v, a non-object or bad JSON is null, never a throw', () => {
   assert.strictEqual(parseRun(run({ v: 2 }), 'f'), null);
   assert.strictEqual(parseRun(run({ v: '1' }), 'f'), null);

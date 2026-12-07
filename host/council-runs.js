@@ -5,7 +5,9 @@
  * The folder (`~/.claude/council/runs`, or `CLAUDE_CUSTOM_COUNCIL_RUNS`) is written by agent-creator's
  * /council skill, one JSON file per run, contract v1:
  *   {"v":1, run_id, label, prompt, started_at, finished_at, total_cost_usd, verdict,
- *    seats:[{model, label, pick, gist, answer, status, error, cost_usd, prompt_tokens, completion_tokens, truncated}]}
+ *    seats:[{model, label, pick, gist, answer, status: "ok" | "error", error: {code, message} | null, cost_usd, prompt_tokens,
+ *            completion_tokens, truncated}]}
+ * (council-save.js sidecar(); test/council-run.fixture.json is its real output)
  * plus an optional `note` (the vault note's path) when the skill writes one.
  *
  * Rules:
@@ -30,6 +32,20 @@ const count = (v) => (Number.isInteger(v) && v >= 0 ? v : null);
 const text = (v) => (typeof v === 'string' ? v : null);
 const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 
+/**
+ * A seat's error. council-save.js writes `{code, message}` (PR #279 Miguel F1: read as a string it was dropped, and a
+ * budget_exceeded / timeout / pending seat lost its reason). An older file's plain string is kept as the message.
+ * Anything else that is there (a junk shape) still counts as an error, with an empty message. null = no error.
+ */
+function parseError(e) {
+  if (e === null || e === undefined || e === '') return null;
+  if (typeof e === 'string') return { code: null, message: e };
+  if (isObj(e)) {
+    return { code: typeof e.code === 'string' && e.code !== '' ? e.code : null, message: typeof e.message === 'string' ? e.message : '' };
+  }
+  return { code: null, message: '' };
+}
+
 function parseSeat(s) {
   return {
     model: text(s.model),
@@ -38,7 +54,7 @@ function parseSeat(s) {
     gist: text(s.gist),
     answer: text(s.answer),
     status: text(s.status),
-    error: text(s.error),
+    error: parseError(s.error),
     costUsd: cost(s.cost_usd),
     promptTokens: count(s.prompt_tokens),
     completionTokens: count(s.completion_tokens),
