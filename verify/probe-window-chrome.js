@@ -17,7 +17,7 @@
  *      region, and it draws its own minimise and close
  *   2  #27: a status document pushed through the REAL relay (host/status-relay.js, the command the
  *      CLI runs) prints NOTHING (so the CLI drops its row) and reaches the host, and the tab's
- *      header shows its cost / lines / time in warpaint's formats
+ *      header shows its lines / time chips in warpaint's formats (no cost since 2026-10-26)
  *   3  #27 live: turning the setting off in the file (as another window would) hides the header
  *      fields within a poll, and the relay prints the user's row again -- no restart
  *
@@ -239,8 +239,11 @@ async function main() {
     const sf = st && st.viewDom && st.viewDom.statusFields;
     return sf && !sf.hidden ? sf : null;
   }, 10000);
-  check('2: ...and the document still reached the host: the header shows cost, lines and time',
-    !!shown && shown.text === '$1.23  │  +10/-2  │  1h05', JSON.stringify(shown));
+  // No cost since the chrome grammar (2026-10-26, app/status-fields-display.js: "on Max there is no extra spend"), and each field
+  // is its own chip, so the old '$1.23  │  +10/-2  │  1h05' text could never come back (#219 d: a stale premise, measured
+  // 2026-12-06 as "+10/-21h05"). The chips are read one by one (the probe driver's statusFields.chips).
+  check('2: ...and the document still reached the host: the header shows the lines and time chips (no cost)',
+    !!shown && JSON.stringify(shown.chips) === JSON.stringify(['+10/-2', '1h05']), JSON.stringify(shown));
   // Shown in the DOM is not shown on screen: it must have width and sit inside the window.
   check('2: ...on screen: it has width and sits inside the window', !!shown && shown.display !== 'none'
     && shown.rect && shown.rect.width > 0 && shown.rect.right <= shown.viewport, JSON.stringify(shown));
