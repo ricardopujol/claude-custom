@@ -611,8 +611,16 @@ async function main() {
   installSweep();
   // #197 Y1: a run killed HARD (no exit handler ran) left its copy on disk beside the file; put it back before the snapshot, or
   // the clobbered state would be snapshotted as "original". The durable snapshot keeps the copy on disk until it restores.
+  // PR #284 r1 Dexter 8: a leftover is put back only while the file still holds what the killed run wrote; a file changed since
+  // (the person used this checkout's app) is 'refused', left as it is, and this run stops.
   for (const f of LAYOUT_FILES) {
     const r = recoverLeftover(f);
+    if (r === 'refused') {
+      console.log(`REFUSED: ${f} changed after a killed run of this probe, so its saved original (${f}.probe-orig or .probe-absent) `
+        + 'was not written over it. Compare them, keep what you want, then delete the .probe-* files beside it.');
+      try { fs.rmSync(tmpBase, { recursive: true, force: true }); } catch { /* best effort */ }
+      return 2;
+    }
     if (r !== 'none') console.log(`recovered ${path.basename(f)} from a killed run's leftover (${r})`);
   }
   const snaps = LAYOUT_FILES.map(f => durableSnapshot(f));
@@ -631,8 +639,11 @@ async function main() {
   try {
     if (stopLoad || ecore) await sleep(3000);
     for (const [c, condition] of order) {
-      for (const f of LAYOUT_FILES) { try { fs.unlinkSync(f); } catch { /* none */ } }
+      // Through the snapshot, which records each change first, so a hard kill leaves a leftover the next run can judge (Dexter 8).
+      for (const s of snaps) s.remove();
       const r = await cycle(c, tmpBase, condition, ecore);
+      // What the app this cycle started wrote is the run's own.
+      for (const s of snaps) s.claim();
       if (r) results.push(r);
       await sleep(1000);
     }

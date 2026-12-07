@@ -48,9 +48,16 @@ function snapshotFile(file) {
  * then snapshot the clobbered state as "original". durableSnapshot also keeps the original ON DISK beside the file
  * (`<file>.probe-orig`, or an empty `<file>.probe-absent` when there was none) until restore() succeeds, and recoverLeftover(file),
  * called at the next start BEFORE the snapshot, puts a leftover back.
+ *
+ * WHOSE state it is (PR #284 r1, Dexter 8 = Miguel Y7), the settings guard's policy: recovery used to write the killed run's original
+ * over whatever the file held, so an edit made after the kill (the person picking another theme in that checkout's app) was lost.
+ * The probe now changes the file only through the snapshot -- write(bytes), remove(), or claim() for what an app it started wrote --
+ * and each first records that state in `<file>.probe-wrote`. recoverLeftover puts the original back only when the file still holds
+ * exactly what the probe recorded (or already equals the original); anything else is 'refused' and nothing is touched.
  */
 const asideOf = (file) => `${file}.probe-orig`;
 const absentOf = (file) => `${file}.probe-absent`;
+const wroteOf = (file) => `${file}.probe-wrote`;
 
 function writeAtomic(file, bytes) {
   const tmp = `${file}.restore${process.pid}`;
@@ -58,20 +65,42 @@ function writeAtomic(file, bytes) {
   fs.renameSync(tmp, file);
 }
 
-/** 'restored' (the original's bytes are back), 'removed' (there was no original: the file a killed run wrote is gone), or 'none'. */
+const sameBytes = (a, b) => (a === null ? b === null : (b !== null && a.equals(b)));
+
+// What the probe recorded as its own last state of `file`: { state: Buffer|null } (null: it removed the file), or null when none.
+function readWrote(file) {
+  const raw = readOrAbsent(wroteOf(file));
+  if (raw === null) return null;
+  let doc;
+  try { doc = JSON.parse(raw.toString('utf8')); } catch { return null; }
+  if (!doc || !('b64' in doc)) return null;
+  return { state: typeof doc.b64 === 'string' ? Buffer.from(doc.b64, 'base64') : null };
+}
+function recordWrote(file, state) {
+  writeAtomic(wroteOf(file), JSON.stringify({ b64: state === null ? null : state.toString('base64') }));
+}
+function dropSidecars(file) {
+  rmIfThere(asideOf(file));
+  rmIfThere(absentOf(file));
+  rmIfThere(wroteOf(file));
+}
+
+/**
+ * 'restored' (the original's bytes are back), 'removed' (there was no original: the file the killed run wrote is gone), 'unchanged'
+ * (the file already equals its original), 'refused' (the file holds something the probe did not write: nothing is touched, the copy
+ * stays beside it for a person to judge), or 'none' (no leftover).
+ */
 function recoverLeftover(file) {
-  if (fs.existsSync(asideOf(file))) {
-    writeAtomic(file, fs.readFileSync(asideOf(file)));
-    rmIfThere(asideOf(file));
-    rmIfThere(absentOf(file));
-    return 'restored';
-  }
-  if (fs.existsSync(absentOf(file))) {
-    rmIfThere(file);
-    rmIfThere(absentOf(file));
-    return 'removed';
-  }
-  return 'none';
+  const hasAside = fs.existsSync(asideOf(file));
+  if (!hasAside && !fs.existsSync(absentOf(file))) return 'none';
+  const original = hasAside ? fs.readFileSync(asideOf(file)) : null;
+  const now = readOrAbsent(file);
+  if (sameBytes(original, now)) { dropSidecars(file); return 'unchanged'; }
+  const wrote = readWrote(file);
+  if (!wrote || !sameBytes(wrote.state, now)) return 'refused';
+  if (original === null) rmIfThere(file); else writeAtomic(file, original);
+  dropSidecars(file);
+  return original === null ? 'removed' : 'restored';
 }
 
 function durableSnapshot(file) {
@@ -85,12 +114,15 @@ function durableSnapshot(file) {
   let restored = false;
   return {
     existed: original !== null,
+    // The probe's own changes: recorded FIRST, so a kill between the record and the change leaves the file at its original.
+    write(bytes) { recordWrote(file, bytes); writeAtomic(file, bytes); restored = false; },
+    remove() { recordWrote(file, null); rmIfThere(file); restored = false; },
+    claim() { recordWrote(file, readOrAbsent(file)); restored = false; },
     restore() {
       if (restored) return true;
       try {
         if (original === null) rmIfThere(file); else writeAtomic(file, original);
-        rmIfThere(asideOf(file));
-        rmIfThere(absentOf(file));
+        dropSidecars(file);
         restored = true;
         return true;
       } catch {
@@ -100,4 +132,4 @@ function durableSnapshot(file) {
   };
 }
 
-module.exports = { snapshotFile, durableSnapshot, recoverLeftover, asideOf, absentOf };
+module.exports = { snapshotFile, durableSnapshot, recoverLeftover, asideOf, absentOf, wroteOf };

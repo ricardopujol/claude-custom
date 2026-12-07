@@ -100,15 +100,20 @@ settingsGuard.installExitRestore();
 // under the relay), so this run turns the header copy off for its own host and puts this checkout's file back after (durably: a
 // hard kill leaves the original beside it, and the next run restores it first; verify/lib/file-snapshot.js).
 const CHROME_FILE = path.join(REPO, '.harness', 'state', 'chrome-global.json');
-recoverLeftover(CHROME_FILE);
+// PR #284 r1 Dexter 8 / Miguel Y7: a killed run's leftover is put back only while the file still holds what that run wrote; a file
+// the person changed since is 'refused', left alone, and this run stops (the parent sees exit 2).
+if (recoverLeftover(CHROME_FILE) === 'refused') {
+  console.log(`REFUSED: ${CHROME_FILE} changed after a killed run of this probe, so its saved original (${CHROME_FILE}.probe-orig `
+    + 'or .probe-absent) was not written over it. Compare them, keep what you want, then delete the .probe-* files beside it.');
+  process.exit(2);
+}
 const chromeSnap = durableSnapshot(CHROME_FILE);
 process.on('exit', () => chromeSnap.restore());
 {
   let chrome = {};
   try { chrome = JSON.parse(fs.readFileSync(CHROME_FILE, 'utf8')) || {}; } catch { chrome = {}; }
-  fs.mkdirSync(path.dirname(CHROME_FILE), { recursive: true });
-  fs.writeFileSync(`${CHROME_FILE}.probe${process.pid}`, JSON.stringify({ ...chrome, statusInHeader: false }, null, 2));
-  fs.renameSync(`${CHROME_FILE}.probe${process.pid}`, CHROME_FILE);
+  // Through the snapshot: it records what this run wrote before it writes (temp + rename).
+  chromeSnap.write(Buffer.from(JSON.stringify({ ...chrome, statusInHeader: false }, null, 2)));
 }
 const restore = () => { chromeSnap.restore(); return settingsGuard.restore(); };
 

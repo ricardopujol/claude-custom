@@ -39,8 +39,7 @@ test('a hard kill (no restore ran): the next run\'s recoverLeftover puts the ori
   const dir = tmpDir('cc-durable-snap-');
   const file = path.join(dir, 'layout-global.json');
   fs.writeFileSync(file, 'ORIGINAL');
-  durableSnapshot(file);                 // the killed run: snapshot taken ...
-  fs.unlinkSync(file);                   // ... the file removed, then TerminateProcess: no restore
+  durableSnapshot(file).remove();        // the killed run: snapshot taken, the file removed, then TerminateProcess: no restore
   assert.strictEqual(recoverLeftover(file), 'restored');
   assert.strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
   assert.strictEqual(fs.existsSync(asideOf(file)), false);
@@ -53,8 +52,7 @@ test('a hard kill (no restore ran): the next run\'s recoverLeftover puts the ori
 test('recoverLeftover: an "absent" marker left by a killed run removes the file that run wrote; nothing left is "none"', () => {
   const dir = tmpDir('cc-durable-snap-');
   const file = path.join(dir, 'layout-tree.json');
-  durableSnapshot(file);
-  fs.writeFileSync(file, 'the killed run wrote this');
+  durableSnapshot(file).write(Buffer.from('the killed run wrote this'));
   assert.strictEqual(recoverLeftover(file), 'removed');
   assert.deepStrictEqual(fs.readdirSync(dir), []);
   assert.strictEqual(recoverLeftover(file), 'none');
@@ -114,4 +112,73 @@ test('Miguel Y4: durableSnapshot of a file whose folder does not exist yet is "a
   assert.strictEqual(snap.restore(), true);
   assert.strictEqual(fs.existsSync(file), false);
   assert.deepStrictEqual(fs.readdirSync(path.dirname(file)), [], 'no marker or copy is left');
+});
+
+// ---- PR #284 r1 (Dexter 8 = Miguel Y7): recoverLeftover follows the settings guard's policy ----
+// It wrote the killed run's original over whatever the file held, so a later user edit (theme B picked after the kill) was lost.
+// The durable snapshot now records what the probe ITSELF wrote (write/remove/claim), and recovery puts the original back only
+// when the file still holds exactly that; anything else is "refused" and nothing is touched.
+test('Dexter 8: a user edit after the killed run is never written over: recoverLeftover refuses and keeps the copy', () => {
+  const dir = tmpDir('cc-durable-snap-');
+  const file = path.join(dir, 'chrome-global.json');
+  fs.writeFileSync(file, '{"statusInHeader":true,"theme":"A"}');
+  const snap = durableSnapshot(file);
+  snap.write(Buffer.from('{"statusInHeader":false,"theme":"A"}'));   // the probe's own edit, then the hard kill
+  fs.writeFileSync(file, '{"statusInHeader":false,"theme":"B"}');     // the person picks theme B afterwards
+  assert.strictEqual(recoverLeftover(file), 'refused');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), '{"statusInHeader":false,"theme":"B"}');
+  assert.strictEqual(fs.readFileSync(asideOf(file), 'utf8'), '{"statusInHeader":true,"theme":"A"}', 'the original is kept');
+});
+
+test('Dexter 8: the file still holding exactly what the probe wrote is put back', () => {
+  const dir = tmpDir('cc-durable-snap-');
+  const file = path.join(dir, 'chrome-global.json');
+  fs.writeFileSync(file, 'ORIGINAL');
+  durableSnapshot(file).write(Buffer.from('PROBE'));
+  assert.strictEqual(recoverLeftover(file), 'restored');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+  assert.deepStrictEqual(fs.readdirSync(dir), ['chrome-global.json'], 'no copy, marker or record is left');
+});
+
+test('Dexter 8: killed before the probe wrote anything: the file equals its original, the leftovers are dropped', () => {
+  const dir = tmpDir('cc-durable-snap-');
+  const file = path.join(dir, 'x.json');
+  fs.writeFileSync(file, 'ORIGINAL');
+  durableSnapshot(file);
+  assert.strictEqual(recoverLeftover(file), 'unchanged');
+  assert.deepStrictEqual(fs.readdirSync(dir), ['x.json']);
+});
+
+test('Dexter 8: a file that was absent and that someone else created after the kill is not removed', () => {
+  const dir = tmpDir('cc-durable-snap-');
+  const file = path.join(dir, 'layout-tree.json');
+  durableSnapshot(file).remove();
+  fs.writeFileSync(file, 'the app, opened by the person later');
+  assert.strictEqual(recoverLeftover(file), 'refused');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), 'the app, opened by the person later');
+});
+
+test('Dexter 8: claim() makes what is on disk now the run\'s own (an app the probe started wrote it)', () => {
+  const dir = tmpDir('cc-durable-snap-');
+  const file = path.join(dir, 'layout-global.json');
+  fs.writeFileSync(file, 'ORIGINAL');
+  const snap = durableSnapshot(file);
+  snap.remove();
+  fs.writeFileSync(file, 'written by the app this run started');
+  snap.claim();
+  assert.strictEqual(recoverLeftover(file), 'restored');
+  assert.strictEqual(fs.readFileSync(file, 'utf8'), 'ORIGINAL');
+});
+
+test('Dexter 8 wiring: probe-quit-linger and probe-top-bar-live stop on a refused leftover and change their files only through the snapshot', () => {
+  const read = (n) => fs.readFileSync(path.join(__dirname, '..', 'verify', n), 'utf8');
+  const ql = read('probe-quit-linger.js');
+  assert.match(ql, /recoverLeftover\(f\)[\s\S]{0,200}=== 'refused'[\s\S]{0,400}REFUSED[\s\S]{0,700}return 2;/);
+  assert.doesNotMatch(ql, /fs\.unlinkSync\(f\)/, 'the layout files are removed through snap.remove(), which records it');
+  assert.match(ql, /for \(const s of snaps\) s\.remove\(\);/);
+  assert.match(ql, /for \(const s of snaps\) s\.claim\(\);/);
+  const tb = read('probe-top-bar-live.js');
+  assert.match(tb, /recoverLeftover\(CHROME_FILE\) === 'refused'/);
+  assert.match(tb, /chromeSnap\.write\(/);
+  assert.doesNotMatch(tb, /fs\.renameSync\(`\$\{CHROME_FILE\}/, 'no write to the chrome file around the snapshot');
 });

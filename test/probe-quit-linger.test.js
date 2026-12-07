@@ -237,12 +237,12 @@ test('findForeignHost: a live host outside this run is returned; this run\'s and
 const at = (needle) => { const i = PROBE.indexOf(needle); assert.ok(i >= 0, `the probe has ${needle}`); return i; };
 
 test('Miguel B1: the probe refuses beside a live host BEFORE it touches the checkout\'s layout files', () => {
-  assert.ok(at('QL.findForeignHost(readHostIds()') < at('fs.unlinkSync(f)'));
+  assert.ok(at('QL.findForeignHost(readHostIds()') < at('s.remove();'));
   assert.match(PROBE, /if \(foreign\) \{[\s\S]{0,400}REFUSED[\s\S]{0,300}return 2;/);
 });
 
 test('Miguel B1: the layout files are put back from process exit (Ctrl+C included), armed before the first removal', () => {
-  const unlink = at('fs.unlinkSync(f)');
+  const unlink = at('s.remove();');
   assert.ok(at("process.on('exit', restoreState)") < unlink, 'the exit handler is armed before any file is removed');
   assert.ok(at('installSweep();') < unlink, 'the signal sweep (which exits, which restores) is armed before any file is removed');
   assert.match(PROBE, /const restoreState = \(\) => \{ for \(const s of snaps\) s\.restore\(\); \};/);
