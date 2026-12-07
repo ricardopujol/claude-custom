@@ -42,6 +42,7 @@ const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { readIdentity, writeIdentity, fileFor } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder, isInsideOf } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { startTimes } = require(path.join(ROOT, 'host', 'proc-start'));
 const { tmpDir } = require(path.join(ROOT, 'test', 'tmp-dir'));
 
@@ -153,19 +154,15 @@ function command(app, cmd, timeoutMs = 30000) {
 const seenPids = require(path.join(ROOT, 'verify', 'lib', 'seen-pids')).createSeenPids();
 const standIns = [];       // { label, port, token, child, pid, start, cwd }
 function killEverything() {
-  let files = [];
-  try { files = fs.readdirSync(path.join(HARNESS_DIR, 'hosts')).filter(f => /^\d+\.json$/.test(f)); } catch { files = []; }
-  const inside = path.resolve(tmp).toLowerCase() + path.sep;
-  for (const f of files) {
-    const id = readIdentity({ dir: HARNESS_DIR, port: Number(f.replace(/\.json$/, '')) });
-    if (id && path.resolve(id.cwd).toLowerCase().startsWith(inside)) seenPids.add(id.pid, id.processStartedAt);
-  }
+  // verify/lib/run-hosts.js: by real path, with the start each host wrote (#233, #237).
+  for (const id of liveHostsUnder(HARNESS_DIR, tmp)) seenPids.add(id.pid, id.processStartedAt);
   seenPids.endAll();
+  const inside = isInsideOf(tmp);
   // The files the probe wrote for its stand-ins, with the pids gone: nothing may name a stand-in's port afterwards.
   // A real host may have bound a freed stand-in port since (PR #231 Miguel R6): its files stay unless they name the probe's folder.
   for (const s of standIns) {
     const id = readIdentity({ dir: HARNESS_DIR, port: s.port });
-    if (id && !(typeof id.cwd === 'string' && path.resolve(id.cwd).toLowerCase().startsWith(inside))) continue;
+    if (id && !(typeof id.cwd === 'string' && inside(id.cwd))) continue;
     for (const f of [fileFor(HARNESS_DIR, s.port), path.join(HARNESS_DIR, 'hosts', `${s.port}.token`)]) {
       try { fs.unlinkSync(f); } catch { /* already gone */ }
     }

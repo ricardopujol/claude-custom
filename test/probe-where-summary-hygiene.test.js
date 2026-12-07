@@ -47,7 +47,7 @@ test('every process it starts is cleaned up on every exit path, including Ctrl+C
 
 test('it kills by PID only, and only hosts whose folder is inside its own temp folder: never by name', () => {
   assert.match(PROBE, /seenPids.endAll\(\)/);
-  assert.match(PROBE, /startsWith\(inside\)/);
+  assert.match(PROBE, /liveHostsUnder\(HARNESS_DIR, tmp\)/);   // verify/lib/run-hosts.js: inside tmp by real path (#237), with each host's start (#233)
   assert.doesNotMatch(PROBE, /taskkill|Stop-Process|pkill|killall|\/IM\b/i);
 });
 

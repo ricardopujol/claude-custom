@@ -55,6 +55,7 @@ const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder, samePath } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { sendControl } = require(path.join(ROOT, 'host', 'host-client'));
 
 if (process.platform !== 'win32') {
@@ -192,15 +193,9 @@ async function quit(app) {
 // Identity files of the hosts serving folders inside `dir`: the ground truth of
 // "which hosts are running", independent of what the window says.
 function hostsUnder(dir) {
-  const out = [];
-  let files = [];
-  try { files = fs.readdirSync(path.join(HARNESS_DIR, 'hosts')).filter(f => f.endsWith('.json')); } catch { return out; }
-  for (const f of files) {
-    const port = Number(f.replace(/\.json$/, ''));
-    const id = readIdentity({ dir: HARNESS_DIR, port });
-    if (id && path.resolve(id.cwd).toLowerCase().startsWith(path.resolve(dir).toLowerCase())) out.push(id);
-  }
-  return out;
+  // The live hosts whose folder is inside `dir`, by REAL path (8.3 vs long temp path, #237), each with the start it wrote, so
+  // seenPids.add(pid, processStartedAt) can prove and end it (#233: readIdentity gave no start and every host was left running).
+  return liveHostsUnder(HARNESS_DIR, dir);
 }
 
 const seenPids = require(path.join(ROOT, 'verify', 'lib', 'seen-pids')).createSeenPids();
@@ -259,7 +254,7 @@ async function main() {
     // X5: nothing else runs. Judged from the identity files, not from the window.
     const running = hostsUnder(container);
     check('only dev\'s host runs until another tab is selected (X5)',
-      running.length === 1 && path.resolve(running[0].cwd).toLowerCase() === path.resolve(dev).toLowerCase(),
+      running.length === 1 && samePath(running[0].cwd, dev),
       running.map(r => path.basename(r.cwd)).join(', '));
     check('the other lanes are not started (and, since #139, are Lanes menu rows rather than tabs)',
       !tabOf(s, 'feat/a').started && !tabOf(s, 'feat/b').started && s.lanes.notStarted.length === 2);
@@ -488,7 +483,7 @@ async function main() {
     const xid = await waitFor(() => readIdentity({ dir: HARNESS_DIR, port: xport }), 10000, 250);
     if (xid) seenPids.add(xid.pid, xid.processStartedAt);
     check('its host is on EXACTLY the named port and serves the folder it was given',
-      !!listeningNow && !!xid && path.resolve(xid.cwd).toLowerCase() === path.resolve(container).toLowerCase(),
+      !!listeningNow && !!xid && samePath(xid.cwd, container),
       xid ? `port ${xport}, cwd ${xid.cwd}` : 'no identity');
     const xs = await state(app);
     check('and the window is single-tab, not a tab shell (CLAUDE_CUSTOM_PORT set)',

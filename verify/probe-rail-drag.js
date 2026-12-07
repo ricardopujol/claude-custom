@@ -56,6 +56,7 @@ const PRESETS_FILE = path.join(STATE_DIR, 'layout-presets.json');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { snapshotFile } = require('./lib/file-snapshot');
 const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder, isInsideOf } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { isLiveHost } = require('./lib/live-host');
 const { TABS } = require(path.join(ROOT, 'app', 'side-tabs'));
 const T = require(path.join(ROOT, 'app', 'dock-tree'));
@@ -157,14 +158,9 @@ const viewState = (app) => view(app, 'state');
 // --- hosts the probe started ---------------------------------------------------------------
 const seenPids = require(path.join(ROOT, 'verify', 'lib', 'seen-pids')).createSeenPids();
 function hostsUnder(dir) {
-  const out = [];
-  let files = [];
-  try { files = fs.readdirSync(path.join(HARNESS_DIR, 'hosts')).filter(f => f.endsWith('.json')); } catch { return out; }
-  for (const f of files) {
-    const id = readIdentity({ dir: HARNESS_DIR, port: Number(f.replace(/\.json$/, '')) });
-    if (id && path.resolve(id.cwd).toLowerCase() === path.resolve(dir).toLowerCase()) out.push(id);
-  }
-  return out;
+  // The live hosts whose folder IS `dir`, by REAL path (8.3 vs long temp path, #237), each with the start it wrote, so
+  // seenPids.add(pid, processStartedAt) can prove and end it (#233: readIdentity gave no start and every host was left running).
+  return liveHostsUnder(HARNESS_DIR, dir, { exact: true });
 }
 function killEverything() {
   for (const id of hostsUnder(dev)) seenPids.add(id.pid, id.processStartedAt);
@@ -209,7 +205,7 @@ async function liveForeignHost() {
     const id = readIdentity({ dir: HARNESS_DIR, port: Number(f.replace(/\.json$/, '')) });
     if (!id || !Number.isInteger(id.pid)) continue;
     const alive = await isLiveHost(id);
-    if (alive && !path.resolve(String(id.cwd || '')).toLowerCase().startsWith(path.resolve(tmp).toLowerCase() + path.sep)) return id;
+    if (alive && !isInsideOf(tmp)(String(id.cwd || ''))) return id;
   }
   return null;
 }

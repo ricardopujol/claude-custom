@@ -38,7 +38,7 @@ test('every process the bar probe starts is cleaned up on every exit path, inclu
 
 test('the bar probe kills by PID only, and only hosts whose folder is inside its own temp folder: never by name', () => {
   assert.match(BAR, /seenPids.endAll\(\)/);
-  assert.match(BAR, /startsWith\(inside\)/);
+  assert.match(BAR, /liveHostsUnder\(HARNESS_DIR, tmp\)/);   // verify/lib/run-hosts.js: inside tmp by real path (#237), with each host's start (#233)
   assert.doesNotMatch(BAR, /taskkill|Stop-Process|pkill|killall|\/IM\b/i);
 });
 
