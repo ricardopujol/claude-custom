@@ -32,7 +32,8 @@ test('Home reads 50 Claude Code projects (the brief\'s default) through the off-
 test('every open from Home takes the one open path (the queue), shown; the tray and the app pipe show Home', () => {
   assert.match(MAIN, /open: \(cwd\) => \{ openProject\(\{ cwd, show: 'shown' \}\)\.catch\(\(\) => \{\}\); \},/);
   assert.match(MAIN, /actions: \{\s*showHome: \(\) => showHome\(\),\s*focusWindow:/);
-  assert.match(MAIN, /function showHome\(\{ hidden = false \} = \{\}\) \{\s*homeWindow\.show\(\{ hidden \}\);\s*homeController\.refresh\(\{ force: true \}\)\.catch\(\(\) => \{\}\);\s*\}/);
+  // shown, then a forced refresh; W-PR2 chains the cleanup's scan after it (pinned whole in test/worktree-cleanup-wiring.test.js)
+  assert.match(MAIN, /function showHome\(\{ hidden = false \} = \{\}\) \{\s*homeWindow\.show\(\{ hidden \}\);[\s\S]*?homeController\.refresh\(\{ force: true \}\)\.catch\(\(\) => \{\}\)/);
 });
 
 test('PR #263 Miguel Y1: every strip push syncs Home (coalesced), as it syncs the tray', () => {

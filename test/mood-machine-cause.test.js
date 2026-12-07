@@ -210,16 +210,19 @@ function run(ops, onStep) {
         if (!a) break;
         a.spoke = true;
         const common = { tool_name: o.tool, tool_use_id: 'tu' + (++n), ...by(a) };
+        const command = o.kind === 'same' ? 'same' : 'c' + (++n);
         const apply = () => {
           if (o.kind === 'fail' || o.kind === 'send' || o.kind === 'err') { a.own = 'stressed'; a.sig = null; a.reps = 0; return; }
-          const sig = o.kind === 'same' ? o.tool + ':same' : null;
-          a.reps = sig !== null && sig === a.sig ? a.reps + 1 : 1;
+          // The call's own tool and input, as the machine's signature: a good call is new each time, but `again` re-delivers it
+          // unchanged, and three deliveries of one call are three identical calls (the 2026-12-07 counterexample).
+          const sig = o.tool + ':' + command;
+          a.reps = sig === a.sig ? a.reps + 1 : 1;
           a.sig = sig;
           a.own = a.reps >= 3 ? 'stressed' : 'working';
         };
         if (o.kind === 'fail') send('PostToolUseFailure', { ...common, tool_input: {}, error: 'x' }, apply);
         else if (o.kind === 'send') send('PostToolUse', { ...common, tool_name: 'SendMessage', tool_input: { to: 'hub' }, tool_response: { success: false } }, apply);
-        else send('PostToolUse', { ...common, tool_input: { command: o.kind === 'same' ? 'same' : 'c' + (++n) },
+        else send('PostToolUse', { ...common, tool_input: { command },
           tool_response: { exit_code: o.kind === 'err' ? 1 : 0 } }, apply);
         break;
       }
@@ -263,6 +266,26 @@ function run(ops, onStep) {
 
 const sentence = (c) => typeof c === 'string' && c.trim() !== '';
 
+// Found 2026-12-07 (seed 1048068947): one good call delivered three times is three identical calls to the machine, a retry loop.
+// The oracle modelled a good call as never matching anything, so `again` could not make it repeat; it now reads the call's own input.
+const REDELIVERED_GOOD_CALL = [{ op: 'spawn', type: 0, fail: false, quiet: false }, { op: 'call', who: 0, kind: 'ok', tool: 'Bash' },
+  { op: 'again' }, { op: 'again' }];
+
+test('a good call delivered three times is a retry loop, on the card and in the property\'s model', () => {
+  const r = rig();
+  r.spawnAgent('ta');
+  const call = { tool_name: 'Bash', tool_use_id: 'tu-once', tool_input: { command: 'npm test' }, tool_response: { exit_code: 0 }, ...r.by('ta') };
+  r.send('PostToolUse', call);
+  r.send('PostToolUse', call);
+  assert.strictEqual(r.m.stateOf('ta'), 'working', 'twice is not a loop');
+  r.send('PostToolUse', call);
+  assert.strictEqual(r.m.stateOf('ta'), 'stressed');
+  assert.match(r.m.causeOf('ta'), /^It retried the same command 3 times/);
+  const seen = [];
+  run(REDELIVERED_GOOD_CALL, (m, live) => seen.push(live.length === 1 ? live[0].own : null));
+  assert.deepStrictEqual(seen, ['working', 'working', 'working', 'stressed'], 'the model counts the re-deliveries as the machine does');
+});
+
 test('property: whatever the events, a stressed card always carries a non-empty cause, and a card not stressed carries none', () => {
   fc.assert(fc.property(fc.array(opArb, { minLength: 1, maxLength: 60 }), (ops) => {
     run(ops, (m, live, state) => {
@@ -302,5 +325,5 @@ test('property: whatever the events, a stressed card always carries a non-empty 
         assert.notStrictEqual(r.state, 'sleeping', `${r.agent} is asleep with ${rows.length} cards`);
       }
     });
-  }), { numRuns: 500 });
+  }), { numRuns: 500, examples: [[REDELIVERED_GOOD_CALL]] });
 });
