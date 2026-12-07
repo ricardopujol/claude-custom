@@ -7,7 +7,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const path = require('path');
-const { briefCandidates, hasLiveBrief, briefSlug } = require('../host/lane-brief');
+const { briefCandidates, hasLiveBrief, briefSlug, listDirsWith, isFileWith } = require('../host/lane-brief');
 const { tmpDir } = require('./tmp-dir');
 
 const DEV = path.join('C:', 'p', 'proj', 'dev');
@@ -76,6 +76,30 @@ test('hasLiveBrief: no dev or no branch is "not known" (null), never a confident
   assert.strictEqual(hasLiveBrief({ dev: '', branch: 'feat/x', isFile: () => false, listDirs: () => [] }), null);
   assert.strictEqual(hasLiveBrief({ dev: DEV, branch: null, isFile: () => false, listDirs: () => [] }), null);
   assert.strictEqual(hasLiveBrief({ dev: DEV, branch: '   ', isFile: () => false, listDirs: () => [] }), null);
+});
+
+test('PR #270 merge: listDirsWith follows a documentation LINK; a link that cannot be followed (not "missing") makes it throw, so the answer is "not known"', () => {
+  const eacces = () => Object.assign(new Error('EACCES'), { code: 'EACCES' });
+  const enoent = () => Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+  const link = { name: 'Documentation', isDirectory: () => false, isSymbolicLink: () => true };
+  const file = { name: 'documentation', isDirectory: () => false, isSymbolicLink: () => false };
+  const readdir = () => [link];
+  assert.deepStrictEqual(listDirsWith({ readdir, stat: () => ({ isDirectory: () => true }) })(DEV), ['Documentation']);
+  assert.deepStrictEqual(listDirsWith({ readdir, stat: () => { throw enoent(); } })(DEV), [], 'a dangling link is no folder');
+  assert.throws(() => listDirsWith({ readdir, stat: () => { throw eacces(); } })(DEV));
+  assert.deepStrictEqual(listDirsWith({ readdir: () => [file], stat: () => { throw eacces(); } })(DEV), [], 'a FILE named documentation is no folder');
+  const args = { dev: DEV, branch: 'feat/x', worktree: WT, tempDir: TEMP, isFile: () => false };
+  assert.strictEqual(hasLiveBrief({ ...args, listDirs: listDirsWith({ readdir, stat: () => { throw eacces(); } }) }), null);
+});
+
+test('PR #270 merge: isFileWith answers false only for "not there"; any other stat failure is null', () => {
+  const code = (c) => () => { throw Object.assign(new Error(c), { code: c }); };
+  assert.strictEqual(isFileWith(() => ({ isFile: () => true }))('x'), true);
+  assert.strictEqual(isFileWith(() => ({ isFile: () => false }))('x'), false);
+  assert.strictEqual(isFileWith(code('ENOENT'))('x'), false);
+  assert.strictEqual(isFileWith(code('ENOTDIR'))('x'), false);
+  assert.strictEqual(isFileWith(code('EACCES'))('x'), null);
+  assert.strictEqual(isFileWith(() => { throw null; })('x'), null);
 });
 
 test('hasLiveBrief: a dev folder that cannot be listed is "not known" (null), so the lane stays listed', () => {

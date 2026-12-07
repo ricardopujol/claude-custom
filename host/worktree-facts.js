@@ -7,8 +7,8 @@
  *       `git -C <dev> worktree list --porcelain` through host/worktree-list.js: dev, then each direct sibling; null when git failed
  *   readWorktreeFacts({ path, branch, dev }, { run, exists, marker }) -> { marker, brief, dirty, lastCommitAt }
  *       marker        the claude-merged.json marker is valid for this branch (host/merged-marker.js)
- *       brief         the branch's CURRENT-<slug>.md is still in one of the remover's three places (briefState; W3: a kept
- *                     brief means more work; null when a place could not be read)
+ *       brief         the branch's CURRENT-<slug>.md is still there (briefState = host/lane-brief.js hasLiveBrief; W3: a kept
+ *                     brief means more work; null when it cannot be told)
  *       dirty         uncommitted + untracked files (`git status --porcelain --untracked-files=all`, host/close-safety.js's args)
  *       lastCommitAt  the last commit's time, ms
  *       createdAt     when the worktree was made (its .git file's birth time), ms (PR #270 Dexter 6 B)
@@ -24,6 +24,7 @@ const { parsePorcelain, tabWorktrees } = require('./worktree-list');
 const { readMergedMarker } = require('./merged-marker');
 const { STATUS_ARGS } = require('./close-safety');
 const { samePath } = require('./project-layout');
+const laneBrief = require('./lane-brief');      // the one brief rule (the Lanes menu asks the same): called through the module
 
 const READ_TIMEOUT_MS = 10_000;
 
@@ -40,43 +41,21 @@ function makeGit({ exec = execFile, timeout = READ_TIMEOUT_MS } = {}) {
 }
 
 // The remover's slug (Worktree.ps1 Get-WorktreeDirName: \ / : * ? " < > | and white space -> -): PR #270 Dexter 7 C
-const briefSlug = (branch) => String(branch).replace(/[\\/:*?"<>|\s]+/g, '-');
-const briefName = (branch) => `CURRENT-${briefSlug(branch)}.md`;
+const briefName = (branch) => `CURRENT-${laneBrief.briefSlug(branch)}.md`;
 const NOT_THERE = new Set(['ENOENT', 'ENOTDIR']);
 
 /**
- * Is the branch's handoff brief still there? (PR #270 Dexter 7) The remover's three places (Worktree.ps1 Get-LiveBrief): the
- * worktree's own documentation\handoffs; dev's documentation folder (matched by name, any case) \handoffs; or, when dev has none,
- * %TEMP%\CURRENT-<project>-<slug>.md. true when one holds it; null when a place could not be read (a stat or a listing that failed
- * with anything but "not there": never "archived" on an error); else false.
+ * Is the branch's handoff brief still there? (PR #270 Dexter 7) ONE rule with the Lanes menu: host/lane-brief.js hasLiveBrief
+ * (the remover's places, Worktree.ps1 Get-LiveBrief, plus %TEMP% always). true when one holds it; null when it cannot be told
+ * (no dev or branch, dev unreadable, a link or a stat that failed with anything but "not there": never "archived" on an error);
+ * else false. `stat` and `readdir` are the seams the tests inject.
  */
 function briefState({ wt, dev, branch } = {}, { stat = fs.statSync, readdir = (d) => fs.readdirSync(d, { withFileTypes: true }), tempDir = require('os').tmpdir() } = {}) {
-  const name = briefName(branch);
-  const places = [path.join(wt, 'documentation', 'handoffs', name)];
-  let unknown = false;
-  let docs = null;
-  try {
-    const d = readdir(dev).find((e) => e && typeof e.name === 'string' && e.name.toLowerCase() === 'documentation');
-    if (d && d.isDirectory()) docs = d.name;
-    else if (d && typeof d.isSymbolicLink === 'function' && d.isSymbolicLink()) {
-      // PR #270 Dexter N2: a junction or symlink (a vault or sync link) is followed, as the remover's Get-ChildItem -Directory does; a
-      // link that cannot be followed makes the brief unknown
-      try { if (stat(path.join(dev, d.name)).isDirectory()) docs = d.name; } catch (err) { if (!err || !NOT_THERE.has(err.code)) unknown = true; }
-    }
-  } catch (err) {
-    if (!err || !NOT_THERE.has(err.code)) unknown = true;
-  }
-  if (docs) places.push(path.join(dev, docs, 'handoffs', name));
-  else if (!unknown) places.push(path.join(tempDir, `CURRENT-${path.basename(path.dirname(dev))}-${briefSlug(branch)}.md`));
-  for (const q of places) {
-    try {
-      const st = stat(q);
-      if (st && typeof st.isFile === 'function' ? st.isFile() : !!st) return true;
-    } catch (err) {
-      if (!err || !NOT_THERE.has(err.code)) unknown = true;
-    }
-  }
-  return unknown ? null : false;
+  return laneBrief.hasLiveBrief({
+    dev, branch, worktree: wt, tempDir,
+    isFile: laneBrief.isFileWith(stat),
+    listDirs: laneBrief.listDirsWith({ readdir, stat }),
+  });
 }
 
 async function listProjectWorktrees(container, { run = makeGit() } = {}) {

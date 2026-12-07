@@ -36,8 +36,8 @@ test('Dexter 7 B: dev\'s documentation folder, whatever its case; with none, %TE
   assert.strictEqual(briefState(W, { stat: fileAt([inDev]), readdir: () => [dirent('Documentation')], tempDir: 'C:\\T' }), true);
   const inTemp = path.join('C:\\T', 'CURRENT-p-feat-x.md');
   assert.strictEqual(briefState(W, { stat: fileAt([inTemp]), readdir: () => [dirent('src')], tempDir: 'C:\\T' }), true);
-  assert.strictEqual(briefState(W, { stat: fileAt([inTemp]), readdir: () => [dirent('Documentation')], tempDir: 'C:\\T' }), false,
-    'with a docs folder in dev, %TEMP% is not one of the places (as the remover)');
+  assert.strictEqual(briefState(W, { stat: fileAt([inTemp]), readdir: () => [dirent('Documentation')], tempDir: 'C:\\T' }), true,
+    'with a docs folder in dev, %TEMP% is still looked at (host/lane-brief.js, PR #276 Dexter F3: the remover cannot see a hidden docs folder): a brief there keeps the worktree');
   assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => [dirent('documentation', false)], tempDir: 'C:\\T' }), false, 'a FILE named documentation is no docs folder');
 });
 
@@ -58,6 +58,20 @@ test('Dexter 7 A: a stat or a listing that fails with anything but "not there" i
   assert.strictEqual(briefState(W, { stat: () => { throw eacces(); }, readdir: () => [dirent('documentation')], tempDir: 'C:\\T' }), null);
   assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => { throw eacces(); }, tempDir: 'C:\\T' }), null);
   assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => [], tempDir: 'C:\\T' }), false, 'nothing anywhere: archived');
+  assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => { throw enoent(); }, tempDir: 'C:\\T' }), null,
+    'a dev that is not there is "not known" too, as host/lane-brief.js says (one rule for the menu and the cleanup)');
+});
+
+test('PR #270 merge: briefState IS host/lane-brief.js hasLiveBrief (one brief rule for the Lanes menu and the cleanup)', () => {
+  const laneBrief = require('../host/lane-brief');
+  const seen = [];
+  const orig = laneBrief.hasLiveBrief;
+  laneBrief.hasLiveBrief = (args) => { seen.push(args); return 'from-lane-brief'; };
+  try {
+    assert.strictEqual(briefState(W, { stat: fileAt([]), readdir: () => [], tempDir: 'C:\\T' }), 'from-lane-brief');
+  } finally { laneBrief.hasLiveBrief = orig; }
+  assert.strictEqual(seen.length, 1);
+  assert.deepStrictEqual([seen[0].dev, seen[0].branch, seen[0].worktree, seen[0].tempDir], [W.dev, W.branch, W.wt, 'C:\\T']);
   const found = path.join(W.wt, 'documentation', 'handoffs', 'CURRENT-feat-x.md');
   assert.strictEqual(briefState(W, { stat: (q) => { if (q === found) return { isFile: () => true }; throw eacces(); }, readdir: () => [dirent('documentation')], tempDir: 'C:\\T' }), true,
     'one place that has it is enough');

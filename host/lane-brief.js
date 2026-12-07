@@ -15,6 +15,7 @@
  * documentation folder, keeps the lane listed until the remover takes it: the safe side.)
  * `<slug>` is Get-WorktreeDirName's: every run of \ / : * ? " < > | or whitespace becomes one dash.
  *
+ * The ONE brief rule: the Lanes menu and Home's worktree cleanup (host/worktree-facts.js briefState) both ask here.
  * Reads the disk only through `isFile` and `listDirs` (injected in tests). An answer it cannot be sure of is null ("not known"),
  * never false: false hides a lane. So is a file that cannot be checked for a reason other than "it is not there".
  */
@@ -24,14 +25,23 @@ const path = require('path');
 
 const briefSlug = (branch) => String(branch).replace(/[\\/:*?"<>|\s]+/g, '-');
 
+const notThere = (err) => !!err && (err.code === 'ENOENT' || err.code === 'ENOTDIR');
+
 // true / false, or null when the place cannot be checked (EACCES, EBUSY ...): only "not there" is a confident no.
-const realIsFile = (p) => {
-  try { return fs.statSync(p).isFile(); } catch (err) { return err && (err.code === 'ENOENT' || err.code === 'ENOTDIR') ? false : null; }
+const isFileWith = (stat) => (p) => {
+  try { return stat(p).isFile() === true; } catch (err) { return notThere(err) ? false : null; }
 };
 // A junction or a link to a folder is a folder, as Get-ChildItem -Directory lists it (Dirent.isDirectory() says "link"): stat it.
-const isDirAt = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
-const realListDirs = (dir) => fs.readdirSync(dir, { withFileTypes: true })
-  .filter(d => d.isDirectory() || (d.isSymbolicLink() && isDirAt(path.join(dir, d.name)))).map(d => d.name);
+// A dangling link is no folder; a link that cannot be followed for another reason (EACCES ...) throws, so the answer is "not
+// known" (PR #270 Dexter N2, kept when the cleanup's own brief check folded into this one).
+const listDirsWith = ({ readdir, stat }) => (dir) => readdir(dir).filter((d) => {
+  if (d.isDirectory()) return true;
+  if (typeof d.isSymbolicLink !== 'function' || !d.isSymbolicLink()) return false;
+  try { return stat(path.join(dir, d.name)).isDirectory() === true; } catch (err) { if (notThere(err)) return false; throw err; }
+}).map(d => d.name);
+
+const realIsFile = isFileWith(fs.statSync);
+const realListDirs = listDirsWith({ readdir: (d) => fs.readdirSync(d, { withFileTypes: true }), stat: fs.statSync });
 
 /** The paths to look at, in order. `listDirs(dev)` may throw; the caller decides what that means. */
 function briefCandidates({ dev, branch, worktree = null, tempDir = os.tmpdir(), listDirs = realListDirs }) {
@@ -54,4 +64,4 @@ function hasLiveBrief({ dev, branch, worktree = null, tempDir = os.tmpdir(), isF
   return found.every(x => x === false) ? false : null;
 }
 
-module.exports = { briefSlug, briefCandidates, hasLiveBrief };
+module.exports = { briefSlug, briefCandidates, hasLiveBrief, listDirsWith, isFileWith };
