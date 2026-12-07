@@ -39,7 +39,6 @@ const HARNESS_DIR = path.join(ROOT, '.harness');
 const CHROME_FILE = path.join(HARNESS_DIR, 'state', 'chrome-global.json');
 const RELAY = path.join(ROOT, 'host', 'status-relay.js');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
 const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 
 // CHROME_PROBE_FRAMED=1: the control run -- the setting off, so check 1 is shown to measure a frame.

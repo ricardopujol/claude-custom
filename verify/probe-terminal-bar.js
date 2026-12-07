@@ -51,7 +51,6 @@ const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const HELPER = path.join(HARNESS_DIR, 'hook-helper.exe');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
 const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { tmpDir } = require(path.join(ROOT, 'test', 'tmp-dir'));
 

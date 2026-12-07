@@ -43,7 +43,6 @@ const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const LAYOUT_FILE = path.join(HARNESS_DIR, 'state', 'layout-global.json');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
 const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 
 const hygiene = createHygieneRegistry();

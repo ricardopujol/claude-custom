@@ -37,7 +37,6 @@ const ROOT = path.join(__dirname, '..');
 const STATE_DIR = path.join(ROOT, '.harness', 'state');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { snapshotFile } = require('./lib/file-snapshot');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
 const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 
 const hygiene = createHygieneRegistry();

@@ -45,7 +45,6 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { isLiveHost } = require('./lib/live-host');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
 const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { killChildTree } = require(path.join(ROOT, 'host', 'kill-tree'));
 

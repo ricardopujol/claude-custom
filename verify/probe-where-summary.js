@@ -63,7 +63,6 @@ const HARNESS_DIR = path.join(ROOT, '.harness');
 const HELPER = path.join(HARNESS_DIR, 'hook-helper.exe');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { startFakeOllama } = require('./lib/fake-ollama');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
 const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { projectDirName } = require(path.join(ROOT, 'host', 'project-dir'));
 const { INSTRUCTION } = require(path.join(ROOT, 'host', 'summary-text'));

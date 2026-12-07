@@ -36,8 +36,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
-const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
+const { liveHostsUnder, isInsideOf } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { tmpDir } = require(path.join(ROOT, 'test', 'tmp-dir'));
 
 const hygiene = createHygieneRegistry();
@@ -215,7 +214,7 @@ async function main() {
   const mains = electronMainsUnderUserData();
   check('2: ...and there is exactly one Electron main process under the probe\'s user-data', mains === 1, `mains=${mains}`);
   const stB = await windowUp(app, bRoot);
-  check('2: B\'s state shows B\'s tabs (develop and feat/a, inside B)', !!stB && stB.hosts.every(h => h.cwd.toLowerCase().startsWith(path.resolve(B.container).toLowerCase())) && stB.hosts.length === 2,
+  check('2: B\'s state shows B\'s tabs (develop and feat/a, inside B)', !!stB && stB.hosts.every(h => isInsideOf(B.container)(h.cwd)) && stB.hosts.length === 2,
     stB ? JSON.stringify(stB.hosts.map(h => [h.label, h.cwd])) : 'no B state');
   const stA1 = await stateOf(app, aRoot);
   check('2: A\'s state did not move', stA1.selectedKey === aDevKey && stA1.hosts.length === 2, `selected=${stA1.selectedKey}`);

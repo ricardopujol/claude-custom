@@ -37,3 +37,16 @@ test('no probe matches a host\'s folder by a lower-cased string prefix (8.3 vs l
   const bad = probes.filter(({ src }) => /path\.resolve\((String\()?id\.cwd[^)]*\)?\)\.toLowerCase\(\)\.startsWith\(/.test(src)).map(({ f }) => f);
   assert.deepStrictEqual(bad, []);
 });
+
+// PR #284 r1 (Miguel S3): the scan above only caught `path.resolve(id.cwd).toLowerCase().startsWith(`. A lower-cased EQUALITY, or a
+// prefix on any host's cwd, has the same 8.3-vs-long flaw (#237). Use run-hosts samePath / isInsideOf.
+test('S3: no probe compares a host\'s cwd by a lower-cased string (equality or prefix): samePath / isInsideOf', () => {
+  const bad = probes.filter(({ src }) => /\b(id|h|host)\.cwd\)?\.toLowerCase\(\)\s*(===|\.startsWith\()/.test(src)).map(({ f }) => f);
+  assert.deepStrictEqual(bad, []);
+});
+
+// PR #284 r1 (Miguel S1): the finder moved to run-hosts.js and left its import behind in ~35 probes.
+test('S1: no probe imports readIdentity without calling it', () => {
+  const bad = probes.filter(({ src }) => /const \{ readIdentity \} = require\(/.test(src) && !/readIdentity\(/.test(src)).map(({ f }) => f);
+  assert.deepStrictEqual(bad, []);
+});
