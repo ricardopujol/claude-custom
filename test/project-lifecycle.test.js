@@ -31,7 +31,7 @@ function fakeWindow(root, { startThrows = false, claimSays = 'proceed', registry
   };
 }
 
-function rig({ failing = [], elsewhere = [] } = {}) {
+function rig({ failing = [], elsewhere = [], destroyedWin = false } = {}) {
   const registry = createProjectRegistry();
   const events = [];
   const made = [];
@@ -42,6 +42,7 @@ function rig({ failing = [], elsewhere = [] } = {}) {
     makeWindow: (cwd, opts) => {
       const pw = fakeWindow(rootOf(cwd), { startThrows: failing.includes(cwd), claimSays: elsewhere.includes(cwd) ? 'exit' : 'proceed', registry });
       pw.madeWith = opts;
+      if (destroyedWin) pw.win = { destroys: 0, isDestroyed: () => true, destroy() { this.destroys += 1; } };
       made.push(pw);
       return pw;
     },
@@ -209,4 +210,36 @@ test('#239 (Dexter F1): a second Open while the window is still opening hints it
   assert.strictEqual(t.made.length, 1);
   const log = t.made[0].log.filter(([k]) => k === 'hintAttach' || k === 'showLane');
   assert.deepStrictEqual(log, [['hintAttach', 'P/wt-a', 51001], ['showLane', 'P/wt-a']]);
+});
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivors 4, 5, 6) ----------------------------------------------------------------------------
+
+test('#231 survivor 4: a failed start reports existing: false, with the error', async () => {
+  const { lc } = rig({ failing: ['/p/bad/dev'] });
+  const r = await lc.startProject('/p/bad/dev');
+  assert.strictEqual(r.existing, false);
+  assert.strictEqual(r.pw, null);
+  assert.strictEqual(r.error, 'boom');
+});
+
+test('#231 survivor 5: an open window with no showLane is focused, not thrown at', async () => {
+  const registry = createProjectRegistry();
+  const focused = [];
+  const open = { root: '/p/a', label: 'a', focusWindow() { focused.push('a'); }, dispose() {} };
+  registry.add(open);
+  const lc = createProjectLifecycle({ registry, rootOf: (c) => c.replace(/\/dev$/, ''), makeWindow: () => { throw new Error('must not build'); },
+    makeRecord() {}, stopRecord() {}, makeUnits() {}, dropUnits() {}, dropWatch() {}, getAppStart: () => ({}), log: () => {} });
+  const r = await lc.startProject('/p/a/dev');
+  assert.strictEqual(r.existing, true);
+  assert.strictEqual(r.pw, open);
+  assert.deepStrictEqual(focused, ['a']);
+});
+
+test('#231 survivor 6: a failed start never destroys a window that is already destroyed', async () => {
+  // The window is built destroyed (PR #278 Miguel L3): no swap after the start begins, so the test can't depend on where pw.win is read.
+  const { lc, made } = rig({ failing: ['/p/gone/dev'], destroyedWin: true });
+  await lc.startProject('/p/gone/dev');
+  assert.strictEqual(made.length, 1);
+  assert.strictEqual(made[0].win.isDestroyed(), true, 'the window was destroyed before the start');
+  assert.strictEqual(made[0].win.destroys, 0);
 });
