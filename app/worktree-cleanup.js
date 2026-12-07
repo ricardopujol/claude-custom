@@ -285,6 +285,17 @@ function cleanupSessions(list, tabs) {
   return { tabs: cwds(tabs), hosts: { ok, rows: ok ? cwds(list.rows) : [], doubts } };
 }
 
+/**
+ * The tab records that are a session (PR #270 tail, Dexter's unchecked point): app/tab-shell.js keeps a record for EVERY lane git
+ * lists, with or without a session, so a record alone is not one. A record counts while its host runs or may run: presented and
+ * not ended, a start in flight, a spawned host not answering yet (`pending`), one given up on (`unconfirmed`), or a port walk that
+ * may still find one (`attachBusy`). A closed record does not. One-sided: anything that may hold the folder counts.
+ */
+function liveSessionTabs(records) {
+  return (Array.isArray(records) ? records : []).filter((t) => t && typeof t === 'object' && t.closed !== true && (
+    (t.started === true && t.ended !== true) || t.starting === true || !!t.pending || !!t.unconfirmed || t.attachBusy === true));
+}
+
 /** The probe's guard: only a path inside `folder` may be cleaned; no folder, nothing. */
 function allowedUnder(folder, keyOf) {
   return (p) => typeof folder === 'string' && folder !== '' && insideFolder(p, folder, keyOf);
@@ -330,4 +341,4 @@ function keepOnly(kept, keys, containers) {
   return Object.fromEntries(Object.entries(k).filter(([key]) => live.has(key) || !readProject(key)));
 }
 
-module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, allowedUnder, recentsForIdle, cleanupFence, keepOnly };
+module.exports = { createWorktreeCleanup, cleanupProjects, cleanupSessions, liveSessionTabs, allowedUnder, recentsForIdle, cleanupFence, keepOnly };

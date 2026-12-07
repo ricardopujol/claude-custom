@@ -74,6 +74,23 @@ test('cleanupSessions: every tab\'s folder, every host\'s, and the doubts; an un
   assert.strictEqual(cleanupSessions({ verified: true }, []).hosts.ok, false);
 });
 
+test('PR #270 tail: liveSessionTabs keeps only a tab record whose host runs or may run; a lane with no session is no session', () => {
+  const { liveSessionTabs } = require('../app/worktree-cleanup');
+  const rec = (over) => ({ cwd: 'C:\\a\\feat-x', closed: false, started: false, starting: false, ended: false, pending: null, unconfirmed: null, attachBusy: false, ...over });
+  const live = (over) => liveSessionTabs([rec(over)]).length === 1;
+  assert.strictEqual(live({}), false, 'a lane the strip lists, never started: no session (it was "has a running session")');
+  assert.strictEqual(live({ started: true }), true, 'presented, not ended');
+  assert.strictEqual(live({ started: true, ended: true }), false, 'its host refused: ended');
+  assert.strictEqual(live({ starting: true }), true, 'a start in flight');
+  assert.strictEqual(live({ pending: { port: 7 } }), true, 'a spawned host that has not answered yet may still come up');
+  assert.strictEqual(live({ unconfirmed: { port: 7 } }), true, 'a host given up on may still be running');
+  assert.strictEqual(live({ attachBusy: true }), true, 'the port walk may still find a host');
+  assert.strictEqual(live({ started: true, closed: true }), false, 'a closed record');
+  assert.strictEqual(live({ error: 'start failed' }), false, 'a failed start with nothing pending');
+  assert.deepStrictEqual(liveSessionTabs(null), []);
+  assert.deepStrictEqual(liveSessionTabs([null, 3, rec({ started: true })]).length, 1);
+});
+
 test('main wires the cleanup: the record\'s containers, fresh sessions, the real removers, and in a probe ONLY the temp folder', () => {
   const MAIN = require('./main-source').mainOnly({ strip: true });
   assert.match(MAIN, /const worktreeCleanup = createWorktreeCleanup\(\{/);
@@ -81,7 +98,8 @@ test('main wires the cleanup: the record\'s containers, fresh sessions, the real
   assert.match(MAIN, /list: \(container\) => listProjectWorktrees\(container\),/);
   assert.match(MAIN, /facts: \(row, dev\) => readWorktreeFacts\(\{ path: row\.path, branch: row\.branch, dev \}\),/);
   // every tab of every window, and a host list read AFTER the ask (never the tray's read in flight)
-  assert.match(MAIN, /sessions: async \(\) => cleanupSessions\(await sharedBackground\.refresh\(\{ fresh: true \}\)\.catch\(\(\) => null\), registry\.list\(\)\.flatMap\(\(p\) => \(p\.tabShell \? p\.tabShell\.snapshot\(\)\.tabs : \[\]\)\)\),/);
+  // ... only the tab records whose host runs or may run (PR #270 tail: every lane of an open window has a record)
+  assert.match(MAIN, /sessions: async \(\) => cleanupSessions\(await sharedBackground\.refresh\(\{ fresh: true \}\)\.catch\(\(\) => null\), liveSessionTabs\(registry\.list\(\)\.flatMap\(\(p\) => \(p\.tabShell \? p\.tabShell\.snapshot\(\)\.tabs : \[\]\)\)\)\),/);
   assert.match(MAIN, /remove: \(p\) => cleanupOps\.remove\(\{ path: p \}\),/);
   // PR #270 Dexter 1-3, Miguel B1: an idle spike goes through the skill's guards (host/remove-idle-spike.ps1) and the removal gate
   assert.match(MAIN, /removeSpike: \(o\) => cleanupOps\.removeSpike\(\{ path: o\.path, branch: o\.branch \}\),/);
