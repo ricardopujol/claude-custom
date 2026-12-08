@@ -15,7 +15,7 @@ const { createRepoService } = require('../host/repo-service');
 
 // A real fs.watch would hold the test process open; the watching tests inject their own.
 const make = (o) => createRepoService({ watch: () => ({ close() {} }), announce: () => {}, ...o });
-const { CONTROL_TYPES } = require('../host/control');
+const { CONTROL_TYPES } = require('./host-controls');
 
 function repo() {
   const root = tmpDir('cc-svc-');

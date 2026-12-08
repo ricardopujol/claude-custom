@@ -113,12 +113,17 @@ test('#222: the identity is written right after the token files, before schedule
   assert.ok(token < identity && identity < schedules, 'order: token files, identity, then schedulesControl.start()');
 });
 
-test('#222: shutdown() unlinks this host\'s token file with its identity, and the token unlink has the bound guard ON ITS OWN', () => {
+test('#222: shutdown() unlinks this host\'s token file with its identity, guarded by removeIdentity (which already carries "this process bound the port")', () => {
   const idx = HOST.indexOf('unlinkSync(PORT_TOKEN_FILE)', HOST.indexOf('function shutdown('));     // the one inside shutdown()
   assert.ok(idx !== -1);
   const line = HOST.slice(HOST.lastIndexOf('\n', idx), HOST.indexOf('\n', idx));
-  assert.match(line, /removeIdentity/, 'guarded by removeIdentity');
-  assert.match(line, /boundPort === PORT/, 'and by "this process bound the port" itself: a loser must never delete the winner\'s secret');
+  assert.match(line, /if \(removeIdentity\)/, 'guarded by removeIdentity');
+  // a loser must never delete the winner's secret: the guard is folded into removeIdentity at the top of shutdown(), before any step runs
+  const at = HOST.indexOf('function shutdown(');
+  const fold = HOST.indexOf('removeIdentity = removeIdentity && boundPort === PORT;', at);
+  assert.ok(fold !== -1 && fold < idx, 'the bound guard is folded into removeIdentity before the unlink');
+  const between = HOST.slice(fold + 1, idx);
+  assert.doesNotMatch(between, /\bremoveIdentity\s*=(?!=)/, 'and nothing re-assigns removeIdentity between the fold and the unlink');
 });
 
 test('#222 (Miguel Y1): shutdown() defaults removeIdentity to "this process bound the port", so a bare SIGTERM of a loser keeps the winner\'s files', () => {
@@ -127,7 +132,7 @@ test('#222 (Miguel Y1): shutdown() defaults removeIdentity to "this process boun
 });
 
 test('#222 (Dexter 4): when claude exits (endHost) the host removes its token file and identity, only when it bound: on the process exit event, so no exit path skips it', () => {
-  assert.match(HOST, /process\.on\('exit', removeOwnFiles\)/);
+  assert.match(HOST, /process\.on\('exit', \(\) => \{[^}]*\bremoveOwnFiles\(\);\s*\}\);/);
   assert.match(fnBody(HOST.indexOf('function endHost(')), /process\.exit\(/, 'endHost ends through process.exit, which runs the exit handlers');
   const fnAt = HOST.indexOf('function removeOwnFiles(');
   assert.ok(fnAt !== -1);

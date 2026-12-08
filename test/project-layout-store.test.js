@@ -140,7 +140,10 @@ test('a .claude-custom that is a link elsewhere is not read through: the page is
   assert.strictEqual(fine.readState(TREE_NAMES.key).status, 'ok', 'a usable folder reads as before');
 });
 
+// The guard's behaviour (a .claude-custom that is not a real folder is neither read nor written) is test/project-records-makers.test.js,
+// over app/project-records.js layoutStoreMaker, the factory main hands the records; its text is pinned in test/source-contracts.test.js
+// (project-records.js is mutated, so no test in the mutation command may read it as text).
 test('main.js gives the store the same foreign-folder guard for reading that prepare gives for writing', () => {
-  const MAIN = fs.readFileSync(path.join(__dirname, '..', 'app', 'main.js'), 'utf8');
-  assert.match(MAIN, /createProjectLayoutStore\(\{[\s\S]{0,300}usable: \(\) => lookDirState\(STATE_ROOT, fs\) !== 'foreign'/);
+  const { mainOnly } = require('./main-source');
+  assert.match(mainOnly({ strip: true }), /makeLayoutStore: layoutStoreMaker\(\{ fallback: uiStore \}\)/);
 });

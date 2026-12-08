@@ -224,7 +224,7 @@ test('Dexter R2-1: every pty write in host.js goes through the gate (no raw keys
     .replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
   const calls = src.match(/\bwriteInput\(/g) || [];
   assert.strictEqual(calls.length, 2, 'writeInput( appears only in its definition and in ptyWrite, the gate\'s writer');
-  assert.match(src, /handleFrame\(text, dispatchControl, \(t\) => \{ if \(term\) inputGate\.input\(t\); \}\)/);
+  assert.match(src, /handleFrame\(text, \(msg\) => controls\.dispatch\(msg, ctx\), \(t\) => \{ if \(term\) inputGate\.input\(t\); \}, controls\.isControlType\)/);
   assert.match(src, /if \(term\) inputGate\.input\(raw\.toString\('utf8'\)\)/);
 });
 

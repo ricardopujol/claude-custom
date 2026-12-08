@@ -129,7 +129,7 @@ test('the preload and the Style tab: the DESIRED state goes out, the saved answe
 
 test('found by a probe run: main imports menuModel, which appBackgroundModel calls (the tray said "menuModel is not defined" and listed no windowless session)', () => {
   // PR #265 Dexter R2-1: the call moved into backgroundModelOf(list), which Home's Stop also uses on a list it read itself
-  // fix/tray-menu-speed: through the one shared read of the list (app/shared-read.js)
+  // fix/tray-menu-speed: through the one shared read of the list (host/shared-read.js)
   // `opts`: { fresh } for an ask made after a Stop (PR #267 Dexter 1)
   assert.match(MAIN, /async function appBackgroundModel\(opts\) \{ return backgroundModelOf\(await sharedBackground\.refresh\(opts\)\); \}/);
   assert.match(bodyOf(/function backgroundModelOf\(list\)/), /return menuModel\(list, \{ now: Date\.now\(\), tabsByPort, projectRoot: null \}\);/);

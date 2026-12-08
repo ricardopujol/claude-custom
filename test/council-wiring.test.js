@@ -9,39 +9,38 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { parseControlFrame, CONTROL_TYPES, handleFrame } = require('../host/control');
+const { parseControlFrame, CONTROL_TYPES, handleFrame, controlHandler, HOST_SRC } = require('./host-controls');
 
 const ROOT = path.join(__dirname, '..');
-const HOST_SRC = fs.readFileSync(path.join(ROOT, 'host', 'host.js'), 'utf8');
 const RENDERER = fs.readFileSync(path.join(ROOT, 'app', 'renderer.js'), 'utf8');
 const HTML = fs.readFileSync(path.join(ROOT, 'app', 'renderer.html'), 'utf8');
 
-test('the council frame is a known control type, never pty input', () => {
-  assert.ok(CONTROL_TYPES.has('council'));
-  assert.deepStrictEqual(parseControlFrame(JSON.stringify({ type: 'council' })), { type: 'council' });
-  const typed = [];
-  const r = handleFrame(JSON.stringify({ type: 'council' }), () => { throw new Error('boom'); }, (t) => typed.push(t));
-  assert.strictEqual(r.handled, true);
-  assert.deepStrictEqual(typed, []);
+test('the council frames are known control types, never pty input', () => {
+  for (const type of ['council', 'council-run']) {
+    assert.ok(CONTROL_TYPES.has(type), type);
+    assert.deepStrictEqual(parseControlFrame(JSON.stringify({ type })), { type });
+    const typed = [];
+    const r = handleFrame(JSON.stringify({ type }), () => { throw new Error('boom'); }, (t) => typed.push(t));
+    assert.strictEqual(r.handled, true);
+    assert.deepStrictEqual(typed, []);
+  }
 });
 
-test('host.js answers `council` on the asking socket, async, before it could fall through', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'council')");
-  assert.ok(at !== -1, 'dispatchControl must handle council');
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+// The registry shape (host/control-registry.js): a registered type has its own handler and no fall-through to reach, so
+// the old `return;` has nothing left to prove. The handler's body is what is held here.
+test('host.js answers `council` on the asking socket, async', () => {
+  const branch = controlHandler('council');
+  assert.match(branch, /^controls\.register\('council', \(msg, \{ ws \}\) => \{/);
   assert.match(branch, /sendCouncil\(\(frame\) => sendControl\(ws, frame\)\)/);
-  assert.match(branch, /return;/);
 });
 
 // PR #279 Miguel F2: one run's answers travel only when its row opens.
 test('host.js answers `council-run` with ONE run from the cache, on the asking socket', () => {
-  assert.ok(CONTROL_TYPES.has('council-run'));
-  const at = HOST_SRC.indexOf("msg.type === 'council-run'");
-  assert.ok(at !== -1, 'dispatchControl must handle council-run');
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+  const branch = controlHandler('council-run');
+  assert.match(branch, /^controls\.register\('council-run', \(msg, \{ ws \}\) => \{/);
   assert.match(branch, /councilRuns\.readRun\(msg\.key\)/);
   assert.match(branch, /sendControl\(ws, \{ type: 'council-run', \.\.\.d \}\)/);
-  assert.match(branch, /return;/);
+  assert.match(branch, /\.catch\(/, 'a failed read is logged, never an unhandled rejection');
 });
 
 test('host.js reads the council async (F2), finds the seats file as the skill does (F6), and watches both', () => {

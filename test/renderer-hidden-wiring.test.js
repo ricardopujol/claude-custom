@@ -42,7 +42,7 @@ test('the hide button is its own element, never inside .face and never a card cl
 
 test('a click sends a roster control frame and the type is on the allow-list', () => {
   assert.match(SRC, /sendJson\(\{ type: 'roster', action, agent \}\)/);
-  assert.ok(require('../host/control').CONTROL_TYPES.has('roster'));
+  assert.ok(require('./host-controls').CONTROL_TYPES.has('roster'));
 });
 
 // Merged with PR #64: the one write is setRosterHtml (it keeps live avatar

@@ -11,7 +11,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const { CONTROL_TYPES, parseControlFrame } = require('../host/control');
+const { CONTROL_TYPES, parseControlFrame } = require('./host-controls');
 const { CANVAS_TYPES } = require('../host/canvas-control');
 
 const HOST = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
@@ -34,11 +34,12 @@ test("every attaching window is told the panel's state in its hello", () => {
 });
 
 test('a canvas message is answered by canvasControl.handle, which broadcasts', () => {
-  const at = HOST.indexOf('if (canvasControl.handles(msg.type)) {');
-  assert.ok(at !== -1, 'the canvas branch must be findable');
-  const block = HOST.slice(at, HOST.indexOf('\n    }', at));
+  const src = HOST.replace(/\r\n/g, '\n');
+  const at = src.indexOf('\nconst canvasHandler = (msg) => {');
+  assert.ok(at !== -1, 'the canvas handler must be findable');
+  const block = src.slice(at, src.indexOf('\n};\n', at));
   assert.match(block, /canvasControl\.handle\(msg\);/);
-  assert.match(block, /return;/);
+  for (const t of CANVAS_TYPES) assert.match(src, new RegExp(`\\ncontrols\\.register\\('${t}', canvasHandler\\);`), t);
 });
 
 test("the CLI's session id (SessionStart) re-points the panel, and shutdown closes it", () => {

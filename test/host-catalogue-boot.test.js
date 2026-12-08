@@ -59,9 +59,7 @@ test('the in-flight dedupe itself lives in host/catalogue-cache.js, not reimplem
 // request's reply clears a newer click's pending state again (N2). A hand
 // mutation deleting the echo failed no test before this one.
 test("the 'models' reply echoes the request's seq, on success AND on failure", () => {
-  const start = HOST.indexOf("if (msg.type === 'models')");
-  assert.ok(start !== -1, "precondition: the 'models' handler must exist");
-  const handler = HOST.slice(start, HOST.indexOf('return;', start));
+  const handler = require('./host-controls').controlHandler('models');
   const replies = handler.match(/ws\.send\(JSON\.stringify\(\{[\s\S]*?\}\)\)/g) || [];
   assert.strictEqual(replies.length, 2, 'expected exactly the success reply and the failure reply');
   for (const r of replies) assert.match(r, /\bseq:\s*msg\.seq\b/, `reply must echo seq: ${r.slice(0, 80)}`);

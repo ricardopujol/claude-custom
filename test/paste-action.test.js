@@ -93,7 +93,7 @@ test('V without Ctrl, and Ctrl with another letter, are not the paste key', () =
 // --- Miguel, PR #55, B1: a paste must never parse as a control message -------
 
 const { pasteFrame } = require('../app/paste-action');
-const { parseControlFrame } = require('../host/control');
+const { parseControlFrame } = require('./host-controls');
 
 // Types the host treats as control messages. A clipboard holding any of these
 // verbatim -- copied from a page that wrote it there -- must still be TEXT.

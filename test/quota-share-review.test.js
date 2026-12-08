@@ -335,6 +335,6 @@ test('wiring: host.js polls only through createHostQuota and releases the lease 
   assert.match(src, /function refreshQuota\(\)\s*\{\s*return hostQuota\.refresh\(\);?\s*\}/, 'refreshQuota goes through it');
   assert.doesNotMatch(src, /\breadQuota\(\{/, 'no direct poll');
   assert.doesNotMatch(src, /sharedQuota\b/);
-  const exit = src.indexOf('process.on(\'exit\', () => { hostQuota.release(); })');
+  const exit = src.search(/process\.on\('exit', \(\) => \{[^}]*\bhostQuota\.release\(\);[^}]*\}\);/);
   assert.ok(exit > src.indexOf('process.on(\'SIGTERM\''), 'the release sits with the other exit cleanup');
 });

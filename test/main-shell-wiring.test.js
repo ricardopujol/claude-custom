@@ -115,7 +115,10 @@ test('every strip channel is gated on the window\'s own page, and only they', ()
 test('every other channel is gated on "one of this window\'s tab views"', () => {
   // secretsFor(e) IS a gate: its definition below is `fromWindow(event) ? <that window's service> : null`, and every secrets:* handler answers a refusal on null
   assert.match(MAIN, /const secretsFor = \(event\) => \(fromWindow\(event\) \? projectRecords\.secretsOf\(viewOwner\(event\.sender\)\) : null\);/);
-  assert.deepStrictEqual(ungated(MAIN, /isTabView\(|fromWindow\(|secretsFor\(/, c => !c.name.startsWith('strip:') && !c.name.startsWith('home:')), []);
+  // tabOf(e.sender) IS a gate too (El Gordo 11): its definition is the isTabView check first, and null for any other sender; every site
+  // refuses on null (behaviour: test/tab-ipc-trust.test.js)
+  assert.match(MAIN, /const tabOf = \(sender\) => \(isTabView\(sender\) \? viewOwner\(sender\)\.tabShell\.tabForSender\(sender\) : null\);/);
+  assert.deepStrictEqual(ungated(MAIN, /isTabView\(|fromWindow\(|secretsFor\(|tabOf\(e\.sender\)/, c => !c.name.startsWith('strip:') && !c.name.startsWith('home:')), []);
   // Jiandu Home's two channels are its page's alone: gated on the Home window's own webContents (app/home-window.js isSender)
   assert.deepStrictEqual(ungated(MAIN, /homeWindow\.isSender\(/, c => c.name.startsWith('home:')), []);
 });
@@ -291,7 +294,8 @@ test('setCue drives the taskbar flash from cueFlash, and focus stops it (BACKLOG
 test('the screenshot path captures the SELECTED view and the strip beside it', () => {
   assert.match(MAIN, /capture\(sel\.webContents, outFile\)/);
   assert.match(MAIN, /capture\(pw\.win\.webContents, stripFileFor\(outFile\)\)/);   // app/project-window-probe.js reads the window through `pw`
-  assert.match(MAIN, /const stripFileFor = \(file\) => file\.replace\(/);
+  // the capture and the strip's file name live in app/main-probes.js (behaviour: test/main-probes.test.js)
+  assert.match(MAIN, /const \{ capture, stripFileFor, startVaultProbe, homeProbeApi \} = require\('\.\/main-probes'\);/);
 });
 
 test('the notification click goes to the tab that raised it', () => {
@@ -539,7 +543,7 @@ test("L1: the project's own layout is served to this window's tab views and push
   assert.ok(at !== -1, 'registerLayoutHandlers is called');
   const call = callText(MAIN, at);
   // single-instance PR 2: one registration, served from the asking page's window's own store, sync and send (app/project-records.js scopeFor);
-  // #211: the project's own layout store, the install-wide file is only a default (makeProjectLayoutStore)
+  // #211: the project's own layout store, the install-wide file is only a default (layoutStoreMaker, app/project-records.js)
   assert.match(call, /scopeFor: projectRecords\.scopeFor\(viewOwner, 'layoutSync'\)/);
   assert.doesNotMatch(call, /store:|isSender:|send:/, 'no store, gate or push of its own: the scope carries them');
 });
@@ -659,10 +663,11 @@ test('#37: tab:checkPaths and tab:openPath are gated FIRST and resolve against t
   const open = channels.find(x => x.name === 'tab:openPath');
   assert.ok(check && open, 'both channels are registered');
   const cb = callText(MAIN, check.at);
-  assert.match(cb, /^ipcMain\.handle\(\s*'tab:checkPaths',\s*\(e, lists\) => \{\s*if \(!isTabView\(e\.sender\)\) return \[\];/);
+  // the gate is tabOf (isTabView first, null for any other sender: pinned above), and its null is refused before anything else
+  assert.match(cb, /^ipcMain\.handle\(\s*'tab:checkPaths',\s*\(e, lists\) => \{\s*const tab = tabOf\(e\.sender\);\s*return tab \? /);
   assert.match(cb, /fileLink\.check\(lists, tab\.cwd, fileFs\)/);
   const ob = callText(MAIN, open.at);
-  assert.match(ob, /^ipcMain\.handle\(\s*'tab:openPath',\s*\(e, p\) => \{\s*if \(!isTabView\(e\.sender\)\) return \{ ok: false, why: 'refused' \};/);
+  assert.match(ob, /^ipcMain\.handle\(\s*'tab:openPath',\s*\(e, p\) => \{\s*const tab = tabOf\(e\.sender\);\s*if \(!tab\) return \{ ok: false, why: 'refused' \};/);
   assert.match(ob, /fileLink\.open\(p, tab\.cwd, fileFs, shell\)/);
 });
 

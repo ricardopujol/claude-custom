@@ -156,23 +156,11 @@ test('main.js gives the secret service a project, or the whole scope reverts', (
   // vault where every secret is shared again -- and before that guard existed,
   // deleting it reverted the entire feature silently.
   //
-  // Asserted against source because main.js is not loadable in a test: it
-  // requires electron. Same instrument as the channel and bridge checks above.
-  const fs = require('fs');
-  const path = require('path');
-  const main = strip(fs.readFileSync(path.join(APP, 'main.js'), 'utf8'));
-
-  const call = main.slice(main.indexOf('createSecretService('));
-  assert.ok(call.length > 0, 'main.js must construct the secret service');
-  const head = call.slice(0, call.indexOf('});') + 3);
-  assert.match(head, /project:/,
-    'createSecretService must be given a project -- without it every secret is shared');
-  // PR 2: NEW entries go under the project's state root, and entries saved
-  // under the project root (before the layout move) stay visible via `scopes`.
-  assert.match(head, /project: STATE_ROOT/,
-    "and it must be the window's own project's state root, not a literal or a default");
-  assert.match(head, /scopes: \[PROJECT_ROOT, LAUNCH_CWD\]/,
-    'older entries stay visible: scoped to the project root or the launch folder');
+  // The call moved with main's factory into app/project-records.js (secretsMaker), where it loads under plain node: the project and
+  // the scopes are behaviour in test/project-records-makers.test.js, and the call's text is pinned in test/source-contracts.test.js
+  // (project-records.js is mutated, so no test in the mutation command may read it as text). Here: main still hands that factory in.
+  const { mainOnly } = require('./main-source');
+  assert.match(mainOnly({ strip: true }), /makeSecrets: secretsMaker\(\{/, 'main builds each window\'s secrets with secretsMaker');
 });
 
 test('every class the vault list renders is actually reachable by a rule', () => {
@@ -410,10 +398,10 @@ test('every password field in the lock panel has a real label', () => {
 });
 
 // --- host control frames added by worktree tabs ------------------------------
-// A control type missing from CONTROL_TYPES is typed into the pty as literal
-// JSON (happened twice). Each of these must be a known type AND have a
-// dispatch branch in host.js, or the frame is dropped after being classified.
-const { parseControlFrame } = require('../host/control');
+// A control type with no registered handler is typed into the pty as literal
+// JSON (happened twice while the allowed list and the handlers were two lists).
+// Each of these must be registered in host.js (host/control-registry.js).
+const { parseControlFrame, controlHandler } = require('./host-controls');
 const HOST_SRC = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
 
 for (const type of ['stop', 'raise']) {
@@ -422,7 +410,7 @@ for (const type of ['stop', 'raise']) {
   });
 
   test(`host.js dispatches ${type}`, () => {
-    assert.ok(HOST_SRC.includes(`msg.type === '${type}'`), `dispatchControl must handle ${type}`);
+    assert.ok(controlHandler(type), `host.js must register ${type}`);
   });
 }
 
@@ -432,13 +420,12 @@ test('hello tells every client which control types this host accepts', () => {
   const at = HOST_SRC.indexOf("type: 'hello'");
   assert.ok(at !== -1);
   const hello = HOST_SRC.slice(at, HOST_SRC.indexOf('});', at));
-  assert.match(hello, /controls:\s*\[\.\.\.CONTROL_TYPES\]/);
-  assert.match(HOST_SRC, /\bCONTROL_TYPES\b[^;]*\}\s*=\s*require\('\.\/control'\)/);
+  assert.match(hello, /controls:\s*controls\.types\(\)/);
+  assert.match(HOST_SRC, /const controls = createControlRegistry\(\);/);
 });
 
 test('raise answers the sender with raised + a window count, and tells every window', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'raise'");
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+  const branch = controlHandler('raise');
   // The sender is a one-shot client, not a window: `windows` counts the OTHERS,
   // and only they are told to come forward.
   assert.match(branch, /const targets = raiseTargets\(clients, ws\)/);
@@ -448,8 +435,7 @@ test('raise answers the sender with raised + a window count, and tells every win
 });
 
 test('stop runs shutdown() and then exits', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'stop'");
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+  const branch = controlHandler('stop');
   assert.ok(branch.indexOf('shutdown()') !== -1 && branch.indexOf('process.exit(0)') > branch.indexOf('shutdown()'));
 });
 

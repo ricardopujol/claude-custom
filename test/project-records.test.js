@@ -142,8 +142,9 @@ test('seam: the secret service and the layout store are no longer built inside r
   const body = bodyAt(main, main.indexOf('function registerIpc('));
   assert.doesNotMatch(body, /createSecretService\(/);
   assert.doesNotMatch(body, /createProjectLayoutStore\(/);
-  assert.match(main, /createSecretService\(\{/);
-  assert.match(main, /createProjectLayoutStore\(\{/);
+  // main hands the two factories (app/project-records.js secretsMaker / layoutStoreMaker; behaviour: test/project-records-makers.test.js)
+  assert.match(main, /makeSecrets: secretsMaker\(\{/);
+  assert.match(main, /makeLayoutStore: layoutStoreMaker\(\{/);
 });
 
 // PR #256 Dexter 8: P2 (no cross-talk) over layout and secrets: random messages from A's and B's pages, and B's state moves only on B's messages.

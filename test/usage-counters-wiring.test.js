@@ -9,7 +9,7 @@ const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const { CONTROL_TYPES, parseControlFrame } = require('../host/control');
+const { CONTROL_TYPES, parseControlFrame } = require('./host-controls');
 const { isValidKey } = require('../host/usage-counters');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
@@ -23,7 +23,7 @@ test('a usage frame is a KNOWN control type, or it would be typed into the pty a
 
 test('the host counts a usage frame and answers nothing', () => {
   assert.match(HOST, /const usageCounters = createUsageCounters\(\{ store, off: countingOff\(process\.env\), log:/);
-  assert.match(HOST, /msg\.type === 'usage'\) \{\s*usageCounters\.bump\(msg\.key\);[^\n]*\n\s*return;/);
+  assert.match(HOST, /controls\.register\('usage', \(msg\) => \{\s*usageCounters\.bump\(msg\.key\);[^\n]*\n\}\);/);
 });
 
 test('every key the code bumps is valid', () => {

@@ -2,8 +2,8 @@
 /**
  * host.js's session wiring (PR 1b review round, Miguel Y4): the parts of the
  * session lock that live in host.js itself, which no unit test can load.
- * Source assertions in the style of test/control.test.js's scan of
- * dispatchControl; the behaviour is also exercised end to end by
+ * Source assertions on the control handlers host.js registers
+ * (test/host-controls.js); the behaviour is also exercised end to end by
  * verify/probe-session-lock-host.js.
  *
  * Repo-scanning, so deliberately NOT in Stryker's command.
@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 
 const HOST = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
+const { controlHandler } = require('./host-controls');
 
 function fnBody(name) {
   const start = HOST.indexOf(`function ${name}(`);
@@ -57,12 +58,6 @@ test('Y1: boot\'s catch asks gateOnBootError and never throws out of itself', ()
   assert.match(katch, /gateOnBootError\(lockState\)/);
   assert.match(katch, /try\s*\{[^}]*startSession\(\)/, 'a startSession that throws in the catch is caught');
 });
-
-function dispatchBranch(type) {
-  const start = HOST.indexOf(`if (msg.type === '${type}')`);
-  assert.ok(start !== -1, `dispatchControl must handle ${type}`);
-  return HOST.slice(start, HOST.indexOf('if (msg.type ===', start + 10));
-}
 
 test('F1: Open anyway re-acquires the lock before it starts anything', () => {
   // Dexter, PR #71 F1: overriding a lock whose holder had gone started an
@@ -134,19 +129,12 @@ test('F2 (Dexter, PR #75): the token files are written only AFTER the bind succe
     'the write lives in the helper, which is defined above but only CALLED after listening');
 });
 
-// One dispatch branch, `if (msg.type === '<type>') {` to its closing brace at
-// the same indent. Line endings normalised (a CRLF checkout made an earlier
-// '\n'-only end marker miss, and the slice ran to the end of the file --
-// Miguel, PR #76 I5), and an end that isn't found FAILS.
+// One control handler (host/control-registry.js), its register line to its closing `});`. Line endings normalised (a
+// CRLF checkout made an earlier '\n'-only end marker miss, and the slice ran to the end of the file -- Miguel, PR #76
+// I5), and an end that isn't found FAILS (test/host-controls.js).
 function dispatchBranch(type) {
-  const src = HOST.replace(/\r\n/g, '\n');
-  const open = `    if (msg.type === '${type}') {\n`;
-  const at = src.indexOf(open);
-  assert.ok(at !== -1, `host.js must dispatch ${type}`);
-  const end = src.indexOf('\n    }\n', at);
-  assert.ok(end !== -1, `the ${type} branch must close`);
-  const branch = src.slice(at, end);
-  assert.ok(branch.length < 1500, `the ${type} slice is one branch, not the rest of host.js`);
+  const branch = controlHandler(type);
+  assert.ok(branch.length < 1500, `the ${type} slice is one handler, not the rest of host.js`);
   return branch;
 }
 

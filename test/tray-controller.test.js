@@ -184,7 +184,7 @@ test('right click: a background list that fails still opens the menu, without th
 const xRow = { items: [{ label: 'x', open: null, stop: true, row: { windows: 0, port: 9 } }], footer: null };
 const labelsOf = (t) => t.filter(x => x.type !== 'separator').map(x => x.label);
 
-// lastBackground() -> { model, at, failed }: the kept list (app/shared-read.js latest()), made a model now. state.time is 1000.
+// lastBackground() -> { model, at, failed }: the kept list (host/shared-read.js latest()), made a model now. state.time is 1000.
 const kept = (model, over = {}) => ({ model, at: 1000, failed: false, ...over });
 const yRow = { items: [{ label: 'y', open: null, stop: true, row: { windows: 0, port: 8 } }], footer: null };
 const tick = () => new Promise(r => setImmediate(r));
@@ -310,7 +310,7 @@ test('a stopBackground that throws or rejects is logged, and nothing is forgotte
 });
 
 test('with the real shared read: after a Stop from the menu, the next menu has no row for it, even from a read started before', async () => {
-  const { createSharedRead } = require('../app/shared-read');
+  const { createSharedRead } = require('../host/shared-read');
   let resolveRead;
   const reads = [Promise.resolve(xRow), new Promise((r) => { resolveRead = r; }), Promise.resolve({ items: [], footer: null })];
   const shared = createSharedRead({ read: () => reads.shift(), now: () => 1000 });

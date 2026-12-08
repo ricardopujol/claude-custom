@@ -28,7 +28,8 @@ function slice(startMarker, endMarker) {
 }
 
 function refreshRosterIndexBody() {
-  return slice('function refreshRosterIndex()', 'async function seedRosterIndex()');
+  // the pass is the read handed to host/shared-read.js (Vladimir P7), through refreshRosterIndex itself
+  return slice('const rosterIndexRead = createSharedRead(', 'async function seedRosterIndex()');
 }
 
 test('host.js requires the roster-index and agent-stats-cache modules', () => {

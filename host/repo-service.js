@@ -14,7 +14,7 @@
  * asks an answer belongs to. A failure is `{ ok: false, why | error }`, never silence and never an empty
  * success.
  *
- * `repo` MUST be in host/control.js CONTROL_TYPES: a frame of an unlisted type is TYPED into the pty, and a
+ * `repo` MUST be registered in host.js (host/control-registry.js): a frame of an unregistered type is TYPED into the pty, and a
  * `read` of a path would reach a session that may be running --dangerously-skip-permissions.
  *
  * EVERY PATH IS RE-CHECKED HERE (host/repo-guard.js), whatever the page believes: read and stat use the

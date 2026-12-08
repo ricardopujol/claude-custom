@@ -10,7 +10,7 @@ const path = require('path');
 const { tmpDir } = require('./tmp-dir');
 const { createStore } = require('../host/store');
 const { createSchedulesControl, isSchedulesOnly, STORE_KEY } = require('../host/schedules-control');
-const { CONTROL_TYPES } = require('../host/control');
+const { CONTROL_TYPES } = require('./host-controls');
 
 const MIN = 60_000;
 const NOW = new Date(2026, 9, 19, 22, 0, 0, 0).getTime();

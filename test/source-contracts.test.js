@@ -155,7 +155,7 @@ test('host.js wires the tool belt: the hook, the handshake and both control type
   assert.match(host, /loadout:\s*loadoutControl\.payload\(\)/, 'hello must carry the loadout');
   assert.match(host, /watchLoadout\(\{[\s\S]{0,200}loadoutControl\.changed\(\)[\s\S]{0,80}broadcastControl\(frame\)/,
     'another host\'s change must reach this host\'s windows (Dexter F1)');
-  assert.match(host, /msg\.type === 'loadout-equip' \|\| msg\.type === 'loadout-unequip'/);
+  assert.match(host, /\ncontrols\.register\('loadout-equip', loadoutHandler\);\r?\ncontrols\.register\('loadout-unequip', loadoutHandler\);/);
   assert.match(host, /broadcastControl\(loadoutControl\.handle\(msg\)\)/,
     'the answer must reach every window, and must not be reduced to a per-client reply');
 });
@@ -197,13 +197,30 @@ test('the tool belt hook stays cheap to start: it requires only the loadout core
   assert.deepStrictEqual(requires, ['./loadout', './payload-contract', 'fs', 'path']);
 });
 
-test('main.js still depends on createVault never throwing, and says so', () => {
+// Moved here from test/bridge-contract.test.js and test/project-layout-store.test.js with main's two factories (app/project-records.js
+// secretsMaker / layoutStoreMaker): project-records.js is mutated, so its text is read only here. Behaviour: test/project-records-makers.test.js.
+test('main\'s secrets factory gives the secret service a project, or the whole scope reverts (Miguel, PR #40, B1)', () => {
+  const src = read('app/project-records.js').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const at = src.indexOf('createSecretService(');
+  assert.ok(at !== -1, 'project-records.js must construct the secret service');
+  const head = src.slice(at, src.indexOf('});', at) + 3);
+  assert.match(head, /project: STATE_ROOT/,
+    "createSecretService must be given the window's own project's state root -- without it every secret is shared");
+  assert.match(head, /scopes: \[PROJECT_ROOT, LAUNCH_CWD\]/,
+    'older entries stay visible: scoped to the project root or the launch folder');
+});
+
+test('main\'s layout-store factory gives the store the same foreign-folder guard for reading that prepare gives for writing', () => {
+  assert.match(read('app/project-records.js'), /createProjectLayoutStore\(\{[\s\S]{0,300}usable: \(\) => lookDirState\(STATE_ROOT, fs\) !== 'foreign'/);
+});
+
+test('main\'s secrets factory still depends on createVault never throwing, and says so', () => {
   // The invariant G3 moved: `createVault` constructs for ANY bytes on disk,
-  // because main.js does not wrap it and a throw there means no window opens.
+  // because the call does not wrap it and a throw there means no window opens.
   // Pinned as behaviour in test/vault-damaged-path.test.js over 18 byte shapes;
   // pinned as a STATED dependency here, so the next person to add a throw to
-  // `load()` finds the reason rather than the crash.
-  const main = read('app/main.js');
+  // `load()` finds the reason rather than the crash. The call is main's factory, made in app/project-records.js (secretsMaker).
+  const main = read('app/project-records.js');
   assert.match(main, /CONSTRUCTS FOR ANY BYTES ON DISK/,
     'the call site must name the invariant it depends on');
   assert.ok(!/try\s*\{[\s\S]{0,200}createVault\(/.test(main),
@@ -343,8 +360,9 @@ test('main re-runs the guard against the asking tab\'s own folder for reveal and
     const at = Math.max(main.indexOf(`ipcMain.handle('${ch}'`), main.indexOf(`ipcMain.on('${ch}'`));
     assert.ok(at !== -1, ch);
     const body = main.slice(at, main.indexOf('\n  });', at));
-    assert.match(body, /isTabView\(e\.sender\)/, `${ch} answers only a tab view`);
-    assert.match(body, /tab\.cwd/, `${ch} resolves against the asking tab's folder`);
+    // tabOf is the isTabView gate written once (its definition: test/main-shell-wiring.test.js; behaviour: test/tab-ipc-trust.test.js)
+    assert.match(body, /const tab = tabOf\(e\.sender\);/, `${ch} answers only a tab view`);
+    assert.match(body, /tab \? repoActions\.\w+\(tab\.cwd, rel/, `${ch} resolves against the asking tab's folder, and refuses with no tab`);
   }
 });
 
@@ -353,7 +371,7 @@ test('#50: the reader\'s unsaved file reaches main only from a tab view, and the
   const at = main.indexOf("ipcMain.on('tab:readerDirty'");
   assert.ok(at !== -1, 'main takes the report');
   const body = main.slice(at, main.indexOf('\n  });', at));
-  assert.match(body, /isTabView\(e\.sender\)/, 'only a tab view may report');
+  assert.match(body, /const tab = tabOf\(e\.sender\);\s*if \(tab\) /, 'only a tab view may report (tabOf: the isTabView gate written once)');
   assert.match(body, /readerUnsaved\.report\(tab\.key, p\)/, 'keyed by the asking tab, never by a name the page sends');
   const preload = fs.readFileSync(path.join(__dirname, '..', 'app', 'preload.js'), 'utf8');
   assert.match(preload, /readerDirty: \(rel\) => ipcRenderer\.send\('tab:readerDirty'/);

@@ -48,7 +48,7 @@ function rig({ rows = [], stopAnswer = () => ({ outcome: 'stopped', text: 'Stopp
   return { a, s, shells };
 }
 
-// PR #267 (the hub's follow-up to Dexter 2): the tray's kept list (app/shared-read.js) must not show a session Home's Stop ended.
+// PR #267 (the hub's follow-up to Dexter 2): the tray's kept list (host/shared-read.js) must not show a session Home's Stop ended.
 test('a Stop tells ended(row) for each session it ended or proved gone, never for one it kept; the row is the one the question named', async () => {
   const told = [];
   const rows = [row('C:\\a\\dev'), row('C:\\a\\feat-x'), row('C:\\a\\feat-y'), row('C:\\a\\feat-z')];
@@ -80,7 +80,7 @@ test('an ended() that throws does not change the Stop\'s answer; a Stop that rea
 });
 
 test('with the real shared read and withoutHost: after a Home Stop the kept list has no row for it, even when a read from before lands', async () => {
-  const { createSharedRead } = require('../app/shared-read');
+  const { createSharedRead } = require('../host/shared-read');
   const { withoutHost } = require('../host/background-hosts');
   const x = row('C:\\a\\dev');
   const y = row('C:\\b\\dev');
