@@ -7,12 +7,13 @@
  * in the PR.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
-const SRC = read('app', 'renderer.js');
+const SRC = rendererSource();
 const HTML = read('app', 'renderer.html');
 
 test('the display module loads as a script, after roster-tabs-display', () => {
@@ -40,7 +41,7 @@ test('the hide button is its own element, never inside .face and never a card cl
 });
 
 test('a click sends a roster control frame and the type is on the allow-list', () => {
-  assert.match(SRC, /JSON\.stringify\(\{ type: 'roster', action, agent \}\)/);
+  assert.match(SRC, /sendJson\(\{ type: 'roster', action, agent \}\)/);
   assert.ok(require('./host-controls').CONTROL_TYPES.has('roster'));
 });
 

@@ -2730,7 +2730,7 @@ function shortcutWillAct(action, shell) {
 const PROBE_TOKEN_MIN = 16;
 // The selected view's probe actions (layout pass L1): named, so the driver can
 // never hand the page a string of code to run.
-const VIEW_PROBE_ACTIONS = new Set(['previewState', 'previewDo', 'animState', 'state', 'move', 'select', 'toggleAll', 'dropOwn', 'measure', 'openMenu', 'closeMenu', 'secretRedraw', 'reconnect', 'focusState',
+const VIEW_PROBE_ACTIONS = new Set(['previewState', 'previewDo', 'animState', 'state', 'move', 'select', 'dropOwn', 'openMenu', 'closeMenu', 'reconnect', 'focusState',
   // dockable panels D1: verify/probe-dock-tree.js
   'boxes', 'layout', 'dock', 'hide', 'show', 'foldAll', 'drag', 'tabClick', 'gutter', 'gutterRace', 'abortedDrag', 'menuTick', 'menuButton', 'squeeze',
   // dockable panels D3: verify/probe-dock-tree.js
@@ -2963,7 +2963,7 @@ async function handleProbeCommand(line, api, expectedToken) {
       case 'windowBlur': return await api.windowBlur();
       case 'view':
         // Layout pass L1: one of the selected view's NAMED probe actions
-        // (renderer.js window.__dockProbe), never a string of code.
+        // (app/dock-probe.js window.__dockProbe), never a string of code.
         if (typeof cmd.action !== 'string' || !VIEW_PROBE_ACTIONS.has(cmd.action)) {
           return { ok: false, error: 'view needs a known action' };
         }

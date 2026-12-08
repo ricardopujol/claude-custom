@@ -8,11 +8,12 @@
  * test. Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const SRC = rendererSource();
 
 test('F6: the renderer sends the desired state through favourites.set, never a bare toggle', () => {
   assert.match(SRC, /window\.harness\.favourites\.set\(kind, id, on\)/,

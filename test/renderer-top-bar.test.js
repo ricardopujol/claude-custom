@@ -8,13 +8,14 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const { MODEL_CHOICES, EFFORT_LEVELS, typingKeys } = require('../app/top-bar-display');
 
-const JS = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const JS = rendererSource();
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
 
 // The body of `if (msg.type === 'X') { ... return; }`, up to the next branch.

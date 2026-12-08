@@ -30,6 +30,7 @@
  * feature.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -59,7 +60,7 @@ test('every IPC channel main sends on is listened for in a preload', () => {
 test('every window.harness member the renderer reaches for is exposed by the preload', () => {
   // THE GENERAL CHECK. `isPanelToggle` died exactly this way once already --
   // reachable through the bridge in one file, absent in the other, silent.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const preload = strip(read('preload.js'));
 
   // THE WHOLE PATH, not the first segment. Miguel, PR #42, A1.
@@ -120,7 +121,7 @@ test('the bridge guard detects a member that is called but not exposed', () => {
 test('every class the renderer toggles has a rule in renderer.html', () => {
   // A cue whose class has no styling is a cue that raises nothing. The third
   // string in FF4's chain, and the one with no runtime error of any kind.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const html = read('renderer.html');
 
   const toggled = new Set(
@@ -137,7 +138,7 @@ test('the attention cue is wired end to end, by name', () => {
   // feature broke rather than only which rule did.
   const main = strip(mainProcessSource());
   const preload = strip(read('preload.js'));
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const html = read('renderer.html');
 
   assert.match(main, /webContents\.send\(\s*['"]attention-cue['"]/, 'main must send the cue');
@@ -178,7 +179,7 @@ test('every class the vault list renders is actually reachable by a rule', () =>
   // nobody emits matches nothing, whatever it contains.
   const fs = require('fs');
   const path = require('path');
-  const renderer = strip(fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8'));
+  const renderer = strip(rendererSource());
   const html = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
 
   const body = renderer.slice(renderer.indexOf('#vault-list'), renderer.indexOf('#vault-list') + 2000);
@@ -215,7 +216,7 @@ test('every class renderer.js EMITS as markup has a rule that can match it', () 
   // `.scope`, but nothing emits `.vault-row`, so that selector matches nothing
   // and `html.includes('.scope')` reports health. That is the exact trap that
   // made my first version of the #40 guard useless.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const html = read('renderer.html');
 
   // LITERAL class names only. A `class="${cond ? 'a' : 'b'}"` is computed at
@@ -341,7 +342,7 @@ test('a failed delete is surfaced, not swallowed by a re-render', () => {
   // Miguel raised it: scoping gave `{ok:false}` a SECOND meaning. It used to
   // mean only "already gone" -- benign, and defensible to discard. It now also
   // means "not yours", and both answered by redrawing a row that is still there.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
 
   const at = renderer.indexOf("secrets.remove(id)");
   assert.ok(at > 0, 'the vault list must still delete by id');
@@ -365,7 +366,7 @@ test('the melt confirmation puts Cancel before the destructive button', () => {
   // the password field, ahead of the safe one.
   //
   // Source-asserted because the order is a property of the emitted markup.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const cancel = renderer.indexOf('data-lock="melt-cancel"');
   const confirm = renderer.indexOf('data-lock="melt-confirm"');
   assert.ok(cancel > 0 && confirm > 0, 'both melt buttons must exist');
@@ -382,7 +383,7 @@ test('every password field in the lock panel has a real label', () => {
   // Miguel A7: all three had a placeholder only, which is a WCAG 3.3.2 failure
   // on the field holding a vault key. Placeholders are not labels -- they vanish
   // on input and are not reliably announced.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const html = read('renderer.html');
 
   const passwordInputs = [...renderer.matchAll(/<input[^>]*type="password"[^>]*>/g)];

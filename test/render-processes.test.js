@@ -11,12 +11,13 @@
  * and a `"` cut the title attribute short. A command is untrusted text.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const SRC = rendererSource();
 
 // A top-level function's full text, found by brace matching from its header.
 function lift(name) {

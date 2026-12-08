@@ -5,6 +5,7 @@
  * a file it can't read is never written over, and the renderer's keys are checked against an allow-list.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -335,7 +336,7 @@ test('#97 wiring: host and main build their counters off for a probe or a test p
   const read = (f) => strip(fs.readFileSync(path.join(__dirname, '..', f), 'utf8'));
   assert.match(read('host/host.js'), /createUsageCounters\(\{ store, off: countingOff\(process\.env\)/);
   assert.match(read('app/main.js'), /createUsageCounters\(\{ store: uiStore, off: countingOff\(process\.env\) \}\)/);
-  const r = read('app/renderer.js');
+  const r = strip(rendererSource());
   assert.match(r, /function usage\(key\) \{ if \(usageOff\) return; sendJson/);
   assert.match(r, /const usageOff = new URLSearchParams\(location\.search\)\.get\('probe'\) === '1';/);
   // Claude's own canvas render reveals its panel, but it is not a gesture of the person's

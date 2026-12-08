@@ -12,11 +12,12 @@
  * the PR that added this.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const SRC = rendererSource();
 const MOUSE_EVENT = String.raw`['"](?:mouse|pointer|click|dblclick|auxclick|contextmenu|wheel)\w*['"]`;
 
 test('no mouse/pointer listener is registered in the CAPTURE phase', () => {

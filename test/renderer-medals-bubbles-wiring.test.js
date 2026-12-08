@@ -6,6 +6,7 @@
  * verify/probe-medals-bubbles.js (no unit test can see a shared-scope collision or a bubble painted over a real card).
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -13,7 +14,7 @@ const path = require('path');
 const { parseControlFrame } = require('./host-controls');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
-const renderer = read('app', 'renderer.js');
+const renderer = rendererSource();
 const html = read('app', 'renderer.html');
 const host = read('host', 'host.js');
 const bubblesSrc = read('host', 'bubbles.js');

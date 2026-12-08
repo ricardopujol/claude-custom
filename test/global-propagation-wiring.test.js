@@ -5,6 +5,7 @@
  * and test/avatar-toggle-watch.test.js. Repo-scanning: not in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -12,7 +13,7 @@ const path = require('path');
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
 const HOST = read('host', 'host.js');
 const MAIN = read('app', 'main.js');
-const RENDERER = read('app', 'renderer.js');
+const RENDERER = rendererSource();
 
 test('the host watches the shared _global folder and repaints every face on a change', () => {
   const i = HOST.indexOf("watchGlobalDir(path.join(GLOBAL_PORTRAIT_DIR, '_global')");

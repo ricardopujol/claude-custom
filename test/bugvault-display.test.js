@@ -8,6 +8,7 @@
  * CLAUDE.md).
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 
 const { bugVaultDisplay, formatBugRow, formatGroups, STATES, UNKNOWN } = require('../app/bugvault-display');
@@ -253,7 +254,7 @@ test('every state this module can return is handled in renderer.js', () => {
   const all = Object.values(STATES);
   assert.ok(all.length >= 4, `the state vocabulary must be populated; got ${JSON.stringify(all)}`);
 
-  const renderer = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const renderer = rendererSource();
   const render = renderer.slice(renderer.indexOf('function renderBugVault'));
   // NORMALISED FIRST. This slice looked for a newline-brace-newline sequence
   // spelled with LF, and Git checks these files out as CRLF -- so on any fresh
@@ -307,7 +308,7 @@ test('renderer.js actually draws the groups, not just the detection breakdown', 
   // other test here could pass with `groups` going nowhere -- and did.
   const fs = require('fs');
   const path = require('path');
-  const renderer = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const renderer = rendererSource();
   const fn = renderer.slice(renderer.indexOf('function renderBugVault'));
   const body = bodyOf(fn);
   assert.match(body, /d\.groups/,

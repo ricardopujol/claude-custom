@@ -6,6 +6,7 @@
  * a hard newline needs an extra press, and a mode where Ctrl-U at column 0 does nothing), so the guarantee is the read-back, not a count.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const { runDrop, createInputGate, idleBox, boxEmpty, MAX_CLEAR_PASSES, CTRL_E, CTRL_U } = require('../host/grant-sequence');
 
@@ -532,7 +533,7 @@ test('R2 Medium: a prompt drawn between the draft read and the grant refuses wit
 
 test('R2-2: the notice for a draft left behind stays until dismissed, is selectable, wraps, and has a Copy button (never the 4 s flourish)', () => {
   const fs = require('fs'); const path = require('path');
-  const page = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const page = rendererSource();
   const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
   const fn = page.slice(page.indexOf('function showDraftNotice'), page.indexOf('function renderDropNote'));
   assert.ok(fn.length > 50, 'showDraftNotice exists');
@@ -586,7 +587,7 @@ test('D3: two folders, the first refused (a dialog is showing), the second reach
 test('D1 wiring: the host broadcasts a draft that was not put back, and the page shows its text', () => {
   const fs = require('fs'); const path = require('path');
   const host = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
-  const page = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const page = rendererSource();
   assert.match(host, /onDraftLeft:\s*\(draftText, why\) => tell\(\{ draftLeft: \{ text: draftText, why \} \}\)/);
   assert.match(page, /note\.draftLeft\.text/);
   assert.match(page, /Your draft was not put back/);

@@ -5,6 +5,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -12,7 +13,7 @@ const { CONTROL_TYPES, parseControlFrame, controlHandler } = require('./host-con
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
 const HOST = read('host', 'host.js');
-const RENDERER = read('app', 'renderer.js');
+const RENDERER = rendererSource();
 const HTML = read('app', 'renderer.html');
 
 function block() {
@@ -74,5 +75,5 @@ test('the page draws it in the git panel and sends only a dismiss', () => {
   assert.match(HTML, /<script src="\.\/docs-drift-display\.js"><\/script>/);
   assert.match(RENDERER, /applyDocsDrift\(msg\.docsDrift\);/);
   assert.match(RENDERER, /if \(msg\.type === 'docs-drift'\) \{\s*applyDocsDrift\(msg\);/);
-  assert.match(RENDERER, /JSON\.stringify\(\{ type: 'docs-drift', action: 'dismiss', id \}\)/);
+  assert.match(RENDERER, /sendJson\(\{ type: 'docs-drift', action: 'dismiss', id \}\)/);
 });

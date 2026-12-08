@@ -102,5 +102,5 @@ test('F2: a `council-run` reply fills the row that asked', () => {
   const at = RENDERER.indexOf("msg.type === 'council-run'");
   assert.ok(at > 0);
   assert.match(RENDERER.slice(at, at + 400), /councilDisplay\.fillRun\(runs, msg, document\)/);
-  assert.match(RENDERER, /ws\.send\(JSON\.stringify\(\{ type: 'council-run', key \}\)\)/);
+  assert.match(RENDERER, /sendJson\(\{ type: 'council-run', key \}\)/);
 });

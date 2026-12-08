@@ -8,11 +8,12 @@
  * test. Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const SRC = rendererSource();
 
 test('S2: the favourites render loop checks the LIMIT, same as the provider loop', () => {
   const start = SRC.indexOf('for (const m of favRows)');

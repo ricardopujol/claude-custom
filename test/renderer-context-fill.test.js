@@ -8,6 +8,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -23,7 +24,7 @@ const UNKNOWN_CLASS = sandbox.CONTEXT_UNKNOWN_CLASS;
 // One fill per step (fractions .1 .3 .5 .7 .9), read back through the module.
 const PALETTE = [0, 1, 2, 3, 4].map(i => sandbox.contextFill({ used: i + 0.5, size: 5 }).colour);
 
-const JS = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const JS = rendererSource();
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
 
 function branch(type) {

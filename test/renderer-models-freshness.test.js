@@ -9,11 +9,12 @@
  * is the file's shape, not an expression a mutator can reach).
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const SRC = rendererSource();
 
 // Dexter, PR #60 round 2: the round-1 version of this check matched the
 // literal line ANYWHERE in the file, so moving it into dead code or an

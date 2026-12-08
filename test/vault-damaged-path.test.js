@@ -21,6 +21,7 @@
  * cannot detect the producer growing a field the consumer ignores.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -233,8 +234,7 @@ test('the damaged state reaches the renderer, and draws no password field', () =
   // H1's defect was one layer dropping a field. Source-asserted because
   // renderer.js needs a real DOM, and pinned by NAME so a rename cannot make the
   // panel silently unreachable -- this repo's recurring failure.
-  const renderer = fs.readFileSync(
-    path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const renderer = rendererSource();
 
   const at = renderer.indexOf("d.state === 'damaged'");
   assert.ok(at > 0, 'renderer.js must draw the damaged state');

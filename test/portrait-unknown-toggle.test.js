@@ -5,13 +5,14 @@
  * claim neither "on" nor "off".
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const { mediaElementFor, faceMediaHtml } = require('../app/portrait-media-display');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const SRC = rendererSource();
 const HTML = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
 const fileResult = {
   kind: 'file', tier: 'uploaded', media: 'image', agent: 'a', state: 'working',
