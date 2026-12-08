@@ -6,6 +6,7 @@
  * verify/probe-agent-cards.js, in a real window.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -34,7 +35,7 @@ test('the host puts the cause on the mood frame, and re-sends the frame when onl
 });
 
 test('the roster card draws the cause as its title and on the words under the name', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(js, /const cause = window\.agentStateDisplay\.causeTitle\(r\.state, r\.cause\);/);
   assert.match(js, /\(cause \? ` title="\$\{escapeHtml\(cause\)\}"` : ''\)/);
   assert.match(js, /<div class="state"\$\{cause \? ` title="\$\{escapeHtml\(cause\)\}"` : ''\}>/);

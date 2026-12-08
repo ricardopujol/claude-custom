@@ -5,6 +5,7 @@
  * repo-scanning, so deliberately NOT in Stryker's command (test/stryker-config.test.js REPO_SCANNING).
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -37,7 +38,7 @@ test('every action main.js dispatches on has a row', () => {
 });
 
 test('every key the renderer handles itself is a row, and the code it points at is still there', () => {
-  const js = read('app', 'renderer.js');
+  const js = rendererSource();
   const own = ROWS.filter(r => r.handler === 'renderer');
   for (const needle of ["e.code === 'KeyD'", 'isPanelToggle(e)', 'isPasteKey(e)', 'copyKeyAction(', "e.key === 'Enter' && e.shiftKey"]) {
     assert.ok(js.includes(needle), `renderer.js no longer contains ${needle}: update the table`);

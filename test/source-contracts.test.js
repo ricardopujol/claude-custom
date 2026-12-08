@@ -34,6 +34,7 @@
  * file exists and is NOT in the command.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -52,6 +53,12 @@ test('loaded as a plain script before tab-lanes.js, tab-model.js says so at load
   vm.createContext(page);
   vm.runInContext(read('app/tab-lanes.js'), page);
   assert.doesNotThrow(() => vm.runInContext(src, page));
+});
+
+test('PR #276 Miguel L2: tab-shell asks the brief reader about tab-lanes\' own MERGED_PHASES and keeps no copy of the list', () => {
+  const src = read('app/tab-shell.js');
+  assert.doesNotMatch(src, /BRIEF_PHASES|\['finishing', 'kept'\]/, 'tab-shell keeps no copy of its own');
+  assert.match(src, /tabLanes\.MERGED_PHASES\.includes\(e\.phase\)/);
 });
 
 test('the strip page wires its accent: the bridge listens, the page paints (#64)', () => {
@@ -148,13 +155,13 @@ test('host.js wires the tool belt: the hook, the handshake and both control type
   assert.match(host, /loadout:\s*loadoutControl\.payload\(\)/, 'hello must carry the loadout');
   assert.match(host, /watchLoadout\(\{[\s\S]{0,200}loadoutControl\.changed\(\)[\s\S]{0,80}broadcastControl\(frame\)/,
     'another host\'s change must reach this host\'s windows (Dexter F1)');
-  assert.match(host, /msg\.type === 'loadout-equip' \|\| msg\.type === 'loadout-unequip'/);
+  assert.match(host, /\ncontrols\.register\('loadout-equip', loadoutHandler\);\r?\ncontrols\.register\('loadout-unequip', loadoutHandler\);/);
   assert.match(host, /broadcastControl\(loadoutControl\.handle\(msg\)\)/,
     'the answer must reach every window, and must not be reduced to a per-client reply');
 });
 
 test('renderer.js wires the tool belt: hello seeds it, loadout frames update it, only <button>s act (BACKLOG #17)', () => {
-  const r = read('app/renderer.js');
+  const r = rendererSource();
   assert.match(r, /loadoutState = loadoutDisplay\.reduce\(loadoutState, msg\);\s*hooksOn = msg\.hooks;\s*renderAgentStats/,
     'hello must seed the belts before the first roster paint');
   assert.match(r, /msg\.type === 'loadout'\)\s*\{\s*loadoutState = loadoutDisplay\.reduce/);
@@ -163,7 +170,7 @@ test('renderer.js wires the tool belt: hello seeds it, loadout frames update it,
   assert.match(r, /beltHtml\(row\.agent, \{ resolved: entry \? entry\.resolved : undefined \}\)/,
     'an Inactive label row (resolved:false) must be handed to the belt as such (Dexter F2)');
   assert.match(r, /hooksOn = msg\.hooks;/, 'hello.hooks must reach the belt (Dexter F3)');
-  assert.match(r, /loadoutState = loadoutDisplay\.ask\(loadoutState, action\);\s*try \{ ws\.send/,
+  assert.match(r, /loadoutState = loadoutDisplay\.ask\(loadoutState, action\);\s*sendJson\(/,
     'a window remembers what it asked before sending (Dexter F6)');
   // The belt rides in the ONE delegated card-click handler (the #66 contract),
   // asked after hide/unhide and before the log: a belt click is handled and
@@ -190,13 +197,30 @@ test('the tool belt hook stays cheap to start: it requires only the loadout core
   assert.deepStrictEqual(requires, ['./loadout', './payload-contract', 'fs', 'path']);
 });
 
-test('main.js still depends on createVault never throwing, and says so', () => {
+// Moved here from test/bridge-contract.test.js and test/project-layout-store.test.js with main's two factories (app/project-records.js
+// secretsMaker / layoutStoreMaker): project-records.js is mutated, so its text is read only here. Behaviour: test/project-records-makers.test.js.
+test('main\'s secrets factory gives the secret service a project, or the whole scope reverts (Miguel, PR #40, B1)', () => {
+  const src = read('app/project-records.js').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/[^\n]*/g, '');
+  const at = src.indexOf('createSecretService(');
+  assert.ok(at !== -1, 'project-records.js must construct the secret service');
+  const head = src.slice(at, src.indexOf('});', at) + 3);
+  assert.match(head, /project: STATE_ROOT/,
+    "createSecretService must be given the window's own project's state root -- without it every secret is shared");
+  assert.match(head, /scopes: \[PROJECT_ROOT, LAUNCH_CWD\]/,
+    'older entries stay visible: scoped to the project root or the launch folder');
+});
+
+test('main\'s layout-store factory gives the store the same foreign-folder guard for reading that prepare gives for writing', () => {
+  assert.match(read('app/project-records.js'), /createProjectLayoutStore\(\{[\s\S]{0,300}usable: \(\) => lookDirState\(STATE_ROOT, fs\) !== 'foreign'/);
+});
+
+test('main\'s secrets factory still depends on createVault never throwing, and says so', () => {
   // The invariant G3 moved: `createVault` constructs for ANY bytes on disk,
-  // because main.js does not wrap it and a throw there means no window opens.
+  // because the call does not wrap it and a throw there means no window opens.
   // Pinned as behaviour in test/vault-damaged-path.test.js over 18 byte shapes;
   // pinned as a STATED dependency here, so the next person to add a throw to
-  // `load()` finds the reason rather than the crash.
-  const main = read('app/main.js');
+  // `load()` finds the reason rather than the crash. The call is main's factory, made in app/project-records.js (secretsMaker).
+  const main = read('app/project-records.js');
   assert.match(main, /CONSTRUCTS FOR ANY BYTES ON DISK/,
     'the call site must name the invariant it depends on');
   assert.ok(!/try\s*\{[\s\S]{0,200}createVault\(/.test(main),
@@ -314,7 +338,7 @@ test('"@ in prompt" never presses Enter: the reader and the tree type through ty
     const src = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
     assert.doesNotMatch(src, /\\r|\\x0d|\\u000d|type: 'input'|typePlanned|\.send\(/, `${file} must not press Enter or write to the pty`);
   }
-  const renderer = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+  const renderer = rendererSource();
   const at = renderer.indexOf('typeMention:');
   assert.ok(at !== -1, 'renderer.js wires typeMention');
   const wiring = renderer.slice(at, renderer.indexOf('\n', at));
@@ -336,8 +360,9 @@ test('main re-runs the guard against the asking tab\'s own folder for reveal and
     const at = Math.max(main.indexOf(`ipcMain.handle('${ch}'`), main.indexOf(`ipcMain.on('${ch}'`));
     assert.ok(at !== -1, ch);
     const body = main.slice(at, main.indexOf('\n  });', at));
-    assert.match(body, /isTabView\(e\.sender\)/, `${ch} answers only a tab view`);
-    assert.match(body, /tab\.cwd/, `${ch} resolves against the asking tab's folder`);
+    // tabOf is the isTabView gate written once (its definition: test/main-shell-wiring.test.js; behaviour: test/tab-ipc-trust.test.js)
+    assert.match(body, /const tab = tabOf\(e\.sender\);/, `${ch} answers only a tab view`);
+    assert.match(body, /tab \? repoActions\.\w+\(tab\.cwd, rel/, `${ch} resolves against the asking tab's folder, and refuses with no tab`);
   }
 });
 
@@ -346,11 +371,11 @@ test('#50: the reader\'s unsaved file reaches main only from a tab view, and the
   const at = main.indexOf("ipcMain.on('tab:readerDirty'");
   assert.ok(at !== -1, 'main takes the report');
   const body = main.slice(at, main.indexOf('\n  });', at));
-  assert.match(body, /isTabView\(e\.sender\)/, 'only a tab view may report');
+  assert.match(body, /const tab = tabOf\(e\.sender\);\s*if \(tab\) /, 'only a tab view may report (tabOf: the isTabView gate written once)');
   assert.match(body, /readerUnsaved\.report\(tab\.key, p\)/, 'keyed by the asking tab, never by a name the page sends');
   const preload = fs.readFileSync(path.join(__dirname, '..', 'app', 'preload.js'), 'utf8');
   assert.match(preload, /readerDirty: \(rel\) => ipcRenderer\.send\('tab:readerDirty'/);
-  const renderer = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const renderer = rendererSource();
   assert.match(renderer, /onDirty: \(rel\) => \{[^}]*window\.harness\.readerDirty\(rel\)/);
   assert.match(renderer, /confirmDiscard: async \(message\) => window\.confirm\(message\)/);
   // a vetoed beforeunload pins a tab view with no way to close it: the reader never installs one
@@ -367,12 +392,15 @@ test('#50 (PR #155 Dexter 2): closing the window asks about unsaved reader text,
   assert.match(body, /readerUnsaved\.all\(\)\.length === 0\) return;/, 'with nothing unsaved the close goes through untouched');
   assert.match(body, /e\.preventDefault\(\)/);
   assert.match(body, /guardWindowClose\(/);
-  assert.match(body, /webContents\.send\('reader-save'\)/, 'Save asks the pages to save');
+  // PR 3: Save goes through the window's saveReaders(), which the one quit question's Save all uses too
+  assert.match(body, /saveAll: \(\) => saveReaders\(\),/, 'Save asks the pages to save');
+  const save = main.slice(main.indexOf('function saveReaders()'), main.indexOf('function saveReaders()') + 300);
+  assert.match(save, /webContents\.send\('reader-save'\)/);
   assert.match(body, /closeGuarded = true; win\.close\(\)/, 'once answered the close goes through, not looping');
   assert.match(main, /buttons: \['Save and close', 'Discard and close', 'Cancel'\]/);
   const preload = fs.readFileSync(path.join(__dirname, '..', 'app', 'preload.js'), 'utf8');
   assert.match(preload, /onReaderSave: \(fn\) =>/);
-  const renderer = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const renderer = rendererSource();
   assert.match(renderer, /window\.harness\.onReaderSave\(\(\) => \{ repoBrowser\.reader\.save\(\); \}\)/);
 });
 
@@ -387,12 +415,12 @@ test('#50 (PR #155 Miguel I3): the reader\'s probe hooks (type, confirmAnswer...
   for (const f of ['app/preload.js', 'app/repo-browser.js', 'app/repo-files-panel.js']) {
     assert.doesNotMatch(read(f), /confirmAnswer|repoProbe/, f);
   }
-  const renderer = read('app', 'renderer.js');
+  const renderer = rendererSource() + dockProbeSource();   // the page and the probe driver it installs
   assert.strictEqual((renderer.match(/repoBrowser\.probe\(/g) || []).length, 1, 'one call site');
-  assert.match(renderer, /case 'repoProbe': \{\s*const r = repoBrowser\.probe\(a\.what, a\);/);
+  assert.match(dockProbeSource(), /case 'repoProbe': \{\s*const r = repoBrowser\.probe\(a\.what, a\);/);
   // that case is inside the view-action switch, which only the probe driver's `view` command reaches, behind a whitelist
   assert.match(read('app', 'tab-shell.js'), /VIEW_PROBE_ACTIONS = new Set\(\[[^\]]*'repoProbe'/);
-  assert.match(read('app', 'main.js').replace(/\r\n/g, '\n'), /if \(PROBE_PORT\) \{\s*startProbeServer\(\{/);   // single-instance PR 2: one server for the process (app/probe-driver.js)
+  assert.match(read('app', 'main.js').replace(/\r\n/g, '\n'), /function startProbe\(\) \{\s*if \(!PROBE_PORT\) return;\s*startProbeServer\(\{/);   // single-instance PR 2: one server for the process (app/probe-driver.js)
   // the answer hook is read in exactly one place besides probe(): confirmLeave
   const reader = read('app', 'repo-reader.js');
   const uses = (reader.match(/probeAnswer/g) || []).length;
@@ -582,6 +610,7 @@ const CLAUDE_FOLDER_ALLOWED = [
   ['host/settings-writer.js', "path.basename(configDir) === '.claude'", 'the default config dir, whose global config .claude.json sits beside it (findUserTheme)'],
   ['host/probe-seams.js', 'not gh / ~/.claude', 'a log message, no path built'],
   ['host/heavy-lock.js', "path.join(os.homedir(), '.claude', 'scripts', 'heavy-lock.ps1')", "Ricardo's own machine-wide script, not CLI state: it stays put when the CLI config dir is relocated"],
+  ['host/council-runs.js', "path.join(home, '.claude', 'council', 'runs')", "the /council skill's saved runs (agent-creator), Ricardo's own folder, not CLI state (#225 part 2)"],
   ['host/kill-switch.js', "path.join(home, '.claude')", "the machine-wide STOP-ALL sentinel, not CLI state: one place every host watches, whatever a host's CLI config dir is"],
 ];
 
@@ -667,14 +696,14 @@ test('the Graph view never asks for a frame, sets a timer, or observes a resize'
 // PR #157 Dexter F1 / Miguel Y3: the page's only way to ask for the graph is the asker (app/git-graph-display.js createAsker),
 // fed by the hello's `controls`; and the hidden Graph view is not drawn while Rings shows.
 test('renderer.js asks for the graph only through the gated asker, and draws it only while it shows', () => {
-  const src = read('app/renderer.js');
+  const src = rendererSource();
   assert.doesNotMatch(src, /type:\s*'git-graph'/, 'a bare git-graph frame in the renderer');
   assert.match(src, /if \(gitView !== 'graph' \|\| lastGitGraph === null\) return;/);
 });
 
 // PR #157 Dexter r2 N2 / N3: what the asker knows is the CURRENT socket's host's word, and a hello with no `controls` is an old host's.
 test('renderer.js: a dropped socket clears the graph asker, the hello sets it (no field = none) and re-asks', () => {
-  const src = read('app/renderer.js');
+  const src = rendererSource();
   const close = src.slice(src.indexOf('ws.onclose = () => {'));
   assert.match(close.slice(0, close.indexOf('};')), /gitGraphAsker\.forget\(\);/);
   assert.match(src, /gitGraphAsker\.setControls\(Array\.isArray\(msg\.controls\) \? msg\.controls : \[\]\);/);
@@ -794,4 +823,58 @@ test('Dexter 5: attachIfRunning checks `destroyed` again after its port walk, be
   const at = shell.indexOf('function attachIfRunning(');
   const after = shell.slice(shell.indexOf('await hosts.choosePort(tab)', at));
   assert.match(after.slice(0, after.indexOf('present(tab')), /tab\.closed \|\| tab\.started \|\| tab\.starting \|\| destroyed\) return;/);
+});
+
+// #225 part 2: app/council-display.js is a plain <script> in ONE shared scope; it must add only `councilDisplay` to it.
+test('council-display.js is an IIFE that adds only `councilDisplay` to a shared scope', () => {
+  const vm = require('vm');
+  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'council-display.js'), 'utf8');
+  const ctx = { window: {} };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  assert.deepStrictEqual(Object.keys(ctx.window), ['councilDisplay']);
+  assert.strictEqual(typeof ctx.window.councilDisplay.paintRuns, 'function');
+});
+
+// PR #280 Miguel M1: the probe driver's view of a window reads its five `let`s through getters. test/project-window.test.js proves
+// marks live by behaviour; win, tabShell, focusMode and leanBridge only change after start(), which plain node can't run, so they
+// are pinned here: a plain `win,` would hand the api the null it was at construction.
+test('project-window.js: probeView hands win, tabShell, focusMode, leanBridge and marks as getters', () => {
+  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'project-window.js'), 'utf8').replace(/\r\n/g, '\n');
+  const at = src.indexOf('const probeView = {');
+  assert.ok(at !== -1, 'probeView is there');
+  const view = src.slice(at, src.indexOf('\n  };', at));
+  for (const name of ['win', 'tabShell', 'focusMode', 'leanBridge', 'marks']) {
+    assert.ok(view.includes(`get ${name}() { return ${name}; },`), `${name} is a getter`);
+    assert.doesNotMatch(view, new RegExp(`(^|[ ,])${name},`, 'm'), `${name} is not also a plain value`);
+  }
+});
+
+// Moved from test/setting-reader.test.js when app/setting-reader.js joined Stryker's `mutate` (PR #283 Miguel S4): both read it as text.
+test('the page loads the setting reader before renderer.js, and reads the five settings through it', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
+  const at = (f) => html.indexOf(`<script src="./${f}"></script>`);
+  assert.ok(at('setting-reader.js') !== -1 && at('setting-reader.js') < at('renderer.js'));
+  const js = rendererSource();
+  for (const name of ['canvasMcpSetting', 'ccModSetting', 'traySetting', 'chromeSetting', 'fontSetting']) {
+    assert.match(js, new RegExp(`^const ${name} = window\\.settingReader\\.create\\(\\{`, 'm'), name);
+  }
+  const fonts = js.slice(js.indexOf('const fontSetting = '), js.indexOf('\n});', js.indexOf('const fontSetting = ')));
+  assert.match(fonts, /accept: \(r\) => !!r && \(r\.status === 'ok' \|\| r\.status === 'missing' \|\| r\.status === 'corrupt'\),/,
+    'unreadable (a transient lock) is no answer: ask again');
+  assert.match(fonts, /apply: \(r\) => takeFontSettings\(r\.settings\),/);
+  assert.match(js, /else fontSetting\.refresh\(\); \}\)\s*\.catch\(\(\) => fontSetting\.refresh\(\)\);/, 'a failed font save re-reads');
+});
+
+test('loaded as plain scripts in one scope, setting-reader.js and dock-probe.js publish their one name on window', () => {
+  // The renderer reaches both through `window.` (CLAUDE.md, "Traps", the first one): only a vm run sees the browser branch.
+  const vm = require('node:vm');
+  const ctx = vm.createContext({});
+  ctx.window = ctx;
+  for (const f of ['setting-reader.js', 'dock-probe.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'app', f), 'utf8'), ctx, { filename: f });
+  }
+  assert.strictEqual(typeof ctx.settingReader.create, 'function');
+  assert.strictEqual(typeof ctx.dockProbe.install, 'function');
+  assert.strictEqual(ctx.__dockProbe, undefined, 'loading the driver installs nothing: renderer.js calls install() on a ?probe=1 page');
 });

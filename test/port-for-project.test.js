@@ -285,3 +285,46 @@ test('F1 property: any occupancy with an "ours" attaches to one; none spawns on 
       }
     }), { numRuns: 200 });
 });
+
+// #239: the ▾ menu's Open names the host it means by port, and that host may sit OUTSIDE the derived range (a host started on a named
+// port, or by a probe). The hint is tried first and taken only when the handshake says it serves THIS folder; otherwise the walk is as before.
+const HINT = 65059;
+test('#239: a hint port serving this folder is attached to, even outside the range', async () => {
+  const r = await resolvePort({ cwd: PROJ, occupantAt: at({ [HINT]: OURS }, null), hint: HINT });
+  assert.deepStrictEqual(r, { port: HINT, action: 'attach' });
+});
+
+test('#239: the hint wins over "ours" inside the range (Open asked for THAT host)', async () => {
+  const r = await resolvePort({ cwd: PROJ, occupantAt: () => OURS, hint: HINT });
+  assert.deepStrictEqual(r, { port: HINT, action: 'attach' });
+});
+
+test('#239: a hint that is free, a stranger, unidentified or not a port falls back to the walk, never spawns on it', async () => {
+  const first = portForCwd(PROJ);
+  for (const occ of [null, STRANGER, {}]) {
+    const r = await resolvePort({ cwd: PROJ, occupantAt: at({ [HINT]: occ }, null), hint: HINT });
+    assert.deepStrictEqual(r, { port: first, action: 'spawn' }, JSON.stringify(occ));
+  }
+  // PR #273 Miguel Y1: every port serves this folder, so a bad hint that WERE asked would win; the walk's first port must win instead,
+  // and the bad value itself must never reach occupantAt.
+  for (const bad of [null, undefined, 0, -1, 65536, 70000, 7.5, '65059']) {
+    const seen = [];
+    const r = await resolvePort({ cwd: PROJ, occupantAt: (p) => { seen.push(p); return OURS; }, hint: bad });
+    assert.deepStrictEqual(r, { port: first, action: 'attach' }, String(bad));
+    assert.ok(!seen.includes(bad), `a bad hint ${String(bad)} was never asked about`);
+    assert.strictEqual(seen[0], first, `with a bad hint ${String(bad)} the first port asked is the derived one (PR #273 Dexter F2)`);
+  }
+});
+
+test('#239 (PR #273 Miguel G4): a hint probe that throws falls back to the walk', async () => {
+  const first = portForCwd(PROJ);
+  const occupantAt = (p) => { if (p === HINT) throw new Error('socket blew up'); return null; };
+  const r = await resolvePort({ cwd: PROJ, occupantAt, hint: HINT });
+  assert.deepStrictEqual(r, { port: first, action: 'spawn' });
+});
+
+test('#239: a side or shell tab is never attached to a hint serving the folder\'s own session', async () => {
+  const first = portForCwd(PROJ);
+  const r = await resolvePort({ cwd: PROJ, occupantAt: at({ [HINT]: OURS }, null), hint: HINT, side: true });
+  assert.deepStrictEqual(r, { port: first, action: 'spawn' });
+});

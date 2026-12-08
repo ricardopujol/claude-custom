@@ -88,10 +88,13 @@ const { watchLoadout } = require('./loadout-watch');
 const { createWandControl } = require('./wand-control');
 const { discoverSkills, claudeHomeOf, isSkillEvent } = require('./wand-skills');
 const { watchDir } = require('./wand-watch');
+const { runsDir, councilFrame, createRunsCache } = require('./council-runs');
+const { resolveSeatsFile, readCouncilSeats } = require('./council-seats');
 const { createCanvasControl } = require('./canvas-control');
 const { canvasMcpEnabled } = require('./canvas-settings');
 const { validResizeDims, handleFrame, validAgentLogRequest, raiseTargets, idleStopVerdict, leftAsWindow,
-        CONTROL_TYPES, isControlClient } = require('./control');
+        isControlClient } = require('./control');
+const { createControlRegistry } = require('./control-registry');
 const { acceptOverride } = require('./layout-override');
 const { readQuota, createQuotaAnnouncer } = require('./quota');
 const { createHostQuota, recordModWindows } = require('./quota-share');
@@ -125,6 +128,8 @@ const { createDriftGit } = require('./drift-git');
 const { readDocsDir } = require('./drift-docs-fs');
 const { milestoneFor, nextMilestone, progressTo, describeSpend,
         createAnnouncer } = require('./milestones');
+const { createHeldEvents } = require('./held-events');
+const { createSharedRead } = require('./shared-read');
 const { detectRunner, parseResults, healthFrom } = require('./health');
 const { createCappedBuffer } = require('./capped-buffer');
 const { readFog } = require('./fog');
@@ -558,10 +563,12 @@ watchLoadout({
   },
 });
 // Claude's panel (BACKLOG #71): the page the running Claude builds for it, and the hosts the person approved for it, live in
-// .harness/state/canvas/<cli-session-id>/ (host/canvas-store.js). The session id arrives with the SessionStart hook, which
-// re-points the watch (sessionChanged); the page itself is only sent to a window that asks for it (host/canvas-control.js).
+// .harness/state/canvas/_project-<hash>/, one per PROJECT (BACKLOG #175: develop and every lane share it; a single-folder window's
+// project is its folder, host/project-roots.js). The artifact shelf is the session's, .harness/state/canvas/<cli-session-id>/; the
+// session id arrives with the SessionStart hook (sessionChanged). The page itself is only sent to a window that asks for it.
 const canvasControl = createCanvasControl({
   stateDir: path.join(HARNESS_DIR, 'state'),
+  projectRoot: PROJECT_ROOT,
   getSessionId: () => sessionId,
   emit: (frame) => { if (frame && frame.type === 'canvas' && frame.changed === true) usageCounters.bump('canvas:render'); broadcastControl(frame); },
   watch: watchDir,
@@ -826,11 +833,18 @@ let lastUsage = null;
 // file, and deleting the real high-water mark left every test green.
 const announcer = createAnnouncer();
 
-// A crossing that happened while nothing was attached. The pty deliberately
-// outlives the window, so a milestone reached during a detached session was
-// broadcast to an empty client set and lost forever.
-let pendingMilestone = null;
-let pendingQuotaWarning = null;
+// A crossing that happened while nothing was attached is held for the next
+// window (host/held-events.js). The pty deliberately outlives the window, so a
+// milestone reached during a detached session was broadcast to an empty client
+// set and lost forever. "Listening" means at least one OPEN client, not merely
+// a non-empty set: a socket that is CLOSING is still in `clients` (it is
+// removed on 'close'), so size alone said "someone is listening" while
+// sendControl skipped it -- dropping the event rather than holding it.
+const heldEvents = createHeldEvents({
+  kinds: ['milestone', 'quotaWarning'],
+  listening: () => [...clients].some(ws => ws.readyState === ws.OPEN),
+  broadcast: (message) => broadcastControl(message),
+});
 // Folders this session has already granted via /add-dir. In memory only: the
 // grant lives in the running `claude` process, so it dies with the process and
 // must not outlive it in a file that would re-grant on the next boot.
@@ -870,23 +884,17 @@ function currentUsage() {
   return lastUsage;
 }
 
-// Miguel, B1: hold the PROMISE, not a boolean. A boolean guard makes a
-// coalesced caller receive `lastUsage`, which is null until the first read
-// lands -- and the interval is installed at module scope alongside the boot
-// read, so the very first tick can arrive while that read is still in flight.
-// The timer then dereferenced null and logged an error naming the wrong cause.
-// Sharing the promise gives every caller the real result instead.
-let usagePending = null;
-function refreshUsage() {
-  if (usagePending) return usagePending;
-  usagePending = readUsage({ cwd: CWD, sessionId })
+// Every caller shares the read in flight and gets its real result, never `lastUsage`: that is null until the first read
+// lands, and the 5 s tick can arrive while the boot read is still in flight. A failed read rejects to every caller (the
+// timer logs it).
+const usageRead = createSharedRead({
+  read: () => readUsage({ cwd: CWD, sessionId })
     .then((u) => {
       lastUsage = decorateUsage(u);
       return lastUsage;
-    })
-    .finally(() => { usagePending = null; });
-  return usagePending;
-}
+    }),
+});
+function refreshUsage() { return usageRead.refresh(); }
 
 // Announce a newly reached milestone once. Deliberately separate from the usage
 // broadcast: the flourish is an EVENT, and folding it into a value that is
@@ -900,18 +908,7 @@ function checkMilestone(usage) {
   if (!hit) return;
 
   console.log('[host] milestone      :', hit.name, hit.icon);
-  const message = { type: 'milestone', milestone: hit, total };
-
-  // At least one OPEN client, not merely a non-empty set: a socket that is
-  // CLOSING is still in `clients` (it is removed on 'close'), so size alone
-  // said "someone is listening" while sendControl skipped it -- dropping the
-  // milestone rather than holding it, which is the loss this guard prevents.
-  const listening = [...clients].some(ws => ws.readyState === ws.OPEN);
-  if (!listening) {
-    pendingMilestone = message;
-    return;
-  }
-  broadcastControl(message);
+  heldEvents.holdOrBroadcast('milestone', { type: 'milestone', milestone: hit, total });
 }
 
 // How much of the Max plan is left. A NETWORK read, unlike everything else on
@@ -939,16 +936,9 @@ function checkQuotaWarning(quota) {
   if (!hit) return;
 
   console.log('[host] quota warning  :', hit.text);
-  const message = { type: 'quotaWarning', warning: hit };
-  // Held when nothing is attached, for the same reason a milestone is: the pty
-  // outlives the window, so the crossing can easily happen with no observer --
-  // and "you are at 95%" is worth more on attach than lost.
-  const listening = [...clients].some(ws => ws.readyState === ws.OPEN);
-  if (!listening) {
-    pendingQuotaWarning = message;
-    return;
-  }
-  broadcastControl(message);
+  // Held when nothing is attached, like a milestone: "you are at 95%" is worth
+  // more on attach than lost.
+  heldEvents.holdOrBroadcast('quotaWarning', { type: 'quotaWarning', warning: hit });
 }
 
 // Files dropped on the window. Types their paths into the prompt and, for a
@@ -967,20 +957,8 @@ function checkQuotaWarning(quota) {
 // first, one per tick, and the paths only after the last one.
 // One writer to the pty, one line at a time.
 //
-// The first version used a per-drop `setTimeout` chain at 350ms intervals, which
-// is an open-loop guess wearing a mechanism's clothes: two drops 100ms apart
-// interleaved, and 25 files from 25 folders put the prompt text 8.75 SECONDS
-// after the first grant, with every user keystroke landing in between. A fixed
-// delay is not a completion signal.
-//
-// This is not a completion signal either -- the honest fix watches the TUI's own
-// acknowledgement through term.onData -- but it is at least ONE ordering for the
-// whole host rather than one per gesture, and it makes the interleaving
-// impossible. The remaining risk is a slow TUI, which is recorded rather than
-// pretended away.
-//
-// SINCE #136 (PR #223) the pty side is host/grant-sequence.js: read-back gated, one key per write, one drop at a time
-// (dropChain), and the person's own `input` frames held while a grant is typed (inputGate).
+// The pty side is host/grant-sequence.js: read-back gated (a fixed delay is not a completion signal), one key per
+// write, one drop at a time (dropChain), and the person's own `input` frames held while a grant is typed (inputGate).
 const ptyWrite = (d) => {
   if (!term) { console.log('[host] no session yet; dropped a pty write'); return; }
   try { writeInput(d); } catch (err) { console.log('[host] pty write failed:', err && err.message); }
@@ -1068,8 +1046,8 @@ function handleDrop(msg, ws) {
 // (extension, size, path safety) and the copy itself both live in
 // host/portrait-upload.js, tested in isolation; this is only the wiring.
 //
-// BROADCAST, like the drop note above and the seat result below it in
-// dispatchControl -- two windows on one project share a roster, and one of
+// BROADCAST, like the drop note above and the `seat` control handler's
+// result -- two windows on one project share a roster, and one of
 // them silently disagreeing about whose upload just landed, or why one was
 // refused, is worse than a redraw.
 // What the Style tab's "Default agent picture" row shows: set or not, never
@@ -1182,22 +1160,20 @@ function handleRosterMessage(msg) {
 // rather than polled -- it reads every transcript in the project, so a timer
 // would put that cost on a clock for a figure that only changes on a finish.
 let lastAgentStats = { ok: false, agents: [], unresolved: 0 };
-let agentStatsPending = null;
 // Remembers each finished transcript's result by (mtime, size), so a SubagentStop re-reads only what changed
 // (BACKLOG #74 D: the full re-read cost ~5 CPU-s and ~600 MB per finish on a 664 MB project).
 const agentStatsMemo = createStatsMemo();
 
-function refreshAgentStats() {
-  if (agentStatsPending) return agentStatsPending;
-  agentStatsPending = readAgentStats({ cwd: CWD, memo: agentStatsMemo })
+// One read in flight, shared (host/shared-read.js). A failure is logged and answers the last stats.
+const agentStatsRead = createSharedRead({
+  read: () => readAgentStats({ cwd: CWD, memo: agentStatsMemo })
     .then((stats) => { lastAgentStats = stats; return stats; })
     .catch((err) => {
       console.error('[host] agent stats failed:', err && err.message);
       return lastAgentStats;
-    })
-    .finally(() => { agentStatsPending = null; });
-  return agentStatsPending;
-}
+    }),
+});
+function refreshAgentStats() { return agentStatsRead.refresh(); }
 
 // The WHOLE roster (BACKLOG D #16): Active/Inactive tabs need every agent
 // definition and history entry ACROSS EVERY PROJECT, not just this one, sorted
@@ -1209,17 +1185,13 @@ function refreshAgentStats() {
 // broadcast when it resolves -- never awaited by anything that could block
 // startup or the control channel.
 //
-// PR #59 review: `scanProjects` is computed ONCE per pass and handed to BOTH
-// `wholeRoster` and `lifetimeAgentTokens` (Dexter F5 perf half / Miguel M1) --
-// before this, each independently walked and identity-resolved every project,
-// reading every top-level session transcript on the machine TWICE per launch,
-// and the two walks could disagree if the tree changed between them (Dexter
-// F10). `wholeRoster` is the one that folds `scan.errors` into its own
-// `unreadable` (see its header); `lifetime.unreadable` never repeats them, so
-// the sum below double-counts nothing (Miguel L2).
+// `scanProjects` runs ONCE per pass and is handed to BOTH `wholeRoster` and
+// `lifetimeAgentTokens`: two walks would read every transcript on the machine
+// twice, and could disagree if the tree changed between them. `wholeRoster`
+// folds `scan.errors` into its own `unreadable` (see its header);
+// `lifetime.unreadable` never repeats them, so the sum below double-counts nothing.
 const ROSTER_LIFETIME_CACHE = path.join(HARNESS_DIR, 'state', 'roster-lifetime.json');
 let lastRosterIndex = { ok: false, agents: [], complete: false, unreadable: 0 };
-let rosterIndexPending = null;
 
 function rosterAgentRow(agent, lifetime, unresolvedNames, infos) {
   const info = infos && infos.get(agent);
@@ -1247,9 +1219,9 @@ function rosterAgentRow(agent, lifetime, unresolvedNames, infos) {
   };
 }
 
-function refreshRosterIndex() {
-  if (rosterIndexPending) return rosterIndexPending;
-  rosterIndexPending = (async () => {
+// One pass in flight, shared (host/shared-read.js). A failure is logged and answers the last index.
+const rosterIndexRead = createSharedRead({
+  read: () => (async () => {
     const scan = await scanProjects();
     const [roster, lifetime] = await Promise.all([
       wholeRoster({ cwd: CWD, scan }),
@@ -1270,35 +1242,23 @@ function refreshRosterIndex() {
     .catch((err) => {
       console.error('[host] roster index failed:', err && err.message);
       return lastRosterIndex;
-    })
-    .finally(() => { rosterIndexPending = null; });
-  return rosterIndexPending;
-}
+    }),
+});
+function refreshRosterIndex() { return rosterIndexRead.refresh(); }
 
-// Dexter F5 (lower-bound half, PR #59 R1): before this, `lastRosterIndex`
-// stayed `{ agents: [] }` for the WHOLE ~14s first pass, so the "≥ until the
-// first full pass completes" state the spec calls for (item 4) was dead code
-// -- there was never a total on screen to prefix with "≥" until the pass had
-// already finished and stopped needing one. This reads a LOWER-BOUND snapshot
-// left by the last successful scan (any previous host run) and publishes it
-// immediately, `complete: false`, so a client attaching during this launch's
-// own (still-running) scan sees last-known totals rather than nothing at all.
-// A cold install with no prior cache simply has nothing to seed, which is the
-// correct starting state, not a failure.
+// The first full pass takes ~14 s cold, so this publishes a LOWER-BOUND
+// snapshot left by the last successful scan (any previous host run) at once,
+// `complete: false` (the "≥" state): a client attaching meanwhile sees
+// last-known totals rather than nothing. A cold install has nothing to seed,
+// which is the correct starting state, not a failure.
 //
-// USES `readCacheSeed`, NOT `readCacheSummary` (Dexter N1, PR #59 R2): the raw
-// summary alone is not a lower bound once a transcript can be DELETED between
-// host launches (Claude Code's own retention cleanup, for instance) --
-// `readCacheSeed` stat-checks the files behind each total and drops any that
-// vanished, so what this publishes can never be larger than the truth.
+// `readCacheSeed`, not `readCacheSummary`: a transcript can be DELETED between
+// launches (Claude Code's own retention cleanup), and the seed stat-checks the
+// files behind each total, so what this publishes is never larger than the truth.
 //
-// NEVER OVERWRITES A COMPLETED PASS (Dexter N3, PR #59 R2): `seedRosterIndex`
-// and `refreshRosterIndex` both run at boot, and on a small install the real
-// pass can resolve BEFORE this cheap disk read does. Without the guard below,
-// this function would then unconditionally replace a `complete:true` result
-// with a stale `complete:false` snapshot, and a client attaching in that
-// window would see totals regress until the boot chain's second
-// `refreshRosterIndex()` call (test/host-roster-index.test.js) finishes.
+// NEVER OVERWRITES A COMPLETED PASS: on a small install the real pass can
+// resolve BEFORE this cheap disk read does, and replacing a `complete:true`
+// result with a stale snapshot would make the totals regress.
 async function seedRosterIndex() {
   const seed = await readCacheSeed(ROSTER_LIFETIME_CACHE).catch(() => ({}));
   const names = Object.keys(seed);
@@ -1448,23 +1408,13 @@ function handleBubblesMessage(msg, ws) {
 // The catalogue endpoint is PUBLIC, so this needs no key and spends nothing --
 // which is why the browser works today and the council does not.
 //
-// BACKLOG E #5, step 2 (Ricardo, 2026-09-27): warmed once at boot below,
-// rather than staying lazy-on-first-request as this comment used to say. A
-// session that opens the Models tab should not sit through a cold network
-// round trip the host had the whole boot sequence to start already. Still
-// exactly ONE request in flight at a time -- host/catalogue-cache.js dedupes
-// the boot warm-up against a tab opened while it is still in the air, and a
-// forced (Refresh) call against any OTHER forced or non-forced call still
-// running -- and still no INTERVAL timer anywhere: this fires once, and every
-// later freshness check is `loadCatalogue`'s own FRESH_MS comparison, driven
-// by a client asking (see the 'models' branch further down) or by a Refresh
-// click's `force`.
-//
-// Pulled into its own module (Dexter/Miguel, PR #60 review, F5/S1): the
-// dedupe bookkeeping had a bug (a settling promise could null the shared slot
-// out from under a still-running one) that shipped untested because host.js
-// itself cannot be `require()`d into a unit test. See
-// host/catalogue-cache.js's header for the bug and the fix.
+// Warmed once at boot below (BACKLOG E #5): a session that opens the Models
+// tab should not sit through a cold network round trip the host could have
+// started already. Exactly ONE request in flight at a time
+// (host/catalogue-cache.js dedupes the warm-up, a tab's ask and a forced
+// Refresh), and no INTERVAL timer: every later freshness check is
+// `loadCatalogue`'s own FRESH_MS comparison, driven by a client asking (the
+// 'models' handler) or by a Refresh click's `force`.
 const CATALOGUE_CACHE = path.join(HARNESS_DIR, 'state', 'openrouter-catalogue.json');
 const catalogueCache = createCatalogueCache({
   loadCatalogue, cacheFile: CATALOGUE_CACHE, normalize: normalizeCatalogue,
@@ -1523,6 +1473,39 @@ watchDir({
     const frame = schedulesControl.changed();
     if (frame) broadcastControl(frame);
   },
+});
+// #225 part 2: the Models tab's council. The REAL seats (council-mcp's config/seats.toml) and the /council skill's saved runs
+// (~/.claude/council/runs/*.json), each overridable by env (CLAUDE_CUSTOM_COUNCIL_SEATS / _RUNS). Read only: nothing here calls
+// OpenRouter or spends. Both are re-read on change and sent to every window; the runs folder belongs to the skill, so it is
+// watched without being created (watchDir retries until it appears).
+// PR #279 Miguel F2: everything here is ASYNC (this loop also pumps the pty and the hook pipe); the runs are cached by
+// (name, mtime, size) and only summaries travel, one run's answers when its row opens (`council-run`).
+// F6: the seats file is found in the order the /council skill and the server use; ~/.claude.json is read once, and only its
+// `council` server's env COUNCIL_CONFIG and command are used (never logged).
+const COUNCIL_RUNS_DIR = runsDir(process.env, os.homedir());
+const councilRuns = createRunsCache({ dir: COUNCIL_RUNS_DIR });
+const councilSeatsWhere = fs.promises.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => null)
+  .then((claudeJsonText) => resolveSeatsFile({ env: process.env, home: os.homedir(), claudeJsonText }));
+async function councilNow() {
+  const where = await councilSeatsWhere;
+  const [seats, listing] = await Promise.all([readCouncilSeats(where.file), councilRuns.refresh()]);
+  return councilFrame({ dir: COUNCIL_RUNS_DIR, seats: { ...seats, source: where.source }, listing });
+}
+const sendCouncil = (to) => councilNow().then(to).catch((err) => console.log('[council] read failed:', err && err.message));
+watchDir({
+  dir: COUNCIL_RUNS_DIR,
+  match: (f) => f === null || f === undefined || /\.json$/i.test(String(f)),
+  onChange: () => sendCouncil(broadcastControl),
+});
+councilSeatsWhere.then((where) => {
+  if (process.env.CLAUDE_CUSTOM_COUNCIL_RUNS || where.source !== 'default') {
+    console.log(`[council] runs ${COUNCIL_RUNS_DIR}; seats ${where.file} (from ${where.source})`);
+  }
+  watchDir({
+    dir: path.dirname(where.file),
+    match: (f) => f === null || f === undefined || String(f) === path.basename(where.file),
+    onChange: () => sendCouncil(broadcastControl),
+  });
 });
 // ...and a host with rows says it is still alive (a neighbour reads three silent minutes as "session ended"); the clock text moves along.
 setInterval(() => { schedulesControl.beat(); }, 30_000);
@@ -2240,7 +2223,7 @@ const broadcastControl = msg => { for (const ws of clients) sendControl(ws, msg)
 // the connection handler above already covers a client that attaches before
 // this lands, and a client already attached gets the broadcast when it does.
 //
-// `seedRosterIndex()` runs FIRST (Dexter F5, PR #59 review): it publishes
+// `seedRosterIndex()` runs FIRST: it publishes
 // whatever the LAST successful scan knew, `complete: false`, so a client
 // attaching in the first seconds of this launch sees last-known totals as a
 // lower bound instead of nothing at all, while `refreshRosterIndex()`'s real
@@ -2621,12 +2604,469 @@ refreshAgentStats().then((stats) => {
 // same reasoning as usage/agentStats above -- a Models tab opened moments
 // after launch should find a cache already fresh rather than starting a
 // network round trip itself. NOT broadcast: nothing needs the catalogue until
-// a client asks for it (the 'models' branch), so this only needs to have
+// a client asks for it (the `models` control handler), so this only needs to have
 // WRITTEN the cache by then, which currentCatalogue()'s own writeCache does.
 // Swallowed on failure exactly like its siblings -- offline at launch is not
 // fatal, `loadCatalogue` already reports it as `stale`/`error` to whichever
 // client asks next.
 currentCatalogue().catch(() => {});
+
+// --- control frames (SECURITY BOUNDARY) ---------------------------------------------------------------------------------
+// Every client->host control type and its side effects, registered ONCE (host/control-registry.js). A text frame is
+// control only if its type is registered here; anything else is the person's own input and goes to the pty. The allowed
+// set IS this set of handlers (the hello's `controls` too), so a type can never be allowed with no handler, nor handled
+// but typed into the pty -- which happened twice while they were two lists (#24's `drop`, #29's `bugvault`).
+// A handler gets the frame and its connection: `ws` (who asked) and `agentLog` (that window's open agent log). A throw
+// is caught by handleFrame and logged; it never reaches the pty.
+// Each registration is a top-level `controls.register('<type>', ...)` line with a string literal: test/host-controls.js
+// reads them from this source, and test/control-registry.test.js holds them to the old list (the oracle).
+const controls = createControlRegistry();
+controls.register('resize', (msg) => {
+  // Validated before EITHER target is touched, and applied to both or
+  // neither: node-pty throws on bad dims, @xterm/headless instead
+  // silently clamps to a minimum of 2 columns, so an unvalidated resize
+  // can desync the two permanently -- a serialized 2-column screen would
+  // then be handed to every future attach.
+  if (validResizeDims(msg.cols, msg.rows)) {
+    if (term) term.resize(msg.cols, msg.rows);   // null while blocked
+    termState.resize(msg.cols, msg.rows);
+  } else {
+    // Dexter, 2026-09-15: every other rejection path in this file logs;
+    // a rejected resize previously said nothing, leaving the client's own
+    // (already-resized) xterm silently disagreeing with the host.
+    console.log('[host] rejected resize:', msg.cols, msg.rows);
+  }
+});
+
+controls.register('health', (msg) => {
+  // Caught: an unhandled rejection terminates Node by default.
+  runHealth().catch(() => {});   // broadcasts on start and on finish
+});
+
+controls.register('input', (msg) => {
+  // Miguel, 2026-09-15: unvalidated, `term.write(undefined)` reaches
+  // node-pty's deferred write queue and can throw OUTSIDE this function's
+  // caller's try/catch if the pty is not yet ready -- an uncaught
+  // exception that kills the host and the session with it.
+  if (typeof msg.data === 'string' && term) inputGate.input(msg.data);
+});
+
+controls.register('models', (msg, { ws }) => {
+  // Asynchronous and yielding for the same reason the fog read is: the
+  // loop here also accepts the hook helper's named-pipe connection, and
+  // it gives up after 80ms. `.then(ok).catch(err)`, not
+  // `.then(ok, err)` -- Dexter, 2026-09-15: the two-argument form does
+  // NOT catch a throw from `ok` itself, which would become an unhandled
+  // rejection.
+  // `seq` is echoed back VERBATIM, whatever it is (a number, absent,
+  // garbage) -- Dexter, PR #60 round 2, N1/N2. The client tags every
+  // request with one and uses the echo to tell "the reply to MY click"
+  // apart from an unrelated request's reply; the host has no reason to
+  // interpret it, only to hand it straight back.
+  currentCatalogue({ force: !!msg.force }).then(
+    (c) => ws.send(JSON.stringify({
+      type: 'models', models: c.models, source: c.source,
+      fetchedAt: c.fetchedAt, stale: c.stale, error: c.error, seq: msg.seq,
+      seats: readSeats(), max: MAX_SEATS, warnings: seatWarnings(readSeats()),
+    }))
+  ).catch((err) => {
+    // Tell the CLIENT, not only the log. A silent failure leaves the
+    // panel reading "loading..." forever, which looks like a slow host
+    // rather than a lost answer.
+    console.log('[host] catalogue failed:', err && err.message);
+    try {
+      ws.send(JSON.stringify({
+        type: 'models', models: [], source: 'none', stale: true,
+        error: err && err.message, seq: msg.seq, seats: readSeats(), max: MAX_SEATS, warnings: [],
+      }));
+    } catch { /* the socket went away */ }
+  });
+});
+
+controls.register('seat', (msg) => {
+  // add / remove. The RESULT is broadcast rather than returned to the
+  // asking client alone: two windows on one project share a council, and
+  // one of them silently disagreeing about who is seated is worse than a
+  // redraw.
+  const before = readSeats();
+  let seats = before;
+  let error = null;
+  if (msg.action === 'remove') {
+    seats = removeSeat(before, msg.id);
+  } else {
+    const model = (msg.model && typeof msg.model === 'object') ? msg.model : null;
+    const r = addSeat(before, model);
+    seats = r.seats;
+    error = r.error;
+  }
+  if (seats !== before) store.write('council', { seats });
+  broadcastControl({ ...seatPayload(seats), error });
+});
+
+controls.register('fog', (msg, { ws }) => {
+  // Answered on demand, asynchronously, yielding as it goes -- the read
+  // must never hold the loop past the helper's 80ms connect timeout, or
+  // it drops the hook events this panel is drawn from.
+  currentFog().then(
+    fog => ws.send(JSON.stringify({ type: 'fog', ...fog }))
+  ).catch(err => {
+    // Tell the CLIENT, not just the log. A silent failure left the panel
+    // reading "reading the map..." forever, which looks like a slow host
+    // rather than a lost answer.
+    console.log('[host] fog read failed:', err && err.message);
+    try {
+      ws.send(JSON.stringify({ type: 'fog', files: [], explored: 0, total: 0,
+        status: { failed: true, error: err && err.message } }));
+    } catch { /* the client went away */ }
+  });
+});
+
+controls.register('drop', (msg, { ws }) => {
+  handleDrop(msg, ws);
+});
+
+controls.register('council', (msg, { ws }) => {
+  // #225 part 2: the real seats and the saved runs, answered to the asking window only (a change is broadcast by the watchers).
+  sendCouncil((frame) => sendControl(ws, frame));
+});
+
+controls.register('council-run', (msg, { ws }) => {
+  // PR #279 Miguel F2: one run's answers, when its row opens. The key is a file name the cache listed (host/council-runs.js).
+  councilRuns.readRun(msg.key).then((d) => sendControl(ws, { type: 'council-run', ...d }))
+    .catch((err) => console.log('[council] run read failed:', err && err.message));
+});
+
+controls.register('lean', (msg, { ws }) => {
+  leanGate.set(ws, msg.on === true);
+});
+
+controls.register('bugvault', (msg) => {
+  // Synchronous JSON, unlike fog's git walk -- answered inline, then
+  // broadcast, same as the seat protocol: two windows on one project
+  // share a vault, so one of them silently disagreeing about what is
+  // recorded is worse than a redraw.
+  // Routing lives in host/bugvault.js so it can be tested without a pty: an
+  // unrecognised action is a refusal, never a broadcast success.
+  const result = applyVaultAction(bugVault, msg);
+  broadcastControl({ type: 'bugvault', ...vaultPayload(), error: result.ok ? null : result.error });
+});
+
+controls.register('projects', (msg, { ws }) => {
+  sendProjects(ws);
+});
+
+controls.register('open', (msg, { ws }) => {
+  openProject(msg, ws);
+});
+
+controls.register('style', (msg, { ws }) => {
+  // set-background / reset-background / set-look / reroll-look. A refusal answers ONLY the asking
+  // client -- it is that action failing, not a state change anyone else
+  // needs to hear about, the same distinction host/host.js already draws
+  // for the project picker's 'open' errors. A successful change IS
+  // broadcast: two windows can attach to one host and one of them silently
+  // disagreeing about what is showing is worse than a redraw.
+  //
+  // `ask` names the Style-tab section that asked, echoed on the refusal and
+  // on the broadcast, so the view files a refusal under the request it
+  // ANSWERS rather than whichever was sent last (Dexter F2). Only known
+  // section names are echoed.
+  const ask = msg.ask === 'colours' || msg.ask === 'background' ? msg.ask : undefined;
+  const refuse = (error) => ws.send(JSON.stringify({ type: 'style', ask, error }));
+  const announce = () => broadcastControl({ type: 'style', ask, ...currentStyle() });
+  if (msg.action === 'set-background') {
+    const asked = msg && msg.path;
+    if (typeof asked !== 'string' || !asked.trim()) {
+      refuse('no file was given');
+      return;
+    }
+    // Async (Miguel M1): the copy of a large video must not stall every viewer.
+    setBackground({ source: asked, cwd: STATE_ROOT }).then((r) => {
+      if (!r.ok) {
+        console.log('[host] style refused :', r.reason);
+        refuse(r.reason);
+        return;
+      }
+      announce();
+    }).catch((err) => refuse(`could not set the background: ${err && err.message}`));
+    return;
+  }
+  if (msg.action === 'reset-background') {
+    try {
+      resetBackground({ cwd: STATE_ROOT });
+    } catch (err) {
+      refuse(`could not reset: ${err.message}`);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'reroll-look') {
+    // The Style tab's "Random colours": host/style.js generates and saves,
+    // with the same refusals set-look has.
+    const r = rerollLook({ cwd: STATE_ROOT, terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'set-mode') {
+    // Backlog #25: Dark / Light. host/style.js swaps the project's two looks (rolling a palette the first
+    // time a mode is chosen); the CLI's own theme follows on the next launch (LAUNCH_CLI_THEME).
+    const r = setMode({ cwd: STATE_ROOT, mode: msg.mode, userTheme: USER_CLI_THEME, terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'match-colours') {
+    // "Match colours to this background" (#34): `seeds` are the few dominant colours the
+    // renderer sampled from the picture or the video's current frame. Never the pixels.
+    // `setAt` is the background the renderer sampled: a match for one that has since been reset or
+    // replaced (by another window) is refused in host/style.js (Dexter D5).
+    const r = matchLook({ cwd: STATE_ROOT, seeds: msg.seeds, setAt: msg.setAt,
+      terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'set-look') {
+    // Colours and darkness only -- host/style.js refuses any other key, so
+    // this cannot point the background at a file it did not copy in.
+    const r = setLook({ cwd: STATE_ROOT, patch: msg.look });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+});
+
+controls.register('portrait', (msg) => {
+  if (msg.action === 'set-global' || msg.action === 'reset-global') handleGlobalPortrait(msg);
+  else handlePortraitUpload(msg);
+});
+
+const loadoutHandler = (msg) => {
+  // Broadcast, refusal included: the frame carries the true state, and two
+  // windows disagreeing about a belt is worse than a redraw. No frame from
+  // host/loadout-control.js is `quiet` (PR #64 N1), so a refusal stays visible.
+  broadcastControl(loadoutControl.handle(msg));
+};
+controls.register('loadout-equip', loadoutHandler);
+controls.register('loadout-unequip', loadoutHandler);
+
+const wandHandler = (msg) => {
+  // Broadcast, refusal included: the frame carries the true state, and two windows disagreeing about
+  // a favourite is worse than a redraw. Answers are never `quiet` (host/wand-control.js).
+  broadcastControl(wandControl.handle(msg));
+};
+controls.register('wand-add', wandHandler);
+controls.register('wand-update', wandHandler);
+controls.register('wand-delete', wandHandler);
+controls.register('wand-move', wandHandler);
+controls.register('wand-skills', wandHandler);
+controls.register('wand-reset', wandHandler);
+
+const canvasHandler = (msg) => {
+  // Answered by a broadcast `canvas` frame (host/canvas-control.js), the refusal included.
+  canvasControl.handle(msg);
+};
+controls.register('canvas-get', canvasHandler);
+controls.register('canvas-hosts', canvasHandler);
+
+controls.register('roster', (msg) => {
+  handleRosterMessage(msg);
+});
+
+controls.register('agent-log', (msg, { agentLog }) => {
+  // Read-only: opens a transcript the CLI already wrote, never touches it.
+  const req = validAgentLogRequest(msg);
+  if (!req) {
+    console.log('[host] rejected agent-log request:', msg.action);
+    return;
+  }
+  if (req.action === 'open') {
+    agentLog.open(req.agent).catch((err) => {
+      console.log('[host] agent-log open failed:', err && err.message);
+    });
+  } else {
+    agentLog.close();
+  }
+});
+
+controls.register('medal', (msg) => {
+  handleMedalMessage(msg);
+});
+
+controls.register('bubbles', (msg, { ws }) => {
+  handleBubblesMessage(msg, ws);
+});
+
+controls.register('usage', (msg) => {
+  usageCounters.bump(msg.key);       // junk keys and a file it can't read are refused inside; never an answer, never an error
+});
+
+controls.register('lock-override', (msg, { ws }) => {
+  // *Open anyway* (Extension X1): only a BLOCKED window with no session
+  // yet can start one past the lock. Not saved -- the next window on this
+  // worktree is blocked again. overrideSession re-checks first.
+  if (!gateOverride(lockState, term !== null)) {
+    console.log('[host] lock-override ignored in state', lockState.state);
+    return;
+  }
+  // A click during a re-check or a stop is answered, not dropped (Dexter, PR #76 F4).
+  if (lockBusy) {
+    sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
+    return;
+  }
+  overrideSession().catch((err) => console.log('[host] lock-override failed:', err && err.message));
+});
+
+controls.register('stop', (msg) => {
+  // A tab closed by hand (worktree tabs). The same teardown SIGTERM runs:
+  // release the lock, end the pty. Authorised like every control frame --
+  // the connection already presented the session token at the handshake.
+  console.log('[host] stop requested');
+  shutdown();
+  process.exit(0);
+});
+
+controls.register('raise', (msg, { ws }) => {
+  // *Go to that session*: every window attached here comes forward, and
+  // the sender learns how many there were (0 means nobody to raise). The
+  // sender is a one-shot client, not a window, so it is not counted.
+  const targets = raiseTargets(clients, ws);
+  for (const w of targets) sendControl(w, { type: 'raise' });
+  sendControl(ws, { type: 'raised', windows: targets.length });
+});
+
+controls.register('lock-stop-holder', (msg, { ws }) => {
+  // *Stop that session*: only a BLOCKED window with no session of its own
+  // asks. Once this host runs claude the holder is none of its business.
+  if (lockState.state !== 'blocked' || term !== null) {
+    console.log('[host] lock-stop-holder ignored in state', lockState.state);
+    return;
+  }
+  if (lockBusy) {
+    sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
+    return;
+  }
+  // The holder the PANE showed (Dexter F6): if a re-check repainted it to
+  // another holder meanwhile, host/stop-holder.js answers 'changed'.
+  stopLockHolder(msg.holder).catch((err) => console.log('[host] lock-stop-holder failed:', err && err.message));
+});
+
+controls.register('stop-if-idle', (msg, { ws }) => {
+  // *Stop that session*, asked of THIS host by a window another one
+  // blocked. Counted and acted on in one step (Dexter, PR #76 F2): a
+  // session with a window -- or one that just left, likely reloading -- is
+  // in use, so its windows come forward instead and nothing ends.
+  const targets = raiseTargets(clients, ws);
+  const v = idleStopVerdict({ windows: targets.length, lastWindowLeftAt, now: Date.now() });
+  if (!v.stop) {
+    console.log(`[host] stop-if-idle refused: ${v.windows} window(s)${v.recent ? ', one just left' : ''}`);
+    for (const w of targets) sendControl(w, { type: 'raise' });
+    sendControl(ws, { type: 'stop-if-idle', stopped: false, windows: v.windows, recent: Boolean(v.recent) });
+    return;
+  }
+  console.log('[host] stop-if-idle: no window, stopping');
+  // The answer is flushed before the host goes; a second later it goes
+  // anyway. Whichever comes first exits, so the other never runs.
+  setTimeout(() => { shutdown(); process.exit(0); }, 1000);
+  ws.send(JSON.stringify({ type: 'stop-if-idle', stopped: true }), () => { shutdown(); process.exit(0); });
+});
+
+controls.register('layout-override', (msg) => {
+  // *Just this tab* / *Reset to global* (layout pass L1). Broadcast, not
+  // just stored: two windows can attach to one host, and the one that
+  // didn't make the change must not keep drawing the old layout.
+  const r = acceptOverride(msg.layout);
+  if (!r.ok) {
+    console.log('[host] rejected layout-override');
+    return;
+  }
+  layoutOverride = r.value;
+  broadcastControl({ type: 'layout-override', layout: layoutOverride });
+});
+
+controls.register('git-tree', (msg, { ws }) => {
+  // The Git panel (documentation/PLAN_GIT_TREE.md). gitTree.get() never rejects: a failure
+  // arrives as { ok: false, error }, so the panel can say so instead of waiting forever.
+  gitTree.get().then(tree => {
+    try { ws.send(JSON.stringify({ type: 'git-tree', ...tree })); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('git-graph', (msg, { ws }) => {
+  // The Graph view. Like git-tree, it never rejects: a failure arrives as { ok: false, error }.
+  gitGraph.get().then(graph => {
+    try { ws.send(JSON.stringify({ type: 'git-graph', ...graph })); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('repo', (msg, { ws }) => {
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a
+  // failure is { ok: false, why | error }, so the page can say so instead of waiting forever.
+  repoService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('docs-drift', (msg, { ws }) => {
+  // Dismiss a note (hidden for good, on every window of the project) or ask for the list again. The host only ever
+  // hides a note: no document is touched.
+  if (msg.action === 'dismiss' && typeof msg.id === 'string') {
+    const r = drift.dismiss(msg.id);
+    // A good dismissal was just broadcast to every window (this one too); a failed one is said, to the window that asked.
+    if (!r.ok) {
+      console.log('[drift] dismiss failed:', r.error);
+      sendControl(ws, { type: 'docs-drift', ...drift.snapshot(), error: `Couldn't hide that note: ${r.error}` });
+    }
+    return;
+  }
+  sendControl(ws, { type: 'docs-drift', ...drift.snapshot() });
+});
+
+controls.register('ask', (msg, { ws }) => {
+  // Which windows have an Ask panel open (per socket, so one window can't cancel another): the explainer is Active while any does.
+  // Not answered: it asks for nothing.
+  if (msg.op === 'panel') { askExplainer.setPanel(ws, msg.open === true); return; }
+  if (msg.op === 'ask') usageCounters.bump('ask:question');
+  else if (msg.op === 'explain') usageCounters.bump('ask:explain');
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, reason, ... }.
+  askService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('changes', (msg, { ws }) => {
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, error | why }.
+  changesService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('map', (msg, { ws }) => {
+  // The Map panel (BACKLOG #120) asks, while it is on screen, for the event rates and the tool in hand. Answers ONLY the asker.
+  try { ws.send(JSON.stringify({ type: 'map', ...mapFeed.snapshot() })); } catch { /* the client went away */ }
+});
+
+controls.register('schedules', (msg, { ws }) => {
+  sendControl(ws, schedulesControl.reply(msg));
+});
+
+// OSC 7501 (BACKLOG #116): host -> window only. Registered so the hello tells a window the host sends it (an older host never
+// does) and so a stray frame of this type is never TYPED into the pty as JSON. Nothing to do with one.
+controls.register('program-status', () => {});
 
 wss.on('connection', (ws, req) => {
   clients.add(ws);
@@ -2664,7 +3104,7 @@ wss.on('connection', (ws, req) => {
     // What this host accepts as control. host/host-client.js sends `stop` /
     // `raise` only to a host that lists them: an older one would type them into
     // the session as input (PR #75).
-    controls: [...CONTROL_TYPES],
+    controls: controls.types(),
     cwd: CWD,
     // Whether the claude-custom mod is on, off or could not load, and why (PR #197 Miguel Y9): the diagnostics pane says it.
     modStatus,
@@ -2765,9 +3205,7 @@ wss.on('connection', (ws, req) => {
   // rather than starting another.
   if (!lastUsage) {
     refreshUsage()
-      .then((usage) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'usage', usage });
-      })
+      .then((usage) => sendControl(ws, { type: 'usage', usage }))
       .catch(() => { /* the next tick will carry it */ });
   }
 
@@ -2777,9 +3215,7 @@ wss.on('connection', (ws, req) => {
   // which on a project being read rather than worked is never.
   if (!lastAgentStats.ok) {
     refreshAgentStats()
-      .then((stats) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'agentStats', stats });
-      })
+      .then((stats) => sendControl(ws, { type: 'agentStats', stats }))
       .catch(() => { /* the next finish will carry it */ });
   }
 
@@ -2790,42 +3226,19 @@ wss.on('connection', (ws, req) => {
   // agentStats above.
   if (!lastRosterIndex.complete) {
     refreshRosterIndex()
-      .then((rosterIndex) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'rosterIndex', rosterIndex });
-      })
+      .then((rosterIndex) => sendControl(ws, { type: 'rosterIndex', rosterIndex }))
       .catch(() => { /* the next attach will carry it */ });
   }
 
-  // A milestone reached while nothing was attached is delivered now rather than
-  // lost: the pty outlives the window by design, so the crossing can easily
-  // happen with no observer.
-  if (!oneShot && pendingMilestone && ws.readyState === ws.OPEN) {
-    try {
-      ws.send(JSON.stringify(pendingMilestone));
-      // Cleared only on a SUCCESSFUL send. Clearing outside the try discarded
-      // the held milestone when the send threw -- losing it for the same reason
-      // holding it exists to prevent.
-      pendingMilestone = null;
-    } catch { /* keep it for the next client to attach */ }
-  }
-
-  // A quota threshold crossed while nothing was attached, delivered now for the
-  // same reason: "you are at 95% of your 5-hour window" is worth more late than
-  // never, and the pty runs on whether a window is open or not.
-  if (!oneShot && pendingQuotaWarning && ws.readyState === ws.OPEN) {
-    try {
-      ws.send(JSON.stringify(pendingQuotaWarning));
-      pendingQuotaWarning = null;      // cleared only on a SUCCESSFUL send
-    } catch { /* keep it for the next client to attach */ }
-  }
+  // A milestone or quota warning reached while nothing was attached is
+  // delivered now rather than lost; never to a one-shot control client.
+  heldEvents.deliverTo(ws, { oneShot });
 
   // A client that attached before the first quota read landed would otherwise
   // sit on "reading…" until the next poll a minute later.
   if (!lastQuota && !SHELL) {
     refreshQuota()
-      .then((quota) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'quota', quota });
-      })
+      .then((quota) => sendControl(ws, { type: 'quota', quota }))
       .catch(() => { /* the next poll will carry it */ });
   }
 
@@ -2838,467 +3251,18 @@ wss.on('connection', (ws, req) => {
     watchedEnd: (agentId) => mood.watchedEnd(agentId),
     send: (frame) => sendControl(ws, frame),
   });
+  // What a control handler gets besides the frame (the registry above): who asked, and that window's agent log.
+  const ctx = { ws, agentLog };
 
   const replay = termState.serialize();
   if (replay) ws.send(Buffer.from(replay, 'utf8'), { binary: true });
   if (endedFrame) ws.send(endedFrame);       // a client that arrives while a failed start lingers still hears why
 
-  // The actual side effects for each known control type. Kept as a plain
-  // function (not inline in the message handler) so `handleFrame` -- the
-  // classify/dispatch/fall-through SHAPE -- can be tested in host/control.js
-  // against a fake dispatch, per Miguel and Dexter's 2026-09-15 finding that
-  // the first version of this fix had no test for the property that actually
-  // mattered: a throwing dispatch must never reach literal input.
-  function dispatchControl(msg) {
-    if (msg.type === 'resize') {
-      // Validated before EITHER target is touched, and applied to both or
-      // neither: node-pty throws on bad dims, @xterm/headless instead
-      // silently clamps to a minimum of 2 columns, so an unvalidated resize
-      // can desync the two permanently -- a serialized 2-column screen would
-      // then be handed to every future attach.
-      if (validResizeDims(msg.cols, msg.rows)) {
-        if (term) term.resize(msg.cols, msg.rows);   // null while blocked
-        termState.resize(msg.cols, msg.rows);
-      } else {
-        // Dexter, 2026-09-15: every other rejection path in this file logs;
-        // a rejected resize previously said nothing, leaving the client's own
-        // (already-resized) xterm silently disagreeing with the host.
-        console.log('[host] rejected resize:', msg.cols, msg.rows);
-      }
-      return;
-    }
-    if (msg.type === 'drop') {
-      // Dispatched here rather than from the ws handler, which is where this
-      // branch originally put it: #18 landed in between and moved every
-      // control frame behind parseControlFrame's allow-list. A `drop` frame
-      // that is not on that list is not merely ignored -- it falls through to
-      // `term.write` and is TYPED, verbatim JSON and all, into a session
-      // running --dangerously-skip-permissions. That is the exact hole #18
-      // exists to close, and it would have reopened silently on merge.
-      handleDrop(msg, ws);
-      return;
-    }
-    // RE-HOMED during the develop merge, and this is the second time this
-    // exact conflict has hidden this exact defect. This handler lived in the
-    // ws message handler's inline if-chain, which is the shape #18 replaced
-    // with parseControlFrame + dispatchControl. Taking develop's side of the
-    // conflict wholesale -- the obviously correct resolution, since that side
-    // IS the newer architecture -- silently deletes this branch's only
-    // feature, and a `bugvault` frame then falls through to `term.write` and
-    // is TYPED, verbatim JSON and all, into a session running
-    // --dangerously-skip-permissions. #24's `drop` handler was lost and
-    // recovered the same way.
-    if (msg.type === 'bugvault') {
-      // Synchronous JSON, unlike fog's git walk -- answered inline, then
-      // broadcast, same as the seat protocol: two windows on one project
-      // share a vault, so one of them silently disagreeing about what is
-      // recorded is worse than a redraw.
-      // Routing lives in host/bugvault.js so it can be tested without a pty.
-      // Dexter F4: the if-chain that used to stand here initialised `result`
-      // to `{ ok: true }`, so an unrecognised action was broadcast as a
-      // SUCCESS -- fail-open, in the dispatcher. F5: it also passed
-      // `msg.fixed === true`, collapsing "explicitly false" and "absent" into
-      // the same value before the vault could tell them apart.
-      const result = applyVaultAction(bugVault, msg);
-      broadcastControl({ type: 'bugvault', ...vaultPayload(), error: result.ok ? null : result.error });
-      return;
-    }
-    if (msg.type === 'agent-log') {
-      // Read-only: opens a transcript the CLI already wrote, never touches it.
-      const req = validAgentLogRequest(msg);
-      if (!req) {
-        console.log('[host] rejected agent-log request:', msg.action);
-        return;
-      }
-      if (req.action === 'open') {
-        agentLog.open(req.agent).catch((err) => {
-          console.log('[host] agent-log open failed:', err && err.message);
-        });
-      } else {
-        agentLog.close();
-      }
-      return;
-    }
-    if (msg.type === 'projects') {
-      sendProjects(ws);
-      return;
-    }
-    if (msg.type === 'open') {
-      openProject(msg, ws);
-      return;
-    }
-    if (msg.type === 'health') {
-      // Caught: an unhandled rejection terminates Node by default.
-      runHealth().catch(() => {});   // broadcasts on start and on finish
-      return;
-    }
-    if (msg.type === 'lean') {
-      leanGate.set(ws, msg.on === true);
-      return;
-    }
-    if (msg.type === 'input') {
-      // Miguel, 2026-09-15: unvalidated, `term.write(undefined)` reaches
-      // node-pty's deferred write queue and can throw OUTSIDE this function's
-      // caller's try/catch if the pty is not yet ready -- an uncaught
-      // exception that kills the host and the session with it.
-      if (typeof msg.data === 'string' && term) inputGate.input(msg.data);
-      return;
-    }
-    if (msg.type === 'layout-override') {
-      // *Just this tab* / *Reset to global* (layout pass L1). Broadcast, not
-      // just stored: two windows can attach to one host, and the one that
-      // didn't make the change must not keep drawing the old layout.
-      const r = acceptOverride(msg.layout);
-      if (!r.ok) {
-        console.log('[host] rejected layout-override');
-        return;
-      }
-      layoutOverride = r.value;
-      broadcastControl({ type: 'layout-override', layout: layoutOverride });
-      return;
-    }
-    if (msg.type === 'lock-override') {
-      // *Open anyway* (Extension X1): only a BLOCKED window with no session
-      // yet can start one past the lock. Not saved -- the next window on this
-      // worktree is blocked again. overrideSession re-checks first.
-      if (!gateOverride(lockState, term !== null)) {
-        console.log('[host] lock-override ignored in state', lockState.state);
-        return;
-      }
-      // A click during a re-check or a stop is answered, not dropped (Dexter, PR #76 F4).
-      if (lockBusy) {
-        sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
-        return;
-      }
-      overrideSession().catch((err) => console.log('[host] lock-override failed:', err && err.message));
-      return;
-    }
-    if (msg.type === 'lock-stop-holder') {
-      // *Stop that session*: only a BLOCKED window with no session of its own
-      // asks. Once this host runs claude the holder is none of its business.
-      if (lockState.state !== 'blocked' || term !== null) {
-        console.log('[host] lock-stop-holder ignored in state', lockState.state);
-        return;
-      }
-      if (lockBusy) {
-        sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
-        return;
-      }
-      // The holder the PANE showed (Dexter F6): if a re-check repainted it to
-      // another holder meanwhile, host/stop-holder.js answers 'changed'.
-      stopLockHolder(msg.holder).catch((err) => console.log('[host] lock-stop-holder failed:', err && err.message));
-      return;
-    }
-    if (msg.type === 'stop-if-idle') {
-      // *Stop that session*, asked of THIS host by a window another one
-      // blocked. Counted and acted on in one step (Dexter, PR #76 F2): a
-      // session with a window -- or one that just left, likely reloading -- is
-      // in use, so its windows come forward instead and nothing ends.
-      const targets = raiseTargets(clients, ws);
-      const v = idleStopVerdict({ windows: targets.length, lastWindowLeftAt, now: Date.now() });
-      if (!v.stop) {
-        console.log(`[host] stop-if-idle refused: ${v.windows} window(s)${v.recent ? ', one just left' : ''}`);
-        for (const w of targets) sendControl(w, { type: 'raise' });
-        sendControl(ws, { type: 'stop-if-idle', stopped: false, windows: v.windows, recent: Boolean(v.recent) });
-        return;
-      }
-      console.log('[host] stop-if-idle: no window, stopping');
-      // The answer is flushed before the host goes; a second later it goes
-      // anyway. Whichever comes first exits, so the other never runs.
-      setTimeout(() => { shutdown(); process.exit(0); }, 1000);
-      ws.send(JSON.stringify({ type: 'stop-if-idle', stopped: true }), () => { shutdown(); process.exit(0); });
-      return;
-    }
-    if (msg.type === 'stop') {
-      // A tab closed by hand (worktree tabs). The same teardown SIGTERM runs:
-      // release the lock, end the pty. Authorised like every control frame --
-      // the connection already presented the session token at the handshake.
-      console.log('[host] stop requested');
-      shutdown();
-      process.exit(0);
-    }
-    if (msg.type === 'raise') {
-      // *Go to that session*: every window attached here comes forward, and
-      // the sender learns how many there were (0 means nobody to raise). The
-      // sender is a one-shot client, not a window, so it is not counted.
-      const targets = raiseTargets(clients, ws);
-      for (const w of targets) sendControl(w, { type: 'raise' });
-      sendControl(ws, { type: 'raised', windows: targets.length });
-      return;
-    }
-    if (msg.type === 'models') {
-      // Asynchronous and yielding for the same reason the fog read is: the
-      // loop here also accepts the hook helper's named-pipe connection, and
-      // it gives up after 80ms. `.then(ok).catch(err)`, not
-      // `.then(ok, err)` -- Dexter, 2026-09-15: the two-argument form does
-      // NOT catch a throw from `ok` itself, which would become an unhandled
-      // rejection.
-      // `seq` is echoed back VERBATIM, whatever it is (a number, absent,
-      // garbage) -- Dexter, PR #60 round 2, N1/N2. The client tags every
-      // request with one and uses the echo to tell "the reply to MY click"
-      // apart from an unrelated request's reply; the host has no reason to
-      // interpret it, only to hand it straight back.
-      currentCatalogue({ force: !!msg.force }).then(
-        (c) => ws.send(JSON.stringify({
-          type: 'models', models: c.models, source: c.source,
-          fetchedAt: c.fetchedAt, stale: c.stale, error: c.error, seq: msg.seq,
-          seats: readSeats(), max: MAX_SEATS, warnings: seatWarnings(readSeats()),
-        }))
-      ).catch((err) => {
-        // Tell the CLIENT, not only the log. A silent failure leaves the
-        // panel reading "loading..." forever, which looks like a slow host
-        // rather than a lost answer.
-        console.log('[host] catalogue failed:', err && err.message);
-        try {
-          ws.send(JSON.stringify({
-            type: 'models', models: [], source: 'none', stale: true,
-            error: err && err.message, seq: msg.seq, seats: readSeats(), max: MAX_SEATS, warnings: [],
-          }));
-        } catch { /* the socket went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'seat') {
-      // add / remove. The RESULT is broadcast rather than returned to the
-      // asking client alone: two windows on one project share a council, and
-      // one of them silently disagreeing about who is seated is worse than a
-      // redraw.
-      const before = readSeats();
-      let seats = before;
-      let error = null;
-      if (msg.action === 'remove') {
-        seats = removeSeat(before, msg.id);
-      } else {
-        const model = (msg.model && typeof msg.model === 'object') ? msg.model : null;
-        const r = addSeat(before, model);
-        seats = r.seats;
-        error = r.error;
-      }
-      if (seats !== before) store.write('council', { seats });
-      broadcastControl({ ...seatPayload(seats), error });
-      return;
-    }
-    if (msg.type === 'portrait') {
-      if (msg.action === 'set-global' || msg.action === 'reset-global') handleGlobalPortrait(msg);
-      else handlePortraitUpload(msg);
-      return;
-    }
-    if (msg.type === 'roster') {
-      handleRosterMessage(msg);
-      return;
-    }
-    if (msg.type === 'medal') {
-      handleMedalMessage(msg);
-      return;
-    }
-    if (msg.type === 'usage') {
-      usageCounters.bump(msg.key);       // junk keys and a file it can't read are refused inside; never an answer, never an error
-      return;
-    }
-    if (msg.type === 'bubbles') {
-      handleBubblesMessage(msg, ws);
-      return;
-    }
-    if (canvasControl.handles(msg.type)) {
-      // Answered by a broadcast `canvas` frame (host/canvas-control.js), the refusal included.
-      canvasControl.handle(msg);
-      return;
-    }
-    if (schedulesControl.handles(msg.type)) {
-      sendControl(ws, schedulesControl.reply(msg));
-      return;
-    }
-    if (wandControl.handles(msg.type)) {
-      // Broadcast, refusal included: the frame carries the true state, and two windows disagreeing about
-      // a favourite is worse than a redraw. Answers are never `quiet` (host/wand-control.js).
-      broadcastControl(wandControl.handle(msg));
-      return;
-    }
-    if (msg.type === 'loadout-equip' || msg.type === 'loadout-unequip') {
-      // Broadcast, refusal included: the frame carries the true state, and two
-      // windows disagreeing about a belt is worse than a redraw. No frame from
-      // host/loadout-control.js is `quiet` (PR #64 N1), so a refusal stays visible.
-      broadcastControl(loadoutControl.handle(msg));
-      return;
-    }
-    if (msg.type === 'fog') {
-      // Answered on demand, asynchronously, yielding as it goes -- the read
-      // must never hold the loop past the helper's 80ms connect timeout, or
-      // it drops the hook events this panel is drawn from.
-      currentFog().then(
-        fog => ws.send(JSON.stringify({ type: 'fog', ...fog }))
-      ).catch(err => {
-        // Tell the CLIENT, not just the log. A silent failure left the panel
-        // reading "reading the map..." forever, which looks like a slow host
-        // rather than a lost answer.
-        console.log('[host] fog read failed:', err && err.message);
-        try {
-          ws.send(JSON.stringify({ type: 'fog', files: [], explored: 0, total: 0,
-            status: { failed: true, error: err && err.message } }));
-        } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'repo') {
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a
-      // failure is { ok: false, why | error }, so the page can say so instead of waiting forever.
-      repoService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'changes') {
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, error | why }.
-      changesService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'ask') {
-      // Which windows have an Ask panel open (per socket, so one window can't cancel another): the explainer is Active while any does.
-      // Not answered: it asks for nothing.
-      if (msg.op === 'panel') { askExplainer.setPanel(ws, msg.open === true); return; }
-      if (msg.op === 'ask') usageCounters.bump('ask:question');
-      else if (msg.op === 'explain') usageCounters.bump('ask:explain');
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, reason, ... }.
-      askService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'docs-drift') {
-      // Dismiss a note (hidden for good, on every window of the project) or ask for the list again. The host only ever
-      // hides a note: no document is touched.
-      if (msg.action === 'dismiss' && typeof msg.id === 'string') {
-        const r = drift.dismiss(msg.id);
-        // A good dismissal was just broadcast to every window (this one too); a failed one is said, to the window that asked.
-        if (!r.ok) {
-          console.log('[drift] dismiss failed:', r.error);
-          sendControl(ws, { type: 'docs-drift', ...drift.snapshot(), error: `Couldn't hide that note: ${r.error}` });
-        }
-        return;
-      }
-      sendControl(ws, { type: 'docs-drift', ...drift.snapshot() });
-      return;
-    }
-    if (msg.type === 'git-tree') {
-      // The Git panel (documentation/PLAN_GIT_TREE.md). gitTree.get() never rejects: a failure
-      // arrives as { ok: false, error }, so the panel can say so instead of waiting forever.
-      gitTree.get().then(tree => {
-        try { ws.send(JSON.stringify({ type: 'git-tree', ...tree })); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'git-graph') {
-      // The Graph view. Like git-tree, it never rejects: a failure arrives as { ok: false, error }.
-      gitGraph.get().then(graph => {
-        try { ws.send(JSON.stringify({ type: 'git-graph', ...graph })); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'map') {
-      // The Map panel (BACKLOG #120) asks, while it is on screen, for the event rates and the tool in hand. Answers ONLY the asker.
-      try { ws.send(JSON.stringify({ type: 'map', ...mapFeed.snapshot() })); } catch { /* the client went away */ }
-      return;
-    }
-    if (msg.type === 'style') {
-      // set-background / reset-background / set-look / reroll-look. A refusal answers ONLY the asking
-      // client -- it is that action failing, not a state change anyone else
-      // needs to hear about, the same distinction host/host.js already draws
-      // for the project picker's 'open' errors. A successful change IS
-      // broadcast: two windows can attach to one host and one of them silently
-      // disagreeing about what is showing is worse than a redraw.
-      //
-      // `ask` names the Style-tab section that asked, echoed on the refusal and
-      // on the broadcast, so the view files a refusal under the request it
-      // ANSWERS rather than whichever was sent last (Dexter F2). Only known
-      // section names are echoed.
-      const ask = msg.ask === 'colours' || msg.ask === 'background' ? msg.ask : undefined;
-      const refuse = (error) => ws.send(JSON.stringify({ type: 'style', ask, error }));
-      const announce = () => broadcastControl({ type: 'style', ask, ...currentStyle() });
-      if (msg.action === 'set-background') {
-        const asked = msg && msg.path;
-        if (typeof asked !== 'string' || !asked.trim()) {
-          refuse('no file was given');
-          return;
-        }
-        // Async (Miguel M1): the copy of a large video must not stall every viewer.
-        setBackground({ source: asked, cwd: STATE_ROOT }).then((r) => {
-          if (!r.ok) {
-            console.log('[host] style refused :', r.reason);
-            refuse(r.reason);
-            return;
-          }
-          announce();
-        }).catch((err) => refuse(`could not set the background: ${err && err.message}`));
-        return;
-      }
-      if (msg.action === 'reset-background') {
-        try {
-          resetBackground({ cwd: STATE_ROOT });
-        } catch (err) {
-          refuse(`could not reset: ${err.message}`);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'reroll-look') {
-        // The Style tab's "Random colours": host/style.js generates and saves,
-        // with the same refusals set-look has.
-        const r = rerollLook({ cwd: STATE_ROOT, terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'set-mode') {
-        // Backlog #25: Dark / Light. host/style.js swaps the project's two looks (rolling a palette the first
-        // time a mode is chosen); the CLI's own theme follows on the next launch (LAUNCH_CLI_THEME).
-        const r = setMode({ cwd: STATE_ROOT, mode: msg.mode, userTheme: USER_CLI_THEME, terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'match-colours') {
-        // "Match colours to this background" (#34): `seeds` are the few dominant colours the
-        // renderer sampled from the picture or the video's current frame. Never the pixels.
-        // `setAt` is the background the renderer sampled: a match for one that has since been reset or
-        // replaced (by another window) is refused in host/style.js (Dexter D5).
-        const r = matchLook({ cwd: STATE_ROOT, seeds: msg.seeds, setAt: msg.setAt,
-          terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'set-look') {
-        // Colours and darkness only -- host/style.js refuses any other key, so
-        // this cannot point the background at a file it did not copy in.
-        const r = setLook({ cwd: STATE_ROOT, patch: msg.look });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      return;
-    }
-  }
-
   ws.on('message', (raw, isBinary) => {
     // Control frames arrive as JSON; everything else is raw keystrokes.
     if (!isBinary) {
       const text = raw.toString();
-      const { error, msg } = handleFrame(text, dispatchControl, (t) => { if (term) inputGate.input(t); });
+      const { error, msg } = handleFrame(text, (msg) => controls.dispatch(msg, ctx), (t) => { if (term) inputGate.input(t); }, controls.isControlType);
       if (error) {
         // A handler that threw is not "not control JSON" -- `handleFrame`
         // guarantees this text was never passed to `term.write`. Log and
@@ -3328,26 +3292,15 @@ wss.on('connection', (ws, req) => {
 });
 
 /**
- * The identity file is published from the 'listening' EVENT, and that ordering
- * is the whole fix for Dexter's Finding 1 (Critical).
+ * The identity file is published from the 'listening' EVENT, never earlier:
+ * `new WebSocketServer({port})` binds ASYNCHRONOUSLY and does not throw.
  *
- * `new WebSocketServer({port})` binds ASYNCHRONOUSLY and does not throw. The
- * previous version published in the same synchronous tick as the constructor,
- * under a comment claiming it happened "after the socket is actually
- * accepting" -- which was simply false, and was the reassurance that would
- * have stopped the next reader checking.
- *
- * What that cost: two windows opening one project at once (a double-click on a
- * picker row is enough) both saw the port free and both spawned. The LOSER
- * wrote its token files over the winner's, spawned a real claude, published
- * its own pid as the identity for that port -- and only then died on
- * EADDRINUSE. `shutdown()` runs on SIGINT/SIGTERM only, so nothing repaired
- * it. The port was then held by the live winner while the identity named a
- * dead pid, so every later launch read it, decided 'unidentified', and STEPPED
- * PAST the live host to spawn an empty session. Silently, and forever: a
- * Remote Control session in that host could never be reached from the GUI
- * again. The recovery path reintroduced the exact failure class this feature
- * exists to remove.
+ * Published any sooner, two windows opening one project at once (a
+ * double-click on a picker row is enough) both spawn, and the LOSER writes its
+ * token files and its own pid over the winner's before it dies on EADDRINUSE.
+ * The identity then names a dead pid while the live winner holds the port, so
+ * every later launch steps past the live host to an empty session, and a
+ * Remote Control session in it can never be reached from the GUI again.
  */
 let boundPort = null;                 // set only once the bind has succeeded
 
@@ -3413,12 +3366,11 @@ wss.on('error', (err) => {
 // SIGTERM) are this host tidying up after itself. It is false in exactly one
 // case: a bind that failed, where this process never owned the port and the
 // file belongs to whoever did. Deleting it there would make the LIVE host
-// unidentifiable -- Finding 1 from the other direction.
+// unidentifiable.
 //
-// BACKLOG #121: the WHOLE shutdown runs under a watchdog process that ends this host after SHUTDOWN_BOUND_MS whatever a step is
-// doing (host/bounded-shutdown.js). The order is the order it always had: the pty is ended FIRST and the session lock and the
-// identity file are released AFTER it, because both mean "a live claude is in this worktree" (PR #217 Dexter F1, F2). The watchdog's
-// kill makes them stale within the bound.
+// The WHOLE shutdown runs under a watchdog process that ends this host after SHUTDOWN_BOUND_MS whatever a step is doing
+// (host/bounded-shutdown.js). The pty is ended FIRST and the session lock and the identity file are released AFTER it,
+// because both mean "a live claude is in this worktree"; the watchdog's kill makes them stale within the bound.
 function shutdown({ removeIdentity = true } = {}) {
   removeIdentity = removeIdentity && boundPort === PORT;     // #222: a process that never bound the port never deletes the winner's files (a bare SIGTERM of a loser)
   runShutdown({
@@ -3441,7 +3393,7 @@ function shutdown({ removeIdentity = true } = {}) {
       // is safe to swallow, and why the pid check exists instead of relying on it.
       () => { if (removeIdentity) fs.unlinkSync(fileFor(HARNESS_DIR, PORT)); },
       // #222: and its token file, so the next host on this port finds none to mistake for its own (a killed host still leaves one).
-      () => { if (removeIdentity && boundPort === PORT) fs.unlinkSync(PORT_TOKEN_FILE); },
+      () => { if (removeIdentity) fs.unlinkSync(PORT_TOKEN_FILE); },
     ],
   });
 }
@@ -3455,13 +3407,17 @@ process.on('SIGTERM', () => { shutdown(); process.exit(0); });
 // outright leaves it behind with a dead pid, which the next window takes over
 // silently -- release() only ever removes our own lock, so running it twice
 // (here and in shutdown) is harmless.
-process.on('exit', () => { killTree(healthChild); releaseSessionLock(SESSION_LOCK, lockOwner); });
 // The quota poller's lease goes too, so another host polls on its next tick, not after the bound.
-process.on('exit', () => { hostQuota.release(); });
 // This session's scheduled work is over with it: neighbours see "session ended" at once (and a durable cron job stays on the list).
-process.on('exit', () => { schedulesControl.end(); });
 // #222: ... and so are its identity and token files, on EVERY exit path that runs JS, endHost's (claude exited) included; a host that never bound leaves the winner's.
-process.on('exit', removeOwnFiles);
+// One handler, in this order: a throw stops the later steps exactly as it stopped the later listeners when they were four.
+process.on('exit', () => {
+  killTree(healthChild);
+  releaseSessionLock(SESSION_LOCK, lockOwner);
+  hostQuota.release();
+  schedulesControl.end();
+  removeOwnFiles();
+});
 
 // --- the claude-custom mod (BACKLOG #119 A2) ------------------------------------------------------------------------
 // mods/claude-custom is loaded into `claude` with --plugin-dir. It reads the CLI's own usage, subagent states and permission asks and

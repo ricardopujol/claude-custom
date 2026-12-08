@@ -8,6 +8,7 @@
  * can't be required, so its wiring is pinned as source, in the style of test/quota-countdown-wiring.test.js.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -62,7 +63,7 @@ test('planSubmit: no Enter for a shell tab, in any turn state, type-only or not,
 
 // --- the renderer's wiring ---
 
-const renderer = read('app/renderer.js');
+const renderer = rendererSource();
 
 test('renderer: the hello sets the host kind, and only "shell" counts', () => {
   assert.match(renderer, /notePtyBackend\(msg\.ptyBackend\);\s*\n(?:\s*\/\/[^\n]*\n)*\s*hostKind = msg\.kind === 'shell' \? 'shell' : null;/);

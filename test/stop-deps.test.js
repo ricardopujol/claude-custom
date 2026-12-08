@@ -38,4 +38,10 @@ test('listDeps lists this install first, then the builds beside it', () => {
   const d = listDeps(own);
   assert.deepStrictEqual(d.installs(), [own, sib]);
   for (const k of ['identities', 'startTimes', 'windowCounts']) assert.strictEqual(typeof d[k], 'function', k);
+  // #240: the list tells a reused pid in another Windows session from a doubt only with the real session query.
+  assert.strictEqual(d.sessions, require('../host/proc-start').sessionIds);
+  // PR #272 Dexter M1: a drop also needs the image names a host of ours can run as, from this process and package.json.
+  const { hostImageNames } = require('../host/background-hosts');
+  assert.deepStrictEqual([...d.hostImages].sort(), [...hostImageNames({ execPath: process.execPath, pkg: require('../package.json') })].sort());
+  assert.ok(d.hostImages.has('claude-custom'));
 });

@@ -11,7 +11,7 @@ const path = require('path');
 const { tmpDir } = require('./tmp-dir');
 const { createCanvasControl } = require('../host/canvas-control');
 const { createCanvasMcp, TOOLS, INSTRUCTIONS } = require('../host/canvas-mcp');
-const { MAX_HTML_BYTES } = require('../host/canvas-store');
+const { MAX_HTML_BYTES, projectPageKey } = require('../host/canvas-store');
 
 const SID = '0f6c8a1e-3b8e-4a5b-9f0e-1d2c3b4a5f6e';
 const SID2 = '1a2b3c4d-3b8e-4a5b-9f0e-1d2c3b4a5f6e';
@@ -21,17 +21,21 @@ function rig({ sessionId = SID, watch, pointer = true } = {}) {
   const pointerFile = pointer ? path.join(stateDir, 'canvas', '_tab-4242.json') : null;
   const frames = []; const watchers = []; const logs = [];
   const state = { sessionId };
+  const projectRoot = path.join(stateDir, 'proj');
   const control = createCanvasControl({
-    stateDir, getSessionId: () => state.sessionId, emit: (f) => frames.push(f), log: (m) => logs.push(m), pointerFile,
+    stateDir, projectRoot, getSessionId: () => state.sessionId, emit: (f) => frames.push(f), log: (m) => logs.push(m), pointerFile,
     watch: watch || ((opts) => { const w = { opts, closed: 0, close() { this.closed++; } }; watchers.push(w); return w; }),
   });
-  return { control, frames, watchers, logs, state, stateDir, pointerFile, dir: (id = SID) => path.join(stateDir, 'canvas', id) };
+  // #175: the page and its host answers are the project's; a session's folder holds its shelf.
+  const pageDir = path.join(stateDir, 'canvas', projectPageKey(projectRoot));
+  const sessionWatches = () => watchers.filter(w => w.opts.dir !== pageDir);
+  return { control, frames, watchers, sessionWatches, logs, state, stateDir, pointerFile, pageDir, dir: (id = SID) => path.join(stateDir, 'canvas', id) };
 }
 
 // ---- canvas-control: constructor guards ---------------------------------------------------------------------------------
 
 test('S21 canvas-control: each required argument is named when it is missing, and nothing is created', () => {
-  const ok = { stateDir: 'x', getSessionId: () => null, emit: () => {}, watch: () => ({}) };
+  const ok = { stateDir: 'x', projectRoot: 'p', getSessionId: () => null, emit: () => {}, watch: () => ({}) };
   assert.doesNotThrow(() => createCanvasControl(ok));
   assert.throws(() => createCanvasControl(), /stateDir is required/);
   assert.throws(() => createCanvasControl({ ...ok, stateDir: '' }), /stateDir is required/);
@@ -57,35 +61,34 @@ test('S21 canvas-control: payload with no session carries the empty hosts, an em
 
 // ---- canvas-control: session changes -----------------------------------------------------------------------------------
 
-test('S21 canvas-control: the same session again does nothing (no frame, no second watch); an invalid id is no session', () => {
+test('S21 canvas-control: the same session again does nothing (no frame); an invalid id is no session', () => {
   const r = rig({ sessionId: null });
   r.control.sessionChanged(SID);
   r.control.sessionChanged(SID);
   assert.strictEqual(r.frames.length, 1);
-  assert.strictEqual(r.watchers.length, 1);
   r.control.sessionChanged('../escape');
-  assert.strictEqual(r.watchers[0].closed, 1, 'the old watch is closed');
   assert.strictEqual(r.frames.length, 2);
   assert.strictEqual(r.frames[1].sessionId, null);
-  assert.strictEqual(r.watchers.length, 1, 'no watch for no session');
+  assert.strictEqual(r.sessionWatches().length, 0, 'a session is never watched (PR #276 L1)');
   assert.strictEqual(fs.existsSync(r.pointerFile), false, 'and the pointer goes');
   r.control.sessionChanged(null);
   assert.strictEqual(r.frames.length, 2, 'null after null is no change');
 });
 
-test('S21 canvas-control: the watch is created on the session folder and matches only the page and the shelf', () => {
+test('S21 canvas-control: the one watch is the page\'s, on the project\'s page folder, and matches only the page (#175)', () => {
   const r = rig({ sessionId: null });
   r.control.sessionChanged(SID);
-  const { opts } = r.watchers[0];
-  assert.strictEqual(opts.dir, r.dir());
-  assert.strictEqual(opts.create, true);
-  assert.deepStrictEqual(['index.html', 'shelf.json', 'hosts.json', 'x', 'index.html.tmp'].map(opts.match), [true, true, false, false, false]);
+  assert.strictEqual(r.watchers.length, 1);
+  const page = r.watchers[0].opts;
+  assert.strictEqual(page.dir, r.pageDir);
+  assert.deepStrictEqual(['index.html', 'shelf.json', 'hosts.json', 'writer.json', 'x', 'index.html.tmp'].map(page.match), [true, false, false, false, false, false]);
 });
 
 test('S21 canvas-control: a watch that cannot be made is logged and the session is still announced', () => {
   const r = rig({ sessionId: null, watch: () => { throw new Error('EMFILE'); } });
+  assert.deepStrictEqual(r.logs, ['[canvas] could not watch the panel folder: EMFILE'], 'the page watch, made with the control');
   r.control.sessionChanged(SID);
-  assert.deepStrictEqual(r.logs, ['[canvas] could not watch the panel folder: EMFILE']);
+  assert.deepStrictEqual(r.logs, ['[canvas] could not watch the panel folder: EMFILE'], 'a session change makes no watch');
   assert.strictEqual(r.frames.length, 1);
   assert.strictEqual(r.frames[0].sessionId, SID);
   assert.strictEqual(r.frames[0].changed, false);
@@ -97,7 +100,7 @@ test('S21 canvas-control: a watcher whose close throws does not break a session 
   r.control.sessionChanged(SID);
   assert.doesNotThrow(() => r.control.sessionChanged(SID2));
   assert.doesNotThrow(() => r.control.close());
-  assert.strictEqual(closes.length, 2);
+  assert.strictEqual(closes.length, 1, 'the page watch, on close (no session is watched: PR #276 L1)');
   assert.strictEqual(r.frames.at(-1).sessionId, SID2);
 });
 
@@ -143,7 +146,7 @@ test('S21 canvas-control: a pointer that cannot be written is logged with its re
 
 // ---- canvas-control: host answers --------------------------------------------------------------------------------------
 
-test('S21 canvas-control: canvas-hosts with no session says why, with the empty panel figures', () => {
+test('S21 canvas-control: canvas-hosts with no session says why, with the empty panel figures (PR #276 H1: answers are per session)', () => {
   const r = rig({ sessionId: null });
   r.control.handle({ type: 'canvas-hosts', action: 'allow', origin: 'https://a.example.com' });
   assert.deepStrictEqual(r.frames[0], {
@@ -193,9 +196,10 @@ function mcpRig(sessionId = SID) {
   const root = path.join(base, 'root');
   fs.mkdirSync(path.join(root, 'canvas'), { recursive: true });
   const pointerFile = path.join(root, 'canvas', '_tab-1.json');
-  if (sessionId) fs.writeFileSync(pointerFile, JSON.stringify({ sessionId }));
+  const page = '_project-0123456789abcdef';                 // #175: the project's page, which the pointer names
+  if (sessionId) fs.writeFileSync(pointerFile, JSON.stringify({ sessionId, page }));
   const mcp = createCanvasMcp({ root, pointerFile });
-  return { mcp, root, pointerFile, dir: path.join(root, 'canvas', SID) };
+  return { mcp, root, pointerFile, dir: path.join(root, 'canvas', SID), pageDir: path.join(root, 'canvas', page) };
 }
 const rpc = (mcp, method, params, id = 1) => mcp.handle({ jsonrpc: '2.0', id, method, params });
 const textOf = (a) => a.result.content.map(c => c.text).join('\n');
@@ -251,7 +255,7 @@ test('S21 canvas-mcp: a render reports its BYTES (not characters), and an over-s
   const ok = rpc(r.mcp, 'tools/call', { name: 'canvas_render', arguments: { html: 'é€' } }).result;
   assert.notStrictEqual(ok.isError, true);
   assert.match(ok.content[0].text, /^Rendered 5 bytes into the user's Claude's panel\./);
-  assert.strictEqual(fs.readFileSync(path.join(r.dir, 'index.html'), 'utf8'), 'é€');
+  assert.strictEqual(fs.readFileSync(path.join(r.pageDir, 'index.html'), 'utf8'), 'é€');
   const big = rpc(r.mcp, 'tools/call', { name: 'canvas_render', arguments: { html: 'x'.repeat(MAX_HTML_BYTES + 1) } }).result;
   assert.strictEqual(big.isError, true);
   assert.ok(big.content[0].text.includes(`${MAX_HTML_BYTES + 1} bytes`) && big.content[0].text.includes(`limit is ${MAX_HTML_BYTES}`), big.content[0].text);

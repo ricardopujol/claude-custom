@@ -12,6 +12,7 @@ const os = require('os');
 
 const { createShell } = require('../app/tab-shell');
 const { normPath } = require('../host/project-layout');
+const tabLanesApi = require('../app/tab-lanes');
 
 const ROOT = path.join(os.tmpdir(), 'cc-tabshell-lanes');
 const wt = (name) => path.join(ROOT, name);
@@ -36,7 +37,7 @@ function memoryLayout(seed = { order: [], closed: [] }) {
   return l;
 }
 
-function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, markers = {}, laneHosts } = {}) {
+function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, markers = {}, laneHosts, briefs } = {}) {
   const h = {
     running: { ...running }, spawns: [], controls: [], looks: [], logs: [], listText: list, markers: { ...markers }, clock: 1_000_000_000, layout, confirm: true,
   };
@@ -77,6 +78,7 @@ function harness({ list = porcelain(FOUR), running = {}, layout, occupancy, mark
   if (laneHosts) deps.hosts.laneHosts = laneHosts;
   if (layout) deps.layout = layout;
   if (occupancy) deps.occupancy = occupancy;
+  if (briefs) deps.briefs = briefs;
   h.shell = createShell(deps);
   h.endSession = (name) => { for (const [p, cwd] of Object.entries(h.running)) if (normPath(cwd) === key(name)) delete h.running[p]; };
   return h;
@@ -140,6 +142,50 @@ test('a merged lane with no session is a Merged row; once its session is running
   await flush();
   assert.deepStrictEqual(menuKeys(h, 'merged'), []);
   assert.strictEqual(h.shell.snapshot().strip.find(e => e.key === key('feat-a')).badge, 'merged');
+});
+
+test('#210 A: the shell asks the brief reader about a merged lane: no brief is unlisted, a brief is "merged, more work"', async () => {
+  const asked = [];
+  const has = { 'feat/a': false, 'feat/b': true };
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a', [key('feat-b')]: 'feat/b' },
+    briefs: { has: (branch, folder) => { asked.push([branch, normPath(folder)]); return has[branch]; } },
+  });
+  assert.deepStrictEqual(menuKeys(h, 'merged'), [key('feat-b')]);
+  assert.strictEqual(h.shell.snapshot().lanes.merged[0].state, 'merged, more work');
+  assert.ok(!menuKeys(h, 'notStarted').includes(key('feat-a')), 'feat-a is listed nowhere');
+  assert.deepStrictEqual(h.shell.lanesMenu([]).map(r => r.label), ['Not started', 'feat/c', 'Merged', 'feat/b']);
+  assert.ok(asked.some(([b, f]) => b === 'feat/a' && f === key('feat-a')), 'asked with the branch and its folder');
+  assert.ok(!asked.some(([b]) => b === 'feat/c'), 'a lane that is not merged is never asked about');
+});
+
+test('#210 A: a brief reader that throws or answers junk says "not known": the merged lane stays listed', async () => {
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a', [key('feat-b')]: 'feat/b' },
+    briefs: { has: (branch) => { if (branch === 'feat/a') throw new Error('disk'); return 'yes'; } },
+  });
+  assert.deepStrictEqual(menuKeys(h, 'merged'), [key('feat-a'), key('feat-b')]);
+  assert.deepStrictEqual(h.shell.snapshot().lanes.merged.map(r => r.state), ['merged', 'merged']);
+});
+
+test('PR #276 Miguel L3: the brief reader is asked once per merged lane per git refresh, not on every model() / publish', async () => {
+  const asked = [];
+  const h = await opened({
+    markers: { [key('feat-a')]: 'feat/a' },
+    briefs: { has: (branch) => { asked.push(branch); return false; } },
+  });
+  const afterOpen = asked.length;
+  assert.ok(afterOpen >= 1, 'asked at least once');
+  for (let i = 0; i < 5; i++) { h.shell.snapshot(); h.shell.lanesMenu([]); }
+  assert.strictEqual(asked.length, afterOpen, 'snapshots and menus read the cached answer: no disk work');
+  await h.shell.poll();
+  await flush();
+  assert.ok(asked.length > afterOpen, 'a git refresh asks again (a brief written or removed since is seen)');
+});
+
+test('PR #276 Miguel L2: tab-lanes exports its merged phases, frozen (tab-shell reads them; test/source-contracts.test.js pins that)', () => {
+  assert.deepStrictEqual(tabLanesApi.MERGED_PHASES, ['finishing', 'kept']);
+  assert.ok(Object.isFrozen(tabLanesApi.MERGED_PHASES), 'nobody can add a phase to it by accident');
 });
 
 test('Ctrl+Tab steps through the tabs you can see, and never starts a lane that is only a menu row', async () => {
@@ -306,13 +352,116 @@ test('a closed lane that git no longer lists is forgotten, in the menu and on di
 test('#151: an agent writing into develop\'s folder draws no stripes on develop, while another lane\'s still do', async () => {
   const claim = (name) => ({
     agentId: `a-${name}`, agent: 'electron-pro', worktree: wt(name), also: [], fromBranch: 'develop', fromRoot: wt('dev'),
-    hostPid: 4242, hostStartedAt: '1', firstAt: 1_000_000_000 - 4 * 60000, lastAt: 1_000_000_000 - 1000, count: 3,
+    hostPid: 4242, hostStartedAt: '1', firstAt: 1_000_000_000 - 4 * 60000, lastAt: 1_000_000_000 - 1000, count: 3, wroteAt: 1_000_000_000 - 1000,
   });
   const claims = [claim('dev'), claim('feat-a')];
   const h = await opened({ running: { 7701: wt('feat-a') }, occupancy: { claims: () => claims, known: () => true } });
   const m = h.shell.model();
   assert.strictEqual(m.find(e => e.isDev).occupancy, null);
   assert.notStrictEqual(m.find(e => e.key === key('feat-a')).occupancy, null, 'a branch lane keeps its mark');
+});
+
+// --- #223: a lane an agent works in has its tab, session or not --------------------------------------
+
+test('#223: a lane with no session that an agent works in is on the strip with its mark; it goes back to the menu when the agent leaves', async () => {
+  const claim = (name) => ({
+    agentId: `a-${name}`, agent: 'electron-pro', worktree: wt(name), also: [], fromBranch: 'develop', fromRoot: wt('dev'),
+    hostPid: 4242, hostStartedAt: '1', firstAt: 1_000_000_000 - 4 * 60000, lastAt: 1_000_000_000 - 1000, count: 3, wroteAt: 1_000_000_000 - 1000,
+  });
+  let claims = [claim('feat-b')];
+  const h = await opened({ occupancy: { claims: () => claims, known: () => true } });
+  assert.deepStrictEqual(stripKeys(h), [key('dev'), key('feat-b')], 'the builder\'s lane has its tab (#47), not only a menu row');
+  const tab = h.shell.snapshot().strip.find(e => e.key === key('feat-b'));
+  assert.deepStrictEqual(tab.occupancy.tags, ['EP']);
+  assert.strictEqual(tab.started, false, 'it is still a lane with no session of its own (drawn dim)');
+  assert.deepStrictEqual(menuKeys(h, 'notStarted'), [key('feat-a'), key('feat-c')]);
+  assert.deepStrictEqual(h.spawns, [key('dev')], 'an agent\'s claim never starts a session');
+  claims = [];
+  assert.deepStrictEqual(stripKeys(h), [key('dev')]);
+  assert.deepStrictEqual(menuKeys(h, 'notStarted'), [key('feat-a'), key('feat-b'), key('feat-c')]);
+});
+
+// PR #275 Dexter F1 (High): a lane on the strip only because an agent works there is not a tab the shell may pick by itself. A close
+// or Ctrl+Tab next to it never selects it, so it never spawns a session in the builder's worktree (the two-writers case #47 warns of).
+const builderClaim = (name, over = {}) => ({
+  agentId: `a-${name}`, agent: 'electron-pro', worktree: wt(name), also: [], fromBranch: 'develop', fromRoot: wt('dev'),
+  hostPid: 4242, hostStartedAt: '1', firstAt: 1_000_000_000 - 4 * 60000, lastAt: 1_000_000_000 - 1000, count: 3,
+  wroteAt: 1_000_000_000 - 1000, ...over,
+});
+
+test('Dexter F1: closing the selected lane next to a claim-only lane lands on develop, and starts no session in the claimed lane', async () => {
+  const claims = [builderClaim('feat-b')];
+  const h = await opened({ running: { 7701: wt('feat-a') }, occupancy: { claims: () => claims, known: () => true } });
+  await h.shell.select(key('feat-a'));
+  await flush();
+  assert.deepStrictEqual(stripKeys(h), [key('dev'), key('feat-a'), key('feat-b')], 'the setup: feat-b is on the strip by its claim alone');
+  const r = await h.shell.closeTab(key('feat-a'));
+  await flush();
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('dev'));
+  assert.ok(!h.spawns.includes(key('feat-b')), 'no session was started in the builder\'s worktree');
+});
+
+test('Dexter F1: Ctrl+Tab steps over a claim-only lane both ways, and starts no session there', async () => {
+  const claims = [builderClaim('feat-b')];
+  const h = await opened({ running: { 7701: wt('feat-a') }, occupancy: { claims: () => claims, known: () => true } });
+  await h.shell.select(key('feat-a'));
+  await flush();
+  await h.shell.next();
+  await flush();
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('dev'), 'from feat-a, past feat-b, wraps to develop');
+  await h.shell.previous();
+  await flush();
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-a'), 'and back, past feat-b again');
+  assert.ok(!h.spawns.includes(key('feat-b')));
+});
+
+test('Dexter F1: a click on the dim claim-only tab does what a click on its Lanes row did before: it selects and starts the lane', async () => {
+  const claims = [builderClaim('feat-b')];
+  const h = await opened({ occupancy: { claims: () => claims, known: () => true } });
+  await h.shell.select(key('feat-b'));
+  await flush();
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-b'));
+  assert.ok(h.spawns.includes(key('feat-b')), 'the person asked for it: same as a menu row click');
+});
+
+// PR #275 Dexter F2: #151 holds for the roster too: develop's page lists no visitor, though lane builders write their briefs into dev\.
+test('Dexter F2: develop\'s page is sent no visitors (#151), while a lane\'s page gets the builder that writes there', async () => {
+  const claims = [
+    builderClaim('dev', { agentId: 'brief', fromBranch: 'feat/a', fromRoot: wt('feat-a') }),
+    builderClaim('feat-a', { agentId: 'lane' }),
+  ];
+  const h = await opened({ running: { 7701: wt('feat-a') }, occupancy: { claims: () => claims, known: () => true } });
+  await h.shell.select(key('feat-a'));
+  await flush();
+  const pageOf = (name) => h.shell.snapshot().tabs.find(t => t.key === key(name)).view;
+  assert.deepStrictEqual(h.shell.occupancyFor(pageOf('dev')).writing, []);
+  assert.deepStrictEqual(h.shell.occupancyFor(pageOf('feat-a')).writing.map(c => c.agentId), ['lane']);
+  assert.strictEqual(h.shell.occupancyFor(pageOf('dev')).here.length, 1, 'the bar chip and the confirm still see it (unchanged)');
+});
+
+// PR #275 Dexter F4/F7: one rule for strip and roster: only an agent that WROTE in a lane puts that lane on the strip.
+test('Dexter F7: a reader, or an agent that only read a lane, never puts it on the strip', async () => {
+  const claims = [
+    builderClaim('feat-b', { role: 'reader', wroteAt: undefined }),
+    builderClaim('feat-c', { agentId: 'peek', wroteAt: undefined }),
+  ];
+  const h = await opened({ occupancy: { claims: () => claims, known: () => true } });
+  assert.deepStrictEqual(stripKeys(h), [key('dev')]);
+});
+
+test('Dexter F4: a builder that wrote in feat-b and then reads feat-c keeps feat-b on the strip, and feat-c stays a menu row', async () => {
+  const claims = [builderClaim('feat-c', { wroteAt: undefined, also: [wt('feat-b')], wroteIn: wt('feat-b'), wroteInAt: 1_000_000_000 - 5000 })];
+  const h = await opened({ occupancy: { claims: () => claims, known: () => true } });
+  assert.deepStrictEqual(stripKeys(h), [key('dev'), key('feat-b')]);
+  assert.deepStrictEqual(h.shell.snapshot().strip.find(e => e.key === key('feat-b')).occupancy.tags, ['EP']);
+});
+
+test('Dexter F7: a merged lane kept on disk stays a Merged row, whoever is in it', async () => {
+  const claims = [builderClaim('feat-b')];
+  const h = await opened({ markers: { [key('feat-b')]: 'feat/b' }, occupancy: { claims: () => claims, known: () => true } });
+  assert.ok(!stripKeys(h).includes(key('feat-b')), 'not a strip tab');
+  assert.ok(menuKeys(h, 'merged').includes(key('feat-b')), 'still the Merged row it was');
 });
 
 // --- the probe driver's two new commands (verify/probe-tab-strip-lanes.js) -------------------------

@@ -11,12 +11,13 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
-const JS = strip(fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8').replace(/\r\n/g, '\n'));   // a CRLF checkout reads the same
+const JS = strip(rendererSource());   // a CRLF checkout reads the same
 
 function fnBody(name) {
   const start = JS.indexOf(`function ${name}(`);
@@ -448,8 +449,9 @@ test('PR #159 Miguel I1: the rail button press follows peekFocus -- popover on o
 
 test('PR #159 Dexter 6: an operation on the placement is built on the layout AFTER a pending key burst is saved, so a push that arrived in the burst survives', () => {
   assert.match(JS, /function settledLayout\(\) \{ if \(flushKeyBurst\) flushKeyBurst\(\); return placementLayout\(\); \}/);
-  assert.doesNotMatch(JS, /DTm\.(dock|hide|show)\(placementLayout\(\)/, 'a dock / hide / show built on the drawn layout would carry a stale whole into the save');
-  assert.strictEqual([...JS.matchAll(/DTm\.(dock|hide|show)\(settledLayout\(\)/g)].length, 11, 'every operation site');
+  const withProbe = JS + strip(dockProbeSource());   // the probe driver's moves are operation sites too
+  assert.doesNotMatch(withProbe, /DTm\.(dock|hide|show)\(placementLayout\(\)/, 'a dock / hide / show built on the drawn layout would carry a stale whole into the save');
+  assert.strictEqual([...withProbe.matchAll(/DTm\.(dock|hide|show)\(settledLayout\(\)/g)].length, 11, 'every operation site');
   assert.match(JS, /box\.addEventListener\('change', \(\) => \{\n\s+const l = settledLayout\(\);/, 'the layout menu\'s ticks too');
 });
 
@@ -544,5 +546,14 @@ test('PR #189 Miguel 2: pushed layouts and this tab\'s own override are read the
 });
 
 test('PR #189 Miguel 5: no probe action drives a popover tab any more (the popover shows one tab)', () => {
-  assert.doesNotMatch(JS, /case 'peekTabClick'/);
+  assert.doesNotMatch(strip(dockProbeSource()), /case 'peekTabClick'/);
+});
+
+test('the probe driver lives in app/dock-probe.js: loaded before renderer.js, installed by it only on a ?probe=1 page', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
+  const at = (f) => html.indexOf(`<script src="./${f}"></script>`);
+  assert.ok(at('dock-probe.js') !== -1 && at('dock-probe.js') < at('renderer.js'), 'dock-probe.js loads before renderer.js');
+  assert.match(JS, /^if \(new URLSearchParams\(location\.search\)\.get\('probe'\) === '1'\) window\.dockProbe\.install\(\);$/m);
+  assert.doesNotMatch(JS, /window\.__dockProbe = /, 'the driver is defined in dock-probe.js only');
+  assert.match(strip(dockProbeSource()), /^function install\(\) \{\n  const rectOf = /m, 'install() defines the driver; nothing runs at load');
 });

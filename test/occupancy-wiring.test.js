@@ -8,6 +8,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -18,7 +19,8 @@ const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\
 const read = (f) => fs.readFileSync(path.join(APP, f), 'utf8');
 const MAIN = strip(mainProcessSource());
 const PRELOAD = strip(read('preload.js'));
-const RENDERER = strip(read('renderer.js'));
+const RENDERER = strip(rendererSource());
+const PROBE = strip(dockProbeSource());   // the ?probe=1 driver renderer.js installs
 const HTML = read('renderer.html');
 
 // --- main.js -------------------------------------------------------------------------------------
@@ -71,7 +73,8 @@ test('main runs the transcript scanner over the project\'s worktrees, into the S
   assert.match(block, /dir: occupancyDir\(STATE_ROOT\)/);
   assert.match(block, /ownPid: process\.pid/);
   assert.match(block, /ownStartedAt: ownStartTime/);
-  assert.match(MAIN, /const ownStartTime = createSelfStartTime\(\);/);
+  // fix/owner-proof: still ONE cached self-start for the whole process; it gets the one retry on the longer budget
+  assert.match(MAIN, /const ownStartTime = createSelfStartTime\(\{ retryExec: procRetryExec \}\);/);
 });
 
 test('the scanner leaves an agent to the producer the readers already show (the live claims of the service)', () => {
@@ -218,11 +221,39 @@ test('a worktree page reports nothing new to the shell: the turn it already send
 // (That the driver may call them, by name only, is pinned in test/tab-shell.test.js: it loads app/tab-shell.js,
 // which Stryker mutates, and this file is not in Stryker's command.)
 test('each of the probe\'s page actions exists on the ?probe=1 page, and a probe keystroke goes through xterm\'s own input path', () => {
-  for (const a of ['occState', 'occKey', 'occClick', 'occTurn', 'barState', 'barScroll', 'barClick', 'barLook']) assert.match(RENDERER, new RegExp(`case '${a}'`), a);
-  assert.match(RENDERER, /term\.input\(a\.data, true\)/);
+  for (const a of ['occState', 'occKey', 'occClick', 'occTurn', 'barState', 'barScroll', 'barClick', 'barLook']) assert.match(PROBE, new RegExp(`case '${a}'`), a);
+  assert.match(PROBE, /term\.input\(a\.data, true\)/);
 });
 
 test('the driver\'s state reads the strip\'s occupancy as painted', () => {
   assert.match(MAIN, /stripOccupancy/);
   assert.match(MAIN, /classList\.contains\('occupied'\)/);
+});
+
+// --- #205: another session's agents working in this lane are on this lane's roster ----------------------------
+// The behaviour is tested where it lives: test/occupancy-display.test.js (visitorCards, rosterLead), test/roster-visitors.test.js
+// (jsdom: the markup, the keys, focus across a repaint) and verify/probe-worktree-occupancy.js (a real window). This pins only
+// that the page calls those pieces, and not a hand-rolled copy of them.
+
+test('#205: the page builds the visitors, the lead line and the roster keys from the display modules', () => {
+  // the writers counted for this lane (viewPayload `writing`, PR #275 Dexter F4/F7), not every claim in the folder
+  assert.match(RENDERER, /window\.occupancyDisplay\.visitorCards\(occupancy\.writing, /);
+  assert.match(RENDERER, /occupancy\.writing = Array\.isArray\(p\.writing\) \? p\.writing : \[\];/);
+  assert.match(RENDERER, /query: rosterQuery, matches: rosterMatches/);
+  assert.match(RENDERER, /window\.occupancyDisplay\.visitorsHtml\(visitorsShown, escapeHtml\)/);
+  assert.match(RENDERER, /window\.occupancyDisplay\.rosterLead\(/);
+  assert.match(RENDERER, /const keyOf = window\.agentStateDisplay\.rosterKeyOf;/);
+  assert.match(RENDERER, /closest\('\.agent-where, \.agent-visitor-jump'\)/);
+  assert.match(HTML, /\.agent-visitor \{/);
+});
+
+// PR #275 Dexter F6: a visitor's "N min" moves on while the lane's own session is idle: the roster repaints every 60 s while a
+// visitor is listed (the per-card keys keep a focused Jump in place, test/roster-visitors.test.js).
+test('#205: a 60 s roster repaint runs while visitors are listed, and only then', () => {
+  assert.match(RENDERER, /setInterval\(\(\) => \{ if \(occupancy\.writing\.length > 0\) renderRoster\(\); \}, 60_000\);/);
+});
+
+test('#205: the probe reads the visitor cards as painted, and can press a visitor\'s Jump', () => {
+  assert.match(PROBE, /visitors: occStateVisitors\(\)/);
+  assert.match(PROBE, /visitorJump: document\.querySelector\('\.agent-visitor-jump'\)/);
 });

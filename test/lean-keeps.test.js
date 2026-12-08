@@ -4,6 +4,7 @@
  * live while a /bedtime night runs. Every other panel is unmounted exactly as before.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -34,7 +35,7 @@ test('leanShown: only a real true is lean (absence is not lean)', () => {
 });
 
 test('renderLayout takes its shown set from leanShown, so Schedules stays mounted under lean', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const src = rendererSource();
   assert.match(src, /const now = leanDisplay\.leanShown\(plan\.shown, leanOn\)/);
 });
 
@@ -65,7 +66,7 @@ test('the terminal fills the page under lean only while no kept box is drawn; wi
 });
 
 test('applyBoxes is handed LEAN_KEEPS by the renderer, so the mark has one source', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const src = rendererSource();
   assert.match(src, /window\.dockTreeView\.applyBoxes\(plan, document, leanDisplay\.LEAN_KEEPS\)/);
 });
 

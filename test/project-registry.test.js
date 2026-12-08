@@ -111,3 +111,52 @@ test('closing a window that is no longer registered does nothing', () => {
 });
 
 // (the "requires no Electron" source assertion lives in test/source-contracts.test.js: this file is in the mutation command)
+
+test('PR 3: touch(pw) / lastUsed(): the window used last (the tray\'s click with no cue, the parent of the quit and Stop questions)', () => {
+  const { createProjectRegistry } = require('../app/project-registry');
+  const r = createProjectRegistry();
+  const a = { root: 'C:\a', dispose() {} };
+  const b = { root: 'C:\b', dispose() {} };
+  assert.strictEqual(r.lastUsed(), null);
+  r.add(a);
+  assert.strictEqual(r.lastUsed(), a, 'before any touch: the first window');
+  r.add(b);
+  r.touch(b);
+  assert.strictEqual(r.lastUsed(), b);
+  r.touch(a);
+  assert.strictEqual(r.lastUsed(), a);
+  r.touch({ root: 'C:\stranger' });
+  assert.strictEqual(r.lastUsed(), a, 'a window that is not registered is not used');
+  r.closed(a);
+  assert.strictEqual(r.lastUsed(), b, 'a closed window is never the one used last');
+  r.remove(b);
+  assert.strictEqual(r.lastUsed(), null);
+});
+
+test('Jiandu Home: with another window staying (Home), the LAST project window is removed and disposed too', () => {
+  const r = createProjectRegistry();
+  const a = fakeWindow('A');
+  r.add(a);
+  assert.strictEqual(r.closed(a, { othersStay: true }), true);
+  assert.strictEqual(r.size(), 0);
+  assert.strictEqual(a.disposed, 1);
+  const b = fakeWindow('B');
+  r.add(b);
+  assert.strictEqual(r.closed(b, { othersStay: 'yes' }), false, 'only a real true');
+  assert.strictEqual(r.size(), 1);
+});
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivor 1) -----------------------------------------------------------------------------------
+
+test('#231 survivor 1: closed() refuses a window that is not the registered one for its root', () => {
+  const reg = createProjectRegistry();
+  const a = fakeWindow('r1');
+  const b = fakeWindow('r2');
+  reg.add(a); reg.add(b);
+  const a2 = fakeWindow('r1');
+  assert.strictEqual(reg.closed(a2), false);
+  assert.strictEqual(reg.get('r1'), a);
+  assert.strictEqual(a2.disposed, 0, 'the stranger is not disposed');
+  assert.strictEqual(a.disposed, 0);
+  assert.strictEqual(reg.size(), 2);
+});

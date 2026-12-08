@@ -2,17 +2,23 @@
 /**
  * claude-custom :: Electron main  -- the app-wide half of the tab shell
  *
- * One Electron process, any number of project windows (single-instance PR 2; one launch is still one process, the app lock is PR 3).
+ * One Electron process per install, any number of project windows. A launch first runs the APP LOCK
+ * (host/app-claim.js over `<state>\app.json` and the app pipe; on/off and where is host/app-lock-config.js, NOT Electron's
+ * requestSingleInstanceLock, which is per user-data folder and would hand a test build's launch to the daily app): a running Jiandu of this
+ * install gets the folder and this launch ends; else this process becomes it. Every open (that handoff, the tray, the ▾ menu, the probe
+ * driver, a crash restore) is openProject (app/open-project.js) behind one queue (app/open-queue.js). Every window holds its own one-window
+ * claim on the process's ONE routed window pipe (host/window-router.js). One tray speaks for every window; quit asks once for every
+ * window's unsaved text (app/quit-gate.js); the crash-restore record is host/open-windows.js.
  * Everything that belongs to ONE project's window (its BrowserWindow, tab shell, marks, occupancy, views, dev servers, focus and cue
  * state, the one-window claim, the launch folder's MODE) lives in app/project-window.js, made by createProjectWindow() and started by
  * its own start(); the tabs/single modes are described there. app/project-registry.js is the registry of the windows.
  *
  * This file keeps what is app-wide and what must be registered once per process: every ipcMain handler (each reaches a window
  * through stripOwner(e) / viewOwner(sender) / registry.panelOwner(sender), or a per-window unit or record found the same way, never by
- * naming "the" window), the UI store, the tray (it speaks for the first window), the Resources service and sampler (over every window),
+ * naming "the" window), the UI store, the tray (it sums and lists every window), the Resources service and sampler (over every window),
  * the per-project records (secrets, layout: app/project-records.js) and units (lean, indexing overlay), startProject (open a project in
  * this process), the launch order in whenReady and the quit handlers. The decisions themselves are pure and tested elsewhere
- * (host/tab-lifecycle.js, app/tab-model.js, app/tab-shell.js).
+ * (host/tab-lifecycle.js, app/tab-model.js, app/tab-shell.js). The headless-verification code is app/main-probes.js.
  */
 
 const { app, BrowserWindow, WebContentsView, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, safeStorage, session, shell, powerMonitor, webContents } = require('electron');
@@ -23,17 +29,23 @@ const { createPushers } = require('./push-targets');
 const { createBusyGate } = require('./busy-gate');
 const { createSeenGate } = require('./seen-gate');
 const { createAppApi, startProbeServer } = require('./probe-driver');
+// The headless-verification code: the screenshot capture, the vault probe, Jiandu Home's probe reach.
+const { capture, stripFileFor, startVaultProbe, homeProbeApi } = require('./main-probes');
 const { createProjectLifecycle } = require('./project-lifecycle');
-const { anyWindowHidden } = require('./tray-model');
-const { createProjectRecords } = require('./project-records');
+const { anyWindowHidden, needsYouKeys, windowlessItems, hidesOnClose, startsHidden } = require('./tray-model');
+const { createHomeWindow } = require('./home-window');
+const { createHomeController, windowFacts, sessionFacts } = require('./home-controller');
+const { createWorktreeCleanup, cleanupProjects, cleanupSessions, sessionTabsOf, recentsForIdle, cleanupFence, keepOnly } = require('./worktree-cleanup');
+const { IDLE_SPIKE_MS } = require('./worktree-cleanup-model');
+const { listProjectWorktrees, readWorktreeFacts, strictKeyOf } = require('../host/worktree-facts');
+const { createOps, scriptsDir } = require('../host/worktree-ops');
+const { createProjectRecords, secretsMaker, layoutStoreMaker } = require('./project-records');
 const { armQuitWatchdog } = require('./quit-watchdog');
 const { createQuitLog, wireQuitLog, markWillQuitEnd } = require('./quit-log');
 // BACKLOG #74 A: the quit's timeline, only when CLAUDE_CUSTOM_QUIT_LOG names a file (verify/probe-quit-linger.js); a no-op otherwise.
 const QUIT_LOG_FILE = process.env.CLAUDE_CUSTOM_QUIT_LOG || null;
 const quitMark = createQuitLog(QUIT_LOG_FILE);
 if (QUIT_LOG_FILE) wireQuitLog(app, quitMark);
-const { createVault } = require('./secret-vault');
-const { createSecretService } = require('./secret-service');
 const { registerClipboardHandlers } = require('./clipboard-bridge');
 const { registerFavouriteHandlers } = require('./favourites-bridge');
 const { registerAvatarHandlers, watchImagesEnabled, AVATAR_KEY } = require('./avatar-bridge');
@@ -49,9 +61,7 @@ const path = require('path');
 const { projectLabel } = require('../host/project-path');
 
 const { readIdentity, defaultIsAlive } = require('../host/host-identity');
-const { lookDir, lookDirState, ensureLookDir } = require('../host/style');
-const { createProjectLayoutStore } = require('./project-layout-store');
-const { startTimes, createSelfStartTime, isAlive: isPidAlive } = require('../host/proc-start');
+const { startTimes, patientStartTimes, createSelfStartTime, retryExec: procRetryExec, isAlive: isPidAlive } = require('../host/proc-start');
 const { readOpenPrs, parseOpenPrs } = require('../host/open-prs');
 const { readSeams, fixtureReader } = require('../host/probe-seams');
 const { sanitizeDim } = require('../host/look');
@@ -70,7 +80,21 @@ const { createRepoActions } = require('./repo-actions');
 // readlink come first, so a symlink to a share is refused before stat follows it.
 const fileFs = { lstat: (p) => fs.promises.lstat(p), readlink: (p) => fs.promises.readlink(p),
   stat: (p) => fs.promises.stat(p), realpath: (p) => fs.promises.realpath(p) };
-const { projectOf, samePath } = require('../host/project-layout');
+const { projectOf, samePath, isInside, normPath } = require('../host/project-layout');
+const windowFocus = require('../host/window-focus');
+const { createWindowRouter } = require('../host/window-router');
+// The app lock (single-instance PR 3): one Jiandu process per install, a second launch hands its folder here.
+const { appLockConfig } = require('../host/app-lock-config');
+const { createAppClaim, ENV_NAMES: LAUNCH_ENV_NAMES } = require('../host/app-claim');
+const { createOpenQueue } = require('./open-queue');
+const { createOpenProject } = require('./open-project');
+const { createQuitGate, questionText } = require('./quit-gate');
+const { createAppLifecycle } = require('./app-lifecycle');
+// The tray's one list of sessions with no window, over every window's tabs (appBackgroundModel).
+const { menuModel } = require('./background-menu');
+const { restoreDecision, createOpenWindowsWriter, readRecord } = require('../host/open-windows');
+const appOwner = require('../host/app-owner');
+const { proveOwner } = require('../host/owner-file');
 // The repo browser's two main-only actions (#45): Show in Explorer, and the drag-out. Both re-run the path
 // guard against the asking tab's own worktree, and neither ever opens or runs a file (app/repo-actions.js).
 // The drag icon is a small accent-coloured square: startDrag wants a non-empty image, and a real file icon
@@ -88,7 +112,7 @@ const repoActions = createRepoActions({
     return repoDragIcon;
   },
 });
-const { listBackgroundHosts, installsBeside, identitiesIn } = require('../host/background-hosts');
+const { listBackgroundHosts, installsBeside, identitiesIn, withoutHost } = require('../host/background-hosts');
 // The Resources panel (#63): one sampler in this process, its policy and payloads in app/resources-service.js.
 const { createExec: createPowerShellExec, scriptFor: resourceScriptFor } = require('../host/resource-sampler');
 // BACKLOG #100 c: ONE sampler for every window of this machine (host/shared-poller.js), one persistent PowerShell, and sampling only
@@ -112,10 +136,15 @@ const os = require('os');
 const taskLogsRoot = path.join(require('os').tmpdir(), 'claude');
 const { createResourcesService, parseWarnAt } = require('./resources-service');
 const { createChipStore, watchChip, KEY: CHIP_KEY } = require('../host/chip-store');
+const { createHomeRecord } = require('./home-record');
+const { createHomePaths } = require('./home-paths');
 const { createScoreStore } = require('../host/game-scores');
-const { listDeps } = require('../host/stop-deps');
+const { listDeps, hostStopDeps } = require('../host/stop-deps');
+const { stopHost } = require('../host/stop-holder');
+const { createHomeActions } = require('./home-actions');
 // The tray icon (BACKLOG #119 A8): the needs-you count, show/hide, start minimised, minimise on close.
 const { createTrayController } = require('./tray-controller');
+const { createSharedRead } = require('../host/shared-read');
 const { renderTrayIcon } = require('./tray-icon');
 const { readTraySettings, writeTraySetting, registerTrayHandlers } = require('./tray-settings');
 // The indexing assistant (#66): a field in the strip; Enter appends the note verbatim to the selected project's backlog
@@ -138,15 +167,17 @@ const usageCounters = createUsageCounters({ store: uiStore, off: countingOff(pro
 const UI_KEY = 'look-global';
 const resourceChip = createChipStore(uiStore);
 const gameScores = createScoreStore(uiStore);   // #41: the wait games' bests, install-wide
+// Jiandu Home (documentation/DESIGN_PROJECT_HUB.md): the projects Jiandu opened, the pins and the removed set, install-wide.
+// Its disk facts per path are cached (app/home-paths.js, PR #263 Miguel Y2): a Home sync on main never stats a path it already placed,
+// and never a UNC or \\?\ path at all. Cleared when the controller's source lists change.
+const homePaths = createHomePaths({ projectOf, exists: (p) => fs.existsSync(p) });
+const homeRecord = createHomeRecord({ store: uiStore, projectOf: homePaths.projectOf, log: (l) => console.log(l) });
 const readDim = () => sanitizeDim((uiStore.read(UI_KEY, {}) || {}).unfocusedDim);
 
-// An explicit CLAUDE_CUSTOM_PORT is honoured exactly and never stepped: someone
-// who names a port means that port, and quietly moving them to another one would
-// be the same class of silent substitution this whole change removes.
-// PARSED STRICTLY. Dexter F10: `Number(x) || null` turns CLAUDE_CUSTOM_PORT=7742x
-// into NaN into null, and the port is then DERIVED with no message -- which is
-// the silent substitution the comment above says this whole change removes.
-// `=0` was swallowed the same way and `=0x1e1a` was accepted as 7706.
+// An explicit CLAUDE_CUSTOM_PORT is honoured exactly and never stepped: someone who names a port means that port, and quietly
+// moving them to another one is a silent substitution.
+// PARSED STRICTLY: anything but a whole number in 1-65535 (`7742x`, `0`, `0x1e1a`) is refused with a message, never read as
+// "no port" and then derived.
 function explicitPort() {
   const raw = process.env.CLAUDE_CUSTOM_PORT;
   if (raw === undefined || raw === '') return null;
@@ -164,6 +195,10 @@ const EXPLICIT_PORT = explicitPort();
 // What this launch's folder makes of itself (the project, its mode, its state root) is worked out by the project window
 // (app/project-window.js), made below once the app-wide constants it is handed exist.
 const LAUNCH_CWD = process.env.CLAUDE_CUSTOM_CWD || process.cwd();
+// `claude-custom --home` (host/launch-target.js homeEnv): open Jiandu Home and no project. Read once and REMOVED, so no host or window
+// started from here inherits it.
+const HOME_LAUNCH = process.env.CLAUDE_CUSTOM_HOME === '1';
+delete process.env.CLAUDE_CUSTOM_HOME;
 const STRIP_HEIGHT = 34;
 const POLL_MS = 3000;
 const PROBE_PORT = Number(process.env.CLAUDE_CUSTOM_TABS_PROBE) || 0;
@@ -285,6 +320,8 @@ function viewOwner(sender) { return registry.viewOwner(sender); }
 function forEachProject(fn) { registry.forEach(fn); }
 const fromStrip = (event) => stripOwner(event) !== null;
 const isTabView = (sender) => viewOwner(sender) !== null;
+// Which tab sent this, or null. The isTabView gate comes first and stays: it is the trust boundary (test/tab-ipc-trust.test.js).
+const tabOf = (sender) => (isTabView(sender) ? viewOwner(sender).tabShell.tabForSender(sender) : null);
 // Holds each OS toast until it's clicked or closed, so its click can't be lost to garbage collection (#145).
 const toasts = createToastHolder({
   Notification,
@@ -376,103 +413,196 @@ function listBackground() {
 }
 
 // --- the tray icon (BACKLOG #119 A8) ----------------------------------------------------------------------------------
-// One per window process (each project window is its own Electron main). The rules are app/tray-model.js, the pixels
-// app/tray-icon.js, the effects app/tray-controller.js; this hands them the real Electron and the shell.
-// The window the tray speaks for: the first one open (the launch window while it is). PR 3 sums and lists every window.
-const trayWindow = () => registry.first();
+// ONE tray for the process (single-instance PR 3, design §6 option A): it sums and lists every window. The rules are app/tray-model.js,
+// the pixels app/tray-icon.js, the effects app/tray-controller.js; this hands them the real Electron, the registry and the shell.
+// The sessions with no window: ONE list for the process, with the tab ports of every window (a tab of any window is not "windowless").
+// fix/tray-menu-speed: the list costs two powershell.exe runs in sequence (7.7-9.2 s measured on Raider, 2026-11-28; #240 adds a third, in
+// parallel with the second, only while a live pid's start is unreadable), so it is read ONCE for the
+// process (host/shared-read.js): the tray and Home's cards share a read in flight, and the tray's menu opens from the last one that landed.
+const sharedBackground = createSharedRead({ read: () => listBackground() });
+// `opts`: { fresh: true } for an ask made after a Stop, so it never gets a read that started before it (PR #267 Dexter 1, Miguel Y1).
+async function appBackgroundModel(opts) { return backgroundModelOf(await sharedBackground.refresh(opts)); }
+// The kept read's list as a model with this moment's tab ports, when it landed and whether the last read failed (the tray's age limit
+// reads them: PR #267 Miguel Y2), or null when none has landed.
+function lastBackgroundModel() { const l = sharedBackground.latest(); return l ? { model: backgroundModelOf(l.value), at: l.at, failed: l.failed } : null; }
+// The same model on a list already read (Jiandu Home's Stop reads the list itself, to keep its `verified`: PR #265 Dexter R2-1).
+function backgroundModelOf(list) {
+  const tabsByPort = new Map();
+  registry.forEach((p) => { if (p.tabShell) for (const t of p.tabShell.snapshot().tabs) if (Number.isInteger(t.port)) tabsByPort.set(t.port, t.key); });
+  return menuModel(list, { now: Date.now(), tabsByPort, projectRoot: null });
+}
 function startTray() {
   if (!TRAY_ON) return;
-  const anyWindow = () => trayWindow() || launchWindow;     // before the first window exists the tray still has a project to name
   trayController = createTrayController({
     Tray, Menu, nativeImage, renderIcon: renderTrayIcon,
     getSettings: () => readTraySettings(uiStore),
-    tabs: () => { const w = trayWindow(); return w && w.tabShell ? w.tabShell.snapshot().tabs : []; },
-    windowLabel: () => anyWindow().label,
+    windows: () => registry.list().map((p) => ({ root: p.root, label: p.label, tabs: p.tabShell ? p.tabShell.snapshot().tabs : [] })),
+    lastUsed: () => { const w = registry.lastUsed(); return w ? w.root : null; },
     // ANY window hidden: hideAll / showAll act on every window, so the menu must offer "Show all" while one of them is hidden (PR #256 Dexter 6)
-    isHidden: () => anyWindowHidden(registry.list().map((p) => p.win)),
-    background: () => { const w = trayWindow(); return w ? w.backgroundModel() : Promise.resolve(null); },
+    // Jiandu Home counts as a window here (PR #263 Dexter 7; an open question, the default built): Show all / Hide all act on it too
+    isHidden: () => anyWindowHidden([...registry.list().map((p) => p.win), ...(homeWindow.isOpen() ? [homeWindow.win()] : [])]),
+    background: () => appBackgroundModel(),
+    lastBackground: () => lastBackgroundModel(),
+    // a Stop from the menu ended that session: drop its row from the kept list (and from a read that started before the stop), then
+    // read again, fresh (PR #267 Dexter 2: "the row is gone from the next list")
+    backgroundStopped: (row) => { sharedBackground.forget((list) => withoutHost(list, row)); sharedBackground.refresh({ fresh: true }).catch(() => {}); },
     now: () => Date.now(),
     log: (...a) => console.log(...a),
     actions: {
-      focusWindow: () => { const w = trayWindow(); if (w) w.focusWindow(); },
-      selectTab: key => { const w = trayWindow(); if (w && w.tabShell) w.tabShell.select(key); },
-      openBackground: o => { const w = trayWindow(); return w ? w.backgroundActions.open(o) : undefined; },
-      // The same Stop as the ▾ menu: it asks first, every time. Its question needs a visible window to sit on.
-      stopBackground: (row) => { const w = trayWindow(); if (!w) return; w.focusWindow(); w.backgroundActions.stop(row).catch(() => {}); },
-      hideAll: () => registry.forEach((p) => { const w = p.win; if (w && !w.isDestroyed()) w.hide(); }),
-      showAll: () => registry.forEach((p) => p.focusWindow()),
+      // Jiandu Home: the menu's Home row, and a left click with no project window to go to
+      showHome: () => showHome(),
+      // A row, or a left click: that window, and the tab waiting in it when there is one.
+      focusWindow: (root, key) => { const w = registry.get(root); if (!w) return; if (key && w.tabShell) w.tabShell.select(key); w.focusWindow(); },
+      // Open on a session with no window: a window here, in this process (DESIGN_TABS_SESSIONS.md 3.4; never an attach-only process).
+      openBackground: (o) => (o && typeof o.cwd === 'string' ? openProject({ cwd: o.cwd, port: o.port, show: 'shown' }) : undefined),
+      // The same Stop as the ▾ menu: it asks first, every time. Its question sits on the session's project window when that is open, else on
+      // the window used last, shown first. It hands back the outcome ({ outcome }, or null): the tray drops a row whose session ended.
+      stopBackground: (row) => {
+        const p = row && typeof row.cwd === 'string' ? projectOf(row.cwd) : null;
+        const w = (p && registry.get(p.root)) || registry.lastUsed();
+        if (!w) return null;
+        w.focusWindow();
+        return w.backgroundActions.stop(row).catch(() => null);
+      },
+      hideAll: () => { registry.forEach((p) => { const w = p.win; if (w && !w.isDestroyed()) w.hide(); }); const h = homeWindow.win(); if (h) h.hide(); },
+      // Home first, so a project window ends in front
+      showAll: () => { if (homeWindow.isOpen()) homeWindow.show(); registry.forEach((p) => p.focusWindow()); },
       setStartMinimised: on => { writeTraySetting(uiStore, 'startMinimised', on === true); },
       // Unsaved reader text asks Save / Discard / Cancel on the window, so that window has to be visible to be answered.
-      quit: () => { const dirty = registry.list().find((p) => p.readerUnsaved.all().length > 0); if (dirty) dirty.focusWindow(); app.quit(); },
+      // The one quit question (app/quit-gate.js, before-quit) sits on a dirty window, shown first: the tray only asks to quit.
+      quit: () => app.quit(),
     },
   });
   trayController.sync();
 }
 
-
-  // The secret store lives HERE, in main. Not in the host: the host owns the
-  // pty, so keeping secrets out of it means no wiring mistake can put one into
-  // the session. Not in the renderer: the window would then hold the file and
-  // every value in it.
-function makeProjectSecrets(p) {
-  const { stateRoot: STATE_ROOT, root: PROJECT_ROOT, launchCwd: LAUNCH_CWD } = p;
-  return createSecretService({
-    // The project's STATE root: secrets are scoped to the project (every tab
-    // shares them) unless explicitly shared; the vault file itself is
-    // per-INSTALL, which is why the scope has to be enforced rather than implied
-    // by where the file lives. NEW entries go under it.
-    project: STATE_ROOT,
-    // ...and entries saved earlier stay visible: under the project root (the
-    // container path, before the 2026-09-28 layout move) or the folder this
-    // window was launched on. Visibility only; `add` still gets ONE path.
-    scopes: [PROJECT_ROOT, LAUNCH_CWD].filter((p) => !samePath(p, STATE_ROOT)),
-    // DELIBERATELY NOT WRAPPED IN try/catch, and that rests on an invariant:
-    // `createVault` CONSTRUCTS FOR ANY BYTES ON DISK, reporting the vault as
-    // healthy or damaged rather than throwing.
-    //
-    // Miguel asked for this line, and the history is why. When `load()` threw on
-    // a malformed lock record, this call took the whole window down with it --
-    // no panel, no damage message, no melt button (Dexter G3). Wrapping it here
-    // would have been worse: a window whose vault panel is silently dead is the
-    // class this repo has already paid for four times (careerDisplay,
-    // quotaDisplay, isPanelToggle, `.vault-row`). So the throw was removed
-    // instead of the crash being caught.
-    //
-    // The invariant is pinned as a RULE, not by example, in
-    // test/vault-damaged-path.test.js -- eighteen adversarial byte shapes
-    // including a UTF-8 BOM. If you add a throw to `load()`, that test fails and
-    // this comment is what it means.
-    vault: createVault({
-      file: path.join(__dirname, '..', '.harness', 'secrets.enc'),
-      crypto: safeStorage,
-    }),
-    clipboard: {
-      writeText: (t) => clipboard.writeText(t),
-      readText: () => clipboard.readText(),
-      clear: () => clipboard.writeText(''),
+// --- Jiandu Home (documentation/DESIGN_PROJECT_HUB.md; plan documentation/PLAN_PROJECT_HUB.md H-PR2) -------------------------------
+// ONE Home window per process (app/home-window.js), its logic app/home-controller.js (no Electron), its cards app/home-model.js. Home is
+// not a project window: the registry never holds it, Electron's window-all-closed counts it (H5), and while it is open the last project
+// window is dropped like any other (the lifecycle's othersStay) and the process stays (the app lifecycle's homeOpen).
+const HOME_RECENTS = 50;              // the brief's default: how many Claude Code projects Home reads
+const homeWindow = createHomeWindow({
+  BrowserWindow, screen: require('electron').screen, store: uiStore,
+  preload: path.join(__dirname, 'preload-home.js'), page: path.join(__dirname, 'home.html'), forProbe,
+  hidesOnClose: () => hidesOnClose({ settings: readTraySettings(uiStore), trayExists: !!trayController && trayController.state().exists, quitting }),
+  onChanged: () => windowsChanged(),
+  // the project window's session-end rule (sessionEnded below): quitting, so a hidden Home closes, and the record clean (PR #263 Dexter 2)
+  onSessionEnd: () => { quitting = true; markRecordClean(); },
+  // a Home closed for good forgets its filter: the next Home starts with every card and an empty box (PR #263 Dexter 1)
+  onClosed: () => homeController.closed(),
+  log: (l) => console.log(l),
+});
+// The sessions with no window, as host rows: ONE read for the cards' counts and for Stop's choice (app/home-actions.js selectRows).
+// O1: the same read's every running host too (with a window or not), so a card held after its window closed knows when its sessions
+// ended; and what the read is unsure of, so an OS timeout changes no card's place (app/home-controller.js sessionFacts, PR #269
+// Dexter 1). On the process's ONE shared read (host/shared-read.js, PR #267): `opts.fresh`, a read that starts after this ask.
+async function homeSessionRows(opts) { return sessionFacts(await sharedBackground.refresh(opts), backgroundModelOf, windowlessItems); }
+const homeActions = createHomeActions({
+  // the raw list (with `verified`), then the same menu model and windowless filter the cards count through
+  readList: () => listBackground(),
+  itemsOf: (list) => backgroundModelOf(list).items,
+  windowlessOf: (items) => windowlessItems({ items }),
+  stopHost: (row) => stopHost({ row }, hostStopDeps()),
+  projectOf: homePaths.projectOf, keyOf: normPath,
+  // a session the Stop ended leaves the tray's kept list too, and any read that started before the Stop (PR #267)
+  ended: (row) => sharedBackground.forget((list) => withoutHost(list, row)),
+  openProject: (o) => openProject(o),
+  registry,
+  log: (l) => console.log(l),
+});
+// W-PR2 (documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md W1-W5): finished worktrees leave the disk by themselves, blocked ones are listed
+// on their card, idle spikes are offered Remove / Keep (app/worktree-cleanup.js; its model app/worktree-cleanup-model.js). It refers
+// to homeController only inside callbacks, so either may be made first.
+const cleanupOps = createOps({ dir: scriptsDir(process.env) });
+const CLEANUP_KEY = 'homeCleanup';
+const worktreeCleanup = createWorktreeCleanup({
+  projects: () => cleanupProjects(homeRecord.readFresh(), homePaths.projectOf, normPath),
+  list: (container) => listProjectWorktrees(container),
+  facts: (row, dev) => readWorktreeFacts({ path: row.path, branch: row.branch, dev }),
+  sessions: async () => cleanupSessions(await sharedBackground.refresh({ fresh: true }).catch(() => null), sessionTabsOf(registry.list().map((p) => (p.tabShell ? p.tabShell.snapshot() : null)))),
+  recents: () => recentsForIdle(homeController.recentsNow(), HOME_RECENTS, Date.now(), IDLE_SPIKE_MS),
+  keep: () => { const v = uiStore.read(CLEANUP_KEY, {}); return v && typeof v.keptSpikes === 'object' && v.keptSpikes ? v.keptSpikes : {}; },
+  setKeep: (k, at) => uiStore.update(CLEANUP_KEY, {}, (prev) => {
+    const p = prev && typeof prev === 'object' ? prev : {};
+    return { ...p, keptSpikes: { ...(p.keptSpikes && typeof p.keptSpikes === 'object' ? p.keptSpikes : {}), [k]: at } };
+  }),
+  remove: (p, o) => cleanupOps.remove({ path: p, precheck: o && o.precheck }),
+  removeSpike: (o) => cleanupOps.removeSpike({ path: o.path, branch: o.branch, precheck: o.precheck }),
+  // the kept spikes are trimmed to those that still exist (PR #270 Miguel G5)
+  // the folders that hold the running app are never removed (PR #270 Dexter N3)
+  ownFolders: () => [app.getAppPath(), __dirname, path.dirname(process.execPath)],
+  pruneKeep: (keys, containers) => uiStore.update(CLEANUP_KEY, {}, (prev) => ({ ...(prev && typeof prev === 'object' ? prev : {}), keptSpikes: keepOnly(prev && prev.keptSpikes, keys, containers) })),
+  // a run with ANY probe or headless switch may clean nothing outside the temp folder: never one of Ricardo's real worktrees
+  // (app/worktree-cleanup.js cleanupFence, PR #270 Dexter 12)
+  allowed: cleanupFence(process.env, os.tmpdir(), normPath),
+  now: () => Date.now(), keyOf: normPath, matchKeyOf: (p) => strictKeyOf(p),
+  log: (l) => console.log(l),
+  onChange: () => { if (homeWindow.isOpen()) homeController.syncSoon(); },
+});
+const homeController = createHomeController({
+  record: homeRecord,
+  cleanup: worktreeCleanup,
+  readRecents: () => readRecentsOffThread({ projectsDir: readSeams(process.env).projectsDir || undefined, limit: HOME_RECENTS }),
+  // each LIVE project window's tabs, needs and lanes (app/home-controller.js windowFacts; a dead registered window is closed: Dexter 8)
+  windows: () => windowFacts(registry.list(), needsYouKeys),
+  // a forced refresh (after a Stop) asks fresh: never the tray's read in flight, which may have started before the stop (PR #267 Dexter 1)
+  windowless: ({ force } = {}) => homeSessionRows({ fresh: force === true }),
+  projectOf: homePaths.projectOf, exists: homePaths.exists, keyOf: normPath, labelOf: (root) => projectLabel(root),
+  push: (payload) => homeWindow.send(payload),
+  onSourcesChanged: () => homePaths.clear(),
+  visible: () => homeWindow.isOpen() && homeWindow.isVisible(),
+  effects: {
+    // every open takes the one open path (app/open-queue.js -> app/open-project.js): today's launch rules; H4: the project comes forward
+    open: (cwd) => { openProject({ cwd, show: 'shown' }).catch(() => {}); },
+    goTo: (root) => { const w = registry.get(root); if (w) w.focusWindow(); },
+    closeWindow: (root) => { const w = registry.get(root); const bw = w && w.win; if (bw && !bw.isDestroyed()) bw.close(); },
+    // through app/file-link.js, as every path handed to the OS is (#37: a folder opens in Explorer, nothing is ever run)
+    showInExplorer: (root) => {
+      fileLink.open(root, root, fileFs, shell).then((r) => { if (!r || r.ok !== true) console.log(`[main] home: Show in Explorer: ${r && r.why}`); },
+        (err) => console.log(`[main] home: Show in Explorer: ${err && err.message}`));
     },
-  });
+    chooseFolder: () => {
+      const parent = homeWindow.win();
+      const ask = { title: 'Choose a folder', properties: ['openDirectory'] };
+      (parent ? dialog.showOpenDialog(parent, ask) : dialog.showOpenDialog(ask)).then((r) => {
+        if (r && r.canceled !== true && Array.isArray(r.filePaths) && typeof r.filePaths[0] === 'string') openProject({ cwd: r.filePaths[0], show: 'shown' }).catch(() => {});
+      }).catch(() => {});
+    },
+    // H-PR3 (app/home-actions.js, behaviour-tested): Stop its sessions asks main first and stops only the sessions it named, chosen
+    // by their cwd's project root (never their install: PR #265 Dexter 1); New lane is the strip's + in the project's window.
+    askStop: (key) => homeActions.ask(key),
+    stopSessions: (key, token) => homeActions.stop(key, token),
+    newLane: (root, branch) => homeActions.newLane(root, branch),
+  },
+  log: (l) => console.log(l),
+});
+// Show Home (the --home launch, the app pipe's type 'home', the tray's Home, a restore): made, or brought forward, and its lists read again
+// (forced: a show is when a person looks, so the cached disk facts go too).
+function showHome({ hidden = false } = {}) {
+  homeWindow.show({ hidden });
+  // W-PR2: the Removed lines last until Home is shown again (design §3 default); the scan runs once the forced refresh has landed,
+  // so its idle offers use recents read now (PR #270 Miguel Y3)
+  worktreeCleanup.clearRemoved();
+  homeController.refresh({ force: true }).catch(() => {}).then(() => worktreeCleanup.scan()).catch(() => {});
 }
-
-// The dock layout (layout pass L1, see layout-bridge.js). A tab's OWN layout is its host's business, not main's.
-// BACKLOG #211: the layout is each PROJECT's own, in its `.claude-custom` folder, so another project's window is never moved by this one; the
-// install-wide file only seeds a project that has none yet. Presets stay install-wide (registerIpc).
-function makeProjectLayoutStore(p) {
-  const STATE_ROOT = p.stateRoot;
-  return createProjectLayoutStore({
-    project: createStore({ dir: lookDir(STATE_ROOT) }), fallback: uiStore,
-    usable: () => lookDirState(STATE_ROOT, fs) !== 'foreign', log: (...a) => console.warn(...a),
-    prepare: () => {
-      if (lookDirState(STATE_ROOT, fs) === 'foreign') throw new Error('.claude-custom is a link to somewhere else');
-      ensureLookDir(STATE_ROOT, fs);
-    },
+function registerHomeIpc() {
+  ipcMain.on('home:ready', (e) => { if (homeWindow.isSender(e.sender)) homeWindow.send(homeController.model()); });
+  // an invoke: the page says what happened from main's answer, never before it (PR #263 Miguel Y3)
+  ipcMain.handle('home:act', async (e, msg) => {
+    if (!homeWindow.isSender(e.sender)) return { ok: false, error: 'not the Home page' };
+    const r = await homeController.act(msg);      // Stop its sessions and New lane answer later (H-PR3)
+    if (!r.ok) console.log(`[main] home: ${JSON.stringify(msg && msg.action)} refused: ${r.error}`);
+    return r;
   });
+  // While Home is shown its lists stay fresh: the recents and the windowless sessions at most once a minute (app/home-controller.js
+  // RECENTS_MAX_AGE_MS), so this beat starts no powershell of its own (Miguel G2). The live state comes with every strip push.
+  setInterval(() => { if (homeWindow.isVisible()) homeController.refresh().catch(() => {}); }, 30_000).unref();
 }
 
 // Each project window's secrets, layout store and layout watchers (app/project-records.js). Made when a window is.
 const projectRecords = createProjectRecords({
-  makeSecrets: makeProjectSecrets,
-  makeLayoutStore: makeProjectLayoutStore,
+  makeSecrets: secretsMaker({ vaultFile: path.join(__dirname, '..', '.harness', 'secrets.enc'), crypto: safeStorage, clipboard }),
+  makeLayoutStore: layoutStoreMaker({ fallback: uiStore }),
   pushToProject,
   log: (...a) => console.log(...a),
   // Other project windows are other mains sharing the store files: follow their change, live. The pair stays for older windows.
@@ -698,9 +828,9 @@ function registerIpc() {
     viewOwner(e.sender).pushStripAccent();
   });
   ipcMain.on('tab:close', (e) => {
-    const owner = isTabView(e.sender) ? viewOwner(e.sender) : null;
-    const tab = owner ? owner.tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     if (!tab) return;
+    const owner = viewOwner(e.sender);
     if (owner.mode === 'single') { if (owner.win && !owner.win.isDestroyed()) owner.win.close(); return; }
     if (!tab.isDev) owner.closeTabFlow(tab.key);
   });
@@ -734,7 +864,7 @@ function registerIpc() {
   // default browser, no prompt -- only what openInBrowser accepts.
   ipcMain.handle('tab:openExternal', (e, url) => {
     if (!isTabView(e.sender)) return false;
-    const tab = viewOwner(e.sender).tabShell.tabForSender(e.sender);
+    const tab = tabOf(e.sender);
     return openInBrowser(url, tab ? tab.key : 'a tab');
   });
   // A local path in a tab's terminal (#37). Main resolves it against THAT
@@ -742,13 +872,11 @@ function registerIpc() {
   // (app/file-link.js); the page only asks. The click asks again, and main
   // decides again: the file can change between hover and click.
   ipcMain.handle('tab:checkPaths', (e, lists) => {
-    if (!isTabView(e.sender)) return [];
-    const tab = viewOwner(e.sender).tabShell.tabForSender(e.sender);
+    const tab = tabOf(e.sender);
     return tab ? fileLink.check(lists, tab.cwd, fileFs) : [];
   });
   ipcMain.handle('tab:openPath', (e, p) => {
-    if (!isTabView(e.sender)) return { ok: false, why: 'refused' };
-    const tab = viewOwner(e.sender).tabShell.tabForSender(e.sender);
+    const tab = tabOf(e.sender);
     if (!tab) return { ok: false, why: 'refused' };
     // Quoted: a path with a newline in it can't forge a log line (PR #92 Miguel S3).
     console.log(`[main] ${tab.key}: file link ${JSON.stringify(String(p).slice(0, 200))}`);
@@ -757,14 +885,13 @@ function registerIpc() {
   // The code reader's unsaved file, or null (#50): kept per tab for the close questions (app/reader-unsaved.js).
   // Only a tab view reports (a single-session window has none, so its reader isn't tracked).
   ipcMain.on('tab:readerDirty', (e, p) => {
-    const owner = isTabView(e.sender) ? viewOwner(e.sender) : null;
-    const tab = owner ? owner.tabShell.tabForSender(e.sender) : null;
-    if (tab) owner.readerUnsaved.report(tab.key, p);
+    const tab = tabOf(e.sender);
+    if (tab) viewOwner(e.sender).readerUnsaved.report(tab.key, p);
   });
   // The Files tab (#45): Show in Explorer and drag-out. Main resolves the path against THAT tab's own
   // worktree and re-runs the realpath guard; the page only names a path relative to it.
   ipcMain.handle('tab:repoReveal', (e, rel) => {
-    const tab = isTabView(e.sender) ? viewOwner(e.sender).tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     return tab ? repoActions.reveal(tab.cwd, rel) : { ok: false, why: 'refused' };
   });
   // Drag-out is two steps (PR #95 Miguel M2): the page asks main to PREPARE a file when the pointer reaches its
@@ -772,16 +899,16 @@ function registerIpc() {
   // tick, with nothing awaited between the gesture and the OS drag. `sendSync`: the reply (and any refusal)
   // comes back in the gesture too.
   ipcMain.handle('tab:repoDragPrepare', (e, rel) => {
-    const tab = isTabView(e.sender) ? viewOwner(e.sender).tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     return tab ? repoActions.prepare(tab.cwd, rel) : { ok: false, why: 'refused' };
   });
   ipcMain.on('tab:repoDragStart', (e, rel) => {
-    const tab = isTabView(e.sender) ? viewOwner(e.sender).tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     e.returnValue = tab ? repoActions.dragNow(tab.cwd, rel, (o) => e.sender.startDrag(o)) : { ok: false, why: 'refused' };
   });
   // The async fallback for a file that was not prepared yet: it checks first, then starts.
   ipcMain.handle('tab:repoDrag', (e, rel) => {
-    const tab = isTabView(e.sender) ? viewOwner(e.sender).tabShell.tabForSender(e.sender) : null;
+    const tab = tabOf(e.sender);
     return tab ? repoActions.drag(tab.cwd, rel, (o) => e.sender.startDrag(o)) : { ok: false, why: 'refused' };
   });
   // The receiving side of a host `raise`: select that tab and come forward.
@@ -796,9 +923,7 @@ function registerIpc() {
   ipcMain.on('attention', (event, surfaces) => {
     if (!isTabView(event.sender) || !surfaces) return;
     const owner = viewOwner(event.sender);
-    // Logged even when nothing is shown. "Suppressed because you are looking at
-    // it" and "never arrived" are the same silence otherwise, and telling those
-    // two apart is what took two wrong diagnoses to learn.
+    // Logged even when nothing is shown: "suppressed because you are looking at it" and "never arrived" are the same silence otherwise.
     if (!surfaces.toast) console.log(`[main] attention: suppressed (focused=${owner.focused})`);
     if (surfaces.toast && Notification.isSupported()) {
       // The click goes to the tab that raised it, and to the window; the holder keeps the toast alive until then.
@@ -831,11 +956,8 @@ function registerIpc() {
 
   // The lock. Same `fromWindow` gate as everything above it: a handler that
   // answers anyone is not a boundary.
-  // `hasKey: true` as well as `locked: true`, and `count: null`. An unauthorized
-  // sender must get the shape that draws as LOCKED and reveals nothing --
-  // `hasKey: false` with `locked: true` was already safe, but it says "locked
-  // vault with no key", which is not a state that exists. Now this default and
-  // the service's (secret-service.js, Dexter F6 / Miguel A2) are the same object.
+  // An unauthorized sender gets the shape that draws as LOCKED and reveals nothing: `hasKey: true, locked: true, count: null`
+  // ("locked with no key" is not a state that exists), the same default as the service's own (app/secret-service.js).
   ipcMain.handle('secrets:lockState', (e) => {
     const s = secretsFor(e);
     return s !== null ? s.lockState() : { hasKey: true, locked: true, count: null };
@@ -942,69 +1064,11 @@ function registerIpc() {
     return dim;
   });
 
-  // Headless verification of the secret store. The unit tests inject a fake
-  // cipher, so they say nothing about whether DPAPI actually works here; this
-  // exercises the real safeStorage and the real OS clipboard. It prints only
-  // BOOLEANS -- never the secret, which would defeat the thing being tested.
+  // Headless verification of the secret store (app/main-probes.js startVaultProbe): the launch window's service is read when it fires.
   if (process.env.CLAUDE_CUSTOM_VAULT_PROBE) {
-    const value = process.env.CLAUDE_CUSTOM_VAULT_PROBE;
-    setTimeout(() => {
-      // Read now, not at registration: registerIpc runs before startProject makes the launch window's record (PR #256 Miguel B2).
-      const secrets = projectRecords.secretsOf(launchWindow);     // the launch window's service
-      if (secrets === null) { console.log('[vault-probe] no secret service for the launch window'); return; }
-      console.log('[vault-probe] available:', secrets.available());
-      const added = secrets.add({ label: 'probe entry', secret: value });
-      console.log('[vault-probe] stored:', added.ok, added.error || '');
-      const listed = secrets.list();
-      console.log('[vault-probe] listed:', listed.length);
-      console.log('[vault-probe] list-leaks:', JSON.stringify(listed).includes(value));
-      if (added.ok) {
-        const shown = secrets.reveal(added.entry.id);
-        console.log('[vault-probe] revealed-matches:', shown.ok && shown.secret === value);
-        secrets.copy(added.entry.id);
-        console.log('[vault-probe] clipboard-matches:', clipboard.readText() === value);
-        // Deliberately NOT removed. The probe's strongest assertion is that the
-        // file holds no plaintext, and deleting the entry first made that
-        // assertion pass against an empty 25-byte vault -- vacuously true.
-        console.log('[vault-probe] left-on-disk: true');
-      }
-    }, 2500);
+    startVaultProbe({ value: process.env.CLAUDE_CUSTOM_VAULT_PROBE, secretsOf: () => projectRecords.secretsOf(launchWindow), readClipboard: () => clipboard.readText() });
   }
 }
-
-// --- headless verification ---------------------------------------------------------
-
-async function capture(wc, file) {
-  // RETRIED. capturePage intermittently returns an empty image -- observed
-  // several times in a row while the host, the hooks and the renderer all
-  // reported healthy, so it is the capture and not the page. Reporting it
-  // as a probe failure sent me looking for a product bug that was not
-  // there, more than once.
-  let png = null;
-  for (let attempt = 1; attempt <= 4 && !(png && png.length); attempt++) {
-    if (attempt > 1) {
-      console.log(`[main] capturePage came back empty, retry ${attempt - 1}`);
-      await new Promise(r => setTimeout(r, 700));
-    }
-    try {
-      png = (await wc.capturePage()).toPNG();
-    } catch (err) {
-      console.log('[main] capturePage threw:', err.message);
-    }
-  }
-  if (!png || png.length === 0) throw new Error('capturePage returned an empty image 4 times');
-  fs.writeFileSync(file, png);
-  // Verify before exiting. app.exit() is a hard exit that has been
-  // observed truncating the file to zero bytes even after a synchronous
-  // write, and a 0-byte PNG reads as "the GUI rendered nothing" rather
-  // than as the write race it actually is.
-  const onDisk = fs.statSync(file).size;
-  if (onDisk !== png.length) throw new Error(`wrote ${png.length}B but file is ${onDisk}B`);
-  return onDisk;
-}
-
-// The strip's file next to the view's: <name>.png -> <name>.strip.png
-const stripFileFor = (file) => file.replace(/(\.png)?$/i, '.strip.png');
 
 // --- the indexing assistant (#66) ----------------------------------------------------------
 // The service and the journal are shared by every window; each window has its own overlay (project, toast, list, views). The probe seam points
@@ -1046,7 +1110,7 @@ function startIndexing(seams) {
   }, 3000);
   if (typeof timer.unref === 'function') timer.unref();
   // Warm the chip's list off-thread, so the first click doesn't wait for it.
-  setTimeout(() => { projects(launchWindow.root).catch(() => {}); }, 15_000).unref();
+  setTimeout(() => { const w = launchWindow || registry.first(); if (w) projects(w.root).catch(() => {}); }, 15_000).unref();
 }
 
 /** One window's overlay (its own project, toast, list and views) over the shared service. */
@@ -1137,13 +1201,16 @@ function watchPlayback(pw) {
   if (playback === null || !pw.win || playbackWatched.has(pw)) return;
   playbackWatched.set(pw, playback.watch(pw.win, pushToProject(pw)));
 }
-function windowCreated(pw) { giveUiFont(pw); watchPlayback(pw); }
+// W-PR2: a project window opened is a scan moment (design §3 default; a restore opens them, so it covers the launch too)
+function windowCreated(pw) { giveUiFont(pw); watchPlayback(pw); worktreeCleanup.scan().catch(() => {}); }
 
 // --- one window per project -------------------------------------------------------------------------------------
 // A second launch of this project is answered by the first window (focus + the lane it named) and ends without a window. The logic is
 // host/window-claim.js with these effects handed in; the pipe is up BEFORE the owner file names this process, and the owner says no
 // while it is quitting or its start never finished.
-const ownStartTime = createSelfStartTime();   // this process's own start time, asked once: the owner file, the claims and the sampler prove "this process" with it
+// This process's own start time, asked once: the owner file, the claims and the sampler prove "this process" with it. A first query that
+// timed out on a busy machine is asked once more on the longer budget (fix/owner-proof: it was 'no-self-start', a second process).
+const ownStartTime = createSelfStartTime({ retryExec: procRetryExec });
 
 // --- the Resources service (#63) -----------------------------------------------------------------------------
 // One per process, made before any window: windows read it through getResources(). Its tabs are the union of every window's.
@@ -1231,6 +1298,127 @@ async function startResources(seams) {
   setInterval(sweepPaused, 60_000).unref();      // ...and a sibling window that died after this one started
 }
 
+// The process's ONE window pipe (single-instance PR 3, host/window-router.js): every window's claim registers its entry here, and a launch
+// of any project this process holds is routed to that project's window by the root it names.
+const windowRouter = createWindowRouter({ listen: windowFocus.listen, pid: process.pid, projectOf, samePath, isInside, log: (...a) => console.log(...a) });
+
+// --- the app lock (single-instance PR 3) -------------------------------------------------------------------------------------------
+// Whether it is on for this launch, and where app.json lives, is one pure table (host/app-lock-config.js): off for a named port,
+// attach-only, the screenshot path and every probe but the single-instance one (which then has its own state folder).
+const APP_LOCK = appLockConfig({ env: process.env, installDir: INSTALL_DIR, explicitPort: EXPLICIT_PORT, seams: readSeams(process.env) });
+// Every open of a project in this process goes through ONE queue (app/open-queue.js): one at a time, a stuck start frees its slot.
+const opener = createOpenProject({
+  startProject: (cwd, opts) => startProject(cwd, opts),
+  exists: (p) => fs.existsSync(p),
+  pickLane: (tabs, o) => require('../host/window-owner').pickLane(tabs, o),
+  envNames: LAUNCH_ENV_NAMES,
+  ownEnv: process.env,
+  closeWindow: (pw) => { const w = pw.win; if (w && !w.isDestroyed()) w.destroy(); },
+  log: (l) => console.log(l),
+});
+const openQueue = createOpenQueue({ open: (o) => opener.openProject(o), log: (l) => console.log(l) });
+function openProject(o) { return openQueue.push(o); }
+// The claim a launch runs first: hand the folder to the running Jiandu of this install ('exit'), or become it. Ready only once the first
+// window settled and this process decided to stay (whenReady); until then a launch is held, so an owner that ends never swallowed one.
+const appClaim = createAppClaim({
+  enabled: APP_LOCK.on,
+  // the owner proves itself on its app pipe first (host/app-claim.js); the query behind it gets its one retry (fix/owner-proof)
+  dir: APP_LOCK.dir, pid: process.pid, ownStart: () => ownStartTime(), startTimes: patientStartTimes,
+  launchCwd: LAUNCH_CWD, installDir: INSTALL_DIR, probe: APP_LOCK.probe, env: process.env, samePath,
+  // Jiandu Home: `claude-custom --home` sends type 'home' (host/app-claim.js), and the running Jiandu shows its Home
+  home: HOME_LAUNCH,
+  act: (msg) => (msg.home === true ? showHome() : openProject({ cwd: msg.cwd, env: msg.env, show: 'shown' })),
+  onExit: (fn) => onProcessExit('app', fn),        // main's one exit hook (below); its entry is never dropped
+  refuse: () => appLifecycle.refuseLaunches(),     // the quit question is up: a launch opens its own process (PR #258 Dexter 13)
+  log: (...a) => console.log(...a),
+});
+// A launch handed to the running Jiandu leaves with app.exit(0), which skips will-quit: its cache folder goes now (app/cache-dirs.js).
+function removeOwnCache() { require('./cache-dirs').removeOwn(); }
+
+// ONE process 'exit' hook for every window (a listener per window warns past ten): each window's claim releases its owner file here, since
+// app.exit skips will-quit. A window that closed while another stays has released its file in dispose(), so its entry goes (dropExit).
+const exitHooks = new Map();         // window -> [fn]
+process.on('exit', () => {
+  for (const fns of exitHooks.values()) for (const fn of fns) { try { fn(); } catch { /* the next launch proves a leftover dead */ } }
+});
+function onProcessExit(pw, fn) { const fns = exitHooks.get(pw) || []; fns.push(fn); exitHooks.set(pw, fns); }
+
+// The process-level decisions (app/app-lifecycle.js, behaviour-tested): the lock, the restore record, the quit. Main hands in the effects.
+const OPEN_WINDOWS_FILE = path.join(UI_STATE_DIR, 'open-windows.json');
+const appLifecycle = createAppLifecycle({
+  registry, openQueue, appClaim, lockOn: APP_LOCK.on, pid: process.pid,
+  ownStart: () => ownStartTime(),
+  readLockOwner: () => (APP_LOCK.on ? appOwner.read(APP_LOCK.dir) : null),
+  readRecord: () => readRecord(OPEN_WINDOWS_FILE),
+  // PR #261 Dexter 3: the query with its one retry; an 'unknown' after one slow query would keep no window of a crashed run
+  proveOwner: (owner) => proveOwner(owner, { startTimes: patientStartTimes }),
+  decide: (record, proof, launchRoot) => restoreDecision({ record, proof, bootAt: Date.now() - os.uptime() * 1000, launchRoot,
+    exists: (p) => fs.existsSync(p), samePath }),
+  makeWriter: ({ owner, owns }) => createOpenWindowsWriter({ file: OPEN_WINDOWS_FILE, owner, owns, homeOpen: () => homeWindow.isOpen(),
+    homeHidden: () => homeWindow.isHidden() }),
+  // Jiandu Home: an open Home keeps the process (H5), and a crash restore brings it back when it was open (H9), hidden when it was
+  // hidden to the tray and a tray is there to reach it (PR #263 Miguel G1)
+  homeOpen: () => homeWindow.isOpen(),
+  showHome: (o) => showHome({ hidden: !!o && o.hidden === true && !!trayController && trayController.state().exists }),
+  openProject: (o) => openProject(o),
+  quit: () => app.quit(),
+  getLaunchWindow: () => launchWindow,
+  quitGate: { reset: () => quitGate.reset(), asking: () => quitGate.asking() },
+  setQuitting: (v) => { quitting = v; },
+  isQuitting: () => quitting,
+  log: (l) => console.log(l),
+});
+const quitIfEmpty = () => appLifecycle.quitIfEmpty();
+const ownsAppLock = () => appLifecycle.ownsAppLock();
+const markRecordClean = () => appLifecycle.markRecordClean();
+const quitCancelled = () => appLifecycle.quitCancelled();
+const dirtyParent = () => appLifecycle.dirtyParent();
+// A displaced owner claims app.json again once its displacer let go of it (PR #258 Dexter 2): looked at every 30 s while running.
+setInterval(() => { appLifecycle.reclaimTick().catch(() => {}); }, 30_000).unref();
+
+// --- quit: one question for every window's unsaved reader text (single-instance PR 3, app/quit-gate.js) ----------------------------
+// The question sits on the dirty window used last (else the first dirty one), shown first if hidden. Asked in before-quit, before any
+// claim stops, so Cancel has nothing to undo. Under the probe driver nobody is asked: the answer is discard, and it is recorded.
+const quitGate = createQuitGate({
+  windows: () => appLifecycle.gateWindows(),       // only windows still there (PR #258 Dexter 6)
+  ask: async (dirty) => {
+    const parent = dirtyParent();
+    if (parent) parent.focusWindow();
+    const q = questionText(dirty);
+    const w = parent && parent.win && !parent.win.isDestroyed() ? parent.win : null;
+    const opts = { type: 'warning', buttons: q.buttons, defaultId: 2, cancelId: 2, message: q.message, detail: q.detail };
+    const r = await (w ? dialog.showMessageBox(w, opts) : dialog.showMessageBox(opts));
+    return ['save', 'discard', 'cancel'][r.response] || 'cancel';
+  },
+  notify: (detail) => { const p = dirtyParent(); if (!PROBE_PORT && p && p.win && !p.win.isDestroyed()) dialog.showMessageBox(p.win, { type: 'info', message: 'Jiandu did not quit', detail }); },
+  waitCleared: async (w) => {
+    for (let i = 0; i < 80; i++) { if (w.pw.readerUnsaved.all().length === 0) return true; await new Promise((r) => setTimeout(r, 100)); }
+    return false;
+  },
+  quit: () => app.quit(),
+  probe: !!PROBE_PORT,
+  // the probe reads this line after the process ended (verify/probe-single-instance.js case 7): window names and file names only
+  record: (entry) => {
+    probeConfirms.push(entry);
+    console.log(`[main] quit question (probe, answered discard): ${JSON.stringify(entry.unsaved)}`);
+    // every registered window as the gate saw it (a window left out of the question says why: no window, or no text)
+    console.log(`[main] quit question windows (probe): ${JSON.stringify(registry.list().map((p) => ({ window: p.label, live: !!p.win && !p.win.isDestroyed(), unsaved: p.readerUnsaved.all().length })))}`);
+  },
+  log: (l) => console.log(l),
+});
+
+// ONE place that hears "the set of windows, or what they show, changed" (single-instance PR 3): a window started (the lifecycle), closed,
+// or was minimised, restored, hidden or shown. The Resources sampler asks who is looking, and the tray syncs.
+const seenGate = createSeenGate({ registry, getResources: () => resources });
+function windowsChanged() {
+  seenGate();
+  if (trayController) trayController.sync();
+  appLifecycle.syncRecord();
+  // Jiandu Home: a fresh model at every shell change (the strip push is stripPushed); while it is not open, the order of entry of its
+  // "Open now" is still kept (O1: documentation/DESIGN_HOME_OPEN_AND_CLEANUP.md), with no push and no sessions read
+  if (homeWindow.isOpen()) homeController.sync(); else homeController.track();
+}
+
 // What every project window is handed (app/project-window.js). The Resources service, the tray and the lean/indexing units are read live.
 const windowServices = {
   uiStore, readDim, usageCounters, forProbe, openInBrowser, probeConfirms, logShellError, canvasProbeResolve, canvasAsks,
@@ -1243,34 +1431,44 @@ const windowServices = {
   onClosed: (pw) => lifecycle.projectClosed(pw),
   getResources: () => resources,
   getTray: () => trayController,
-  seenChanged: createSeenGate({ registry, getResources: () => resources }),
+  // a window was minimised, restored, hidden or shown: who is looking changed, and so did the tray's Show/Hide row
+  seenChanged: () => windowsChanged(),
+  windowRouter, onProcessExit,
+  onFocused: (pw) => registry.touch(pw),
+  openProject: (o) => openProject(o),
+  quitCancelled: () => quitCancelled(),
+  sessionEnded: () => markRecordClean(),          // Windows ends the session (log off, shut down): a shutdown is a clean quit, not a crash
+  // the strip push, the tray's other sync moment: Home's "needs you" and tab counts follow it, coalesced (PR #263 Miguel Y1)
+  stripPushed: () => { if (homeWindow.isOpen()) homeController.syncSoon(); },
 };
 
-// The project window (app/project-window.js): everything that is one project's. Made HERE, after every app-wide constant it is handed (a
-// const read before its line is a TDZ error). Construction has no side effects: the claim hooks `exit` inside run(), and the window itself
-// is made by start(). `launch` is this process's own launch window (the one-window claim and an explicit port are its alone, §3.1).
-function makeWindow(cwd, launch) {
+// The project window (app/project-window.js): everything that is one project's. Made by startProject, after every app-wide constant it is
+// handed (a const read before its line is a TDZ error). Construction has no side effects: the claim hooks `exit` inside run(), and the
+// window itself is made by start(). `launch` is this process's own launch window: an explicit port is its alone (§3.1).
+// `attachPort` (#239): the ▾ menu's Open names its host; the window's tab attaches there (a hint, never an explicit port).
+function makeWindow(cwd, { launch, attachPort }) {
   return createProjectWindow({
     launchCwd: cwd,
-    launch,
     electron: { app, BrowserWindow, WebContentsView, Menu, dialog, session },
-    config: { EXPLICIT_PORT: launch ? EXPLICIT_PORT : null, STRIP_HEIGHT, POLL_MS, PROBE_PORT, TRAY_ON, ONE_WINDOW_ON },
+    config: { EXPLICIT_PORT: launch ? EXPLICIT_PORT : null, ATTACH_PORT: Number.isInteger(attachPort) ? attachPort : null,
+      STRIP_HEIGHT, POLL_MS, PROBE_PORT, TRAY_ON, ONE_WINDOW_ON },
     services: windowServices,
   });
 }
-const launchWindow = makeWindow(LAUNCH_CWD, true);
-registry.add(launchWindow);
+// The process's own launch window, once whenReady's startProject made it (null before, and when its project's window is another process's).
+let launchWindow = null;
 
 // What a window's start() is handed: the probe's seams and the open-PR reader (set in whenReady).
 let appStart = null;
 
-// Opening a project in this process and closing one (app/project-lifecycle.js, pure and tested for behaviour): the window's record
-// (secrets, layout), its units (lean, indexing), then its own start(); a window that closed while another stays is disposed and everything
-// main holds for it goes. `launch` is the process's own launch window (made above).
+// Opening a project in this process and closing one (app/project-lifecycle.js, pure and tested for behaviour): the window's claim, then its
+// record (secrets, layout), its units (lean, indexing), then its own start(); a window that closed while another stays is disposed and
+// everything main holds for it goes.
 const lifecycle = createProjectLifecycle({
-  registry, launchWindow,
+  registry,
   rootOf: (cwd) => { const p = projectOf(cwd); return p ? p.root : cwd; },
-  makeWindow: (cwd) => makeWindow(cwd, false),
+  makeWindow: (cwd, opts) => makeWindow(cwd, opts),
+  dropExit: (pw) => exitHooks.delete(pw),
   makeRecord: (pw) => projectRecords.make(pw),
   stopRecord: (pw) => projectRecords.stop(pw),
   makeUnits: (pw) => makeWindowUnits(pw),
@@ -1281,22 +1479,35 @@ const lifecycle = createProjectLifecycle({
   afterStart: (pw) => {
     const w = pw.win;
     if (trayController && !trayController.state().exists && w && !w.isDestroyed() && !w.isVisible()) pw.focusWindow();
+    recordOpened(pw);
   },
   // the count and the tooltip speak for the first window that is left, and the Resources sampler asks again who is looking
-  onChanged: () => { if (trayController) trayController.sync(); windowServices.seenChanged(); },
+  onChanged: () => windowsChanged(),
+  // Jiandu Home is open: no window-all-closed comes for the last project window, so it is dropped like any other
+  othersStay: () => homeWindow.isOpen(),
 });
 const startProject = lifecycle.startProject;
+// Jiandu Home's record (app/home-record.js): a project window that started is a project Jiandu opened. A record that could not be
+// written (a busy or damaged file) logs one line and never costs the window.
+function recordOpened(pw) {
+  try { homeRecord.opened(pw.root); } catch (err) { console.log(`[main] home-projects: ${err && err.message}`); }
+}
 
 app.whenReady().then(async () => {
-  console.log('[main] project       :', launchWindow.root, `(${launchWindow.mode})`);
   console.log('[main] launched on   :', LAUNCH_CWD);
 
   // Named and refused (see explicitPort): nothing sensible is left to do, and
   // opening a window anyway would show a terminal wired to nothing.
   if (EXPLICIT_PORT && EXPLICIT_PORT.bad !== undefined) { app.exit(1); return; }
 
-  // One window per project: before anything is made, ask whether this project's window already exists.
-  if (await launchWindow.claim.run() === 'exit') { app.exit(0); return; }
+  // One Jiandu process per install (single-instance PR 3): before any service or window, hand this launch to the running one. A handed-over
+  // launch removes its own cache folder (app.exit skips will-quit) and ends.
+  console.log(`[main] app lock      : ${APP_LOCK.on ? `on (${APP_LOCK.dir})` : `off (${APP_LOCK.reason})`}`);
+  if (await appClaim.run() === 'exit') {
+    removeOwnCache();
+    app.exit(0);
+    return;
+  }
 
   const seams = readSeams(process.env);
   const openPrsReader = seams.openPrsFixture
@@ -1312,11 +1523,36 @@ app.whenReady().then(async () => {
   registerIpc();
   startIndexing(seams);
   startTray();
+  registerHomeIpc();
+  // A crash of the last owner: which windows come back (host/open-windows.js). They open after the launch window, through the queue.
+  // A --home launch opens no project, so none is left out of the restore.
+  const restorePlan = await appLifecycle.decideRestore(HOME_LAUNCH ? null : (projectOf(LAUNCH_CWD) || { root: LAUNCH_CWD }).root);   // decides, writes nothing (PR #258 Dexter 8)
 
-  const { first } = await startProject(LAUNCH_CWD, { launch: true });
-  launchWindow.claim.markReady();        // from here a second launch is handed to this window
+  // `claude-custom --home` (Jiandu Home, H3): Home and no project window. It obeys "Start minimised to tray" as the first launch
+  // window does; a Home asked for later (the app pipe, the tray) always shows.
+  if (HOME_LAUNCH) {
+    const hidden = startsHidden(readTraySettings(uiStore)) && !!trayController && trayController.state().exists;
+    showHome({ hidden });
+    console.log(`[main] home          : shown${hidden ? ' (hidden: Start minimised to tray)' : ''}`);
+    appLifecycle.beginRecord();
+    appClaim.markReady();
+    appLifecycle.runRestores(restorePlan).catch(() => {});
+    startProbe();
+    return;
+  }
+
+  // One window per project: the launch window's claim runs inside startProject, before the window is registered or made; a project whose
+  // window is another process's has had this launch handed there, and this process ends with no window.
+  // The first launch obeys "Start minimised to tray" ('setting'); a launch handed over later always shows its window (§5 Q1).
+  const launched = await startProject(LAUNCH_CWD, { launch: true, show: 'setting' });
+  // Its project's window is another process's (another install, or the app lock off): the launch was handed there.
+  if (launched.elsewhere) { quitIfEmpty(); return; }
+  launchWindow = launched.pw;            // startProject already ran its claim's markReady(): from here a second launch is handed to it
+  const { first } = launched;
+  console.log('[main] project       :', launchWindow.root, `(${launchWindow.mode})`);
   if (launchWindow.attachOnlyRefusal) {
     launchWindow.claim.stop();           // this process is about to end: it is no window to hand a launch to
+    appClaim.stop();                     // ...and no process to hand one to: a launch held on the app pipe hears no
     console.error('[main] Open refused:', launchWindow.attachOnlyRefusal.reason);
     if (!PROBE_PORT && launchWindow.win && !launchWindow.win.isDestroyed()) {
       await dialog.showMessageBox(launchWindow.win, { type: 'info', buttons: ['OK'], message: attachOnlyText(launchWindow.attachOnlyRefusal) });
@@ -1330,36 +1566,59 @@ app.whenReady().then(async () => {
     console.error('[main] could not start:', first.error);
     if (first.error === NO_PORT_ERROR || /resolvePort:/.test(String(first.error))) {
       launchWindow.claim.stop();         // markReady() already ran: a launch held on this window must hear no, not ok, before the exit (PR #248 Dexter 1)
+      appClaim.stop();
       app.exit(1);
       return;
     }
   }
+  // The first window settled and this process stays: from here a launch of ANY project of this install is handed here.
+  if (quitIfEmpty()) return;
+  appLifecycle.beginRecord();           // the record's first write, only now that this process stays (PR #258 Dexter 8 / Miguel I1)
+  appClaim.markReady();
+  appLifecycle.runRestores(restorePlan).catch(() => {});
   launchWindow.startPoll();
 
   // Headless verification path.
   if (process.env.CLAUDE_CUSTOM_SCREENSHOT) launchWindow.runScreenshotPath();
-  // One probe server for the process (app/probe-driver.js): every command names its window by project root (the launch window when it names none).
-  if (PROBE_PORT) {
-    startProbeServer({
-      port: PROBE_PORT, token: PROBE_TOKEN, lineMax: PROBE_LINE_MAX,
-      appApi: createAppApi({ probePort: PROBE_PORT, token: PROBE_TOKEN, tempRoot: os.tmpdir(), registry, launchWindow, startProject, countWebContents: () => webContents.getAllWebContents().length, portNamed: !!EXPLICIT_PORT }),
-      windowApi: (root) => { const pw = root === undefined ? registry.get(launchWindow.root) : registry.get(root); return pw ? pw.probeApi() : null; },
-    });
-  }
+  startProbe();
 }).catch((err) => {
   // A start that threw must not stay the project's owner: every later launch would be handed to a window that never comes up.
   console.error('[main] startup failed:', (err && err.stack) || err);
-  launchWindow.claim.stop();
-  const w = launchWindow.win;
-  if (!w || w.isDestroyed()) app.exit(1);
+  forEachProject((p) => p.claim.stop());
+  appClaim.stop();
+  // A window that already exists is left running (only the ownership is dropped); with none up, the process ends.
+  if (!registry.list().some((p) => p.win && !p.win.isDestroyed())) app.exit(1);
 });
 
+// One probe server for the process (app/probe-driver.js): every command names its window by project root (the launch window when it names
+// none; a --home launch has none). Jiandu Home's own commands read and click the REAL Home page (verify/probe-home.js).
+function startProbe() {
+  if (!PROBE_PORT) return;
+  startProbeServer({
+    port: PROBE_PORT, token: PROBE_TOKEN, lineMax: PROBE_LINE_MAX,
+    appApi: createAppApi({ probePort: PROBE_PORT, token: PROBE_TOKEN, tempRoot: os.tmpdir(), registry, launchWindow, openProject, countWebContents: () => webContents.getAllWebContents().length, portNamed: !!EXPLICIT_PORT,
+      appLock: () => ({ owns: ownsAppLock(), file: APP_LOCK.on ? appOwner.fileOf(APP_LOCK.dir) : null, pid: process.pid }),
+      openWindows: () => readRecord(OPEN_WINDOWS_FILE),
+      home: homeProbeApi({ homeWindow, showHome }) }),
+    windowApi: (root) => {
+      const pw = root === undefined ? (launchWindow ? registry.get(launchWindow.root) : null) : registry.get(root);
+      return pw ? pw.probeApi() : null;
+    },
+  });
+}
+
 // Closing the window detaches; it does not end the session.
+// The last window closed: quit, unless a launch already told ok is being opened (app/app-lifecycle.js; PR #258 Dexter 7 / Miguel I2).
 app.on('window-all-closed', () => {
-  app.quit();
+  appLifecycle.onWindowAllClosed();
 });
 
 app.on('will-quit', () => { forEachProject((p) => p.stopDevServers()); });
+// A quit is not a crash: the record is written clean (synchronously: the process may end right after). A quit held below and asked again
+// writes it clean again, which changes nothing.
+app.on('will-quit', () => { markRecordClean(); });
+// The process's one window pipe closes with the quit (PR #258 Miguel S4): an old sender then gets a socket error, as before PR 3.
+app.on('will-quit', () => { windowRouter.stop().catch(() => {}); });
 // A quit with processes paused from the Resources panel wakes them first (#19): a frozen process with nobody left to resume it stays frozen.
 // The quit is held once, for as long as the resumes take, and then asked for again.
 let pausedWoken = false;
@@ -1369,7 +1628,15 @@ app.on('will-quit', (e) => {
   e.preventDefault();
   resources.resumeAll({ deadlineMs: 10000 }).catch(() => {}).finally(() => app.quit());
 });
-app.on('before-quit', () => { quitting = true; forEachProject((p) => p.claim.stop()); });   // a launch from here on opens its own window (close, then reopen)
+// ONE before-quit handler: the quit gate first (held for its one question, nothing stopped yet); only once it passes does the quit begin,
+// and a launch from here on opens its own process (close, then reopen).
+app.on('before-quit', (e) => {
+  if (quitGate.onBeforeQuit(e)) return;
+  // clean FIRST: stopping the app claim releases app.json, and the record is written only while this process owns it
+  // (verify/probe-single-instance.js case 7 found it the other way round: the will-quit write was refused)
+  markRecordClean();
+  quitting = true; forEachProject((p) => p.claim.stop()); appClaim.stop();
+});
 app.on('will-quit', () => { if (trayController) trayController.destroy(); if (resourceSampler) resourceSampler.stop(); forEachProject((p) => p.closeOccupancy()); });
 // A panel page that called window.print() leaves the browser unable to terminate; this ends the process if quitting stalls (app/quit-watchdog.js).
 armQuitWatchdog(app, QUIT_LOG_FILE ? { onFire: () => quitMark('quit watchdog fires') } : {});

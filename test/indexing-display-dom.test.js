@@ -65,24 +65,27 @@ test('S25 paintStrip: the chip names the project and says what a click does; the
   const doc = fakeDoc(STRIP_IDS);
   d.paintStrip(doc, { label: 'claude-custom', counts: { filed: 2, unfiled: 1 }, listOpen: true });
   const { 'index-chip': chip, 'index-count': count } = doc.byId;
-  assert.strictEqual(chip.textContent, 'claude-custom');
-  assert.strictEqual(chip.title, "Adds to claude-custom's backlog inbox. Click to switch project.");
+  // #201 A (Ricardo, 2026-12-06): the chip reads as a choice, "→ <project> ▾", and says so to a screen reader too.
+  assert.strictEqual(chip.textContent, '→ claude-custom ▾');
+  assert.strictEqual(chip.attrs['aria-label'], 'Notes go to claude-custom. Choose another project');
+  assert.strictEqual(chip.attrs['aria-haspopup'], 'menu');
+  assert.strictEqual(chip.title, "Adds to this project's backlog inbox. Click to choose another project.");
   assert.strictEqual(count.textContent, '2 filed · 1 not filed');
   assert.strictEqual(count.attrs['aria-expanded'], 'true');
   assert.ok(count.classes.has('pending'));
 
   d.paintStrip(doc, { label: '', counts: { filed: 3, unfiled: 0 }, listOpen: false });
-  assert.strictEqual(chip.textContent, 'this project', 'an empty label falls back');
+  assert.strictEqual(chip.textContent, '→ this project ▾', 'an empty label falls back');
   assert.strictEqual(count.textContent, '3 filed');
   assert.strictEqual(count.attrs['aria-expanded'], 'false');
   assert.ok(!count.classes.has('pending'));
 
   d.paintStrip(doc, null);
-  assert.strictEqual(chip.textContent, 'this project');
+  assert.strictEqual(chip.textContent, '→ this project ▾');
   assert.strictEqual(count.textContent, '0 filed');
   assert.strictEqual(count.attrs['aria-expanded'], 'false');
   d.paintStrip(doc, { label: 7, listOpen: 'yes' });
-  assert.strictEqual(chip.textContent, 'this project', 'a label that is not a string is not drawn');
+  assert.strictEqual(chip.textContent, '→ this project ▾', 'a label that is not a string is not drawn');
   assert.strictEqual(count.attrs['aria-expanded'], 'false', 'only a real true opens');
 });
 
@@ -196,7 +199,7 @@ test('S25 mountStrip: the form never submits natively; the bridge\'s state repai
   assert.ok(sub.prevented);
 
   b.state({ label: 'proj', counts: { filed: 1, unfiled: 0 } });
-  assert.strictEqual(doc.byId['index-chip'].textContent, 'proj');
+  assert.strictEqual(doc.byId['index-chip'].textContent, '→ proj ▾');
   assert.strictEqual(doc.byId['index-count'].textContent, '1 filed');
 
   b.focusMe();

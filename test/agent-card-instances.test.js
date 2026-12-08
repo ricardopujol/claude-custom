@@ -6,6 +6,7 @@
  * keyed by the agent's name (the open question's default): every card of a name carries the same `data-agent`.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -59,7 +60,7 @@ test('the host puts each instance on the mood frame with its own portrait', () =
 });
 
 test('the roster draws one card per instance, and the Ã—N badge is gone', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(js, /\.flatMap\(\(r\) => window\.agentStateDisplay\.instanceRows\(r\)\)/);
   assert.match(js, /\(r\.instance \? ` data-instance="\$\{escapeHtml\(r\.instance\)\}"` : ''\)/);
   assert.doesNotMatch(js, /function countBadgeHtml/);
@@ -95,7 +96,7 @@ test('A4: an instance card carries whether it ended and its run\'s agent_id', ()
 });
 
 test('A4: the roster card draws its Pause through cardHtml, and the click prefers the card\'s own task id', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(js, /window\.agentPauseDisplay\.cardHtml\(agentPauses\.view\(r\.agent, counts\.get\(r\.agent\) \|\| 0\), r\)/);
   assert.match(js, /const taskId = act\.taskId !== undefined \? act\.taskId : ids\.length === 1 \? ids\[0\] : undefined;/);
 });
@@ -108,7 +109,7 @@ test('A11 S3: anyWaiting sees an instance card waiting on background work though
   assert.strictEqual(D.anyWaiting([row({ detail: 'helper', instances: [{ id: 'A', state: 'working', detail: 'helper' }, { id: 'B', state: 'working', detail: 'bgwaitlate' }] })]), true);
   assert.strictEqual(D.anyWaiting([row({ detail: 'helper', instances: [{ id: 'A', state: 'working', detail: 'helper' }, null] })]), false);
   assert.strictEqual(D.anyWaiting([]), false);
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(js, /if \(window\.agentStateDisplay\.anyWaiting\(\[\.\.\.roster\.values\(\)\]\)\) renderRoster\(\);/);
 });
 
@@ -119,9 +120,9 @@ test('A11 S5: agent-card-display\'s header no longer says its counts are for a Ã
 });
 
 test('A11 S8: the live roster card is drawn by activeCardHtml, which renderRoster calls per card', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(js, /function activeCardHtml\(r, counts\) \{/);
-  assert.match(js, /paintAgents\(shown\.flatMap\(\(r\) => window\.agentStateDisplay\.instanceRows\(r\)\)\.map\(\(r\) => \(r\.explainer \? explainerCardHtml\(false\) : activeCardHtml\(r, counts\)\)\)\.join\(''\)\);/);
+  assert.match(js, /paintAgents\(shown\.flatMap\(\(r\) => window\.agentStateDisplay\.instanceRows\(r\)\)\.map\(\(r\) => \(r\.explainer \? explainerCardHtml\(false\) : activeCardHtml\(r, counts\)\)\)\.join\(''\) \+\s*visitorsTail\);/);   // #205: then the visitors
 });
 
 // ---- PR #239 Miguel Y1 (A9): two cards on one face key each keep their own live video ----------------------------------------
@@ -151,7 +152,7 @@ test('A9: property: pairVideoReuse never reuses a node twice and only pairs equa
 });
 
 test('A9: setRosterHtml keeps a LIST of live videos per face key', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(js, /portraitMedia\.pairVideoReuse\(/);
   assert.doesNotMatch(js, /if \(!oldByKey\.has\(v\.dataset\.faceKey\)\) oldByKey\.set/);
 });
@@ -178,7 +179,10 @@ test('A5: rosterPatch replaces everything when the cards, their order or their n
 });
 
 test('A5: setRosterHtml patches through rosterPatch, keyed by data-agent and data-instance', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(js, /window\.agentStateDisplay\.rosterPatch\(/);
-  assert.match(js, /n\.dataset\.agent \+ '\|' \+ \(n\.dataset\.instance \|\| ''\)/);
+  // the key now lives in agent-state-display.js rosterKeyOf (PR #275 Miguel Y1: visitor cards and the lead line are keyed too);
+  // its behaviour (name + instance, visitor, lead line) is tested in test/roster-visitors.test.js. Not read as text here: this
+  // file is in Stryker's command and agent-state-display.js is mutated (test/stryker-config.test.js).
+  assert.match(js, /const keyOf = window\.agentStateDisplay\.rosterKeyOf;/);
 });

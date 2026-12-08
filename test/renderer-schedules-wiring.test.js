@@ -7,13 +7,14 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const APP = path.join(__dirname, '..', 'app');
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
-const RAW = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8');
+const RAW = rendererSource();
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
 const RENDERER = strip(RAW);
 const START = RAW.indexOf('// SCHEDULES-BEGIN');
@@ -49,7 +50,7 @@ test('the hello and every schedules frame feed the reducer, then redraw and repa
 test('the panel draws only while it is on screen, and asks the host for a fresh list when it opens', () => {
   assert.match(BLOCK, /function renderSchedules\(\) \{\s*paintSchedulesBadge\(\);\s*if \(!schedRoot \|\| !shownModules\.has\('schedules'\)\) return;/);
   assert.match(RENDERER, /if \(id === 'schedules'\) \{ requestSchedules\(\); renderSchedules\(\); \}/);
-  assert.match(BLOCK, /function requestSchedules\(\) \{\s*const msg = window\.schedulesDisplay\.requestMsg\(hostControls\);\s*if \(!msg \|\| !ws \|\| ws\.readyState !== WebSocket\.OPEN\) return;\s*try \{ ws\.send\(JSON\.stringify\(msg\)\);/);
+  assert.match(BLOCK, /function requestSchedules\(\) \{\s*const msg = window\.schedulesDisplay\.requestMsg\(hostControls\);\s*if \(msg\) sendJson\(msg\);\s*\}/);
   assert.doesNotMatch(BLOCK, /JSON\.stringify\(\{ type: 'schedules'/, 'no ungated literal frame anywhere in the glue');
 });
 
@@ -71,7 +72,7 @@ test('the rail badge is repainted after every layout (the rail rebuilds its butt
 test('the probe page answers every schedules action the shell lets through, and the shell lets exactly those through', () => {
   const SHELL = fs.readFileSync(path.join(APP, 'tab-shell.js'), 'utf8');
   for (const a of ['schedulesState', 'schedulesClick']) {
-    assert.ok(RAW.includes(`case '${a}':`), `renderer.js must answer ${a}`);
+    assert.ok(dockProbeSource().includes(`case '${a}':`), `dock-probe.js must answer ${a}`);
     assert.ok(SHELL.includes(`'${a}'`), `tab-shell.js must let ${a} through (an unlisted action is refused as "view needs a known action")`);
   }
 });

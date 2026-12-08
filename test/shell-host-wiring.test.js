@@ -68,7 +68,8 @@ test('host.js: a shell host runs no "another claude session in this worktree" ch
 
 test('main.js: a shell tab\'s host is spawned with the shell flag, and found as a shell host through a port of its own', () => {
   assert.match(MAIN, /hostEnv\(process\.env, \{ cwd: tab\.cwd, port, token, project: HOST_PROJECT, side: tab\.side === true, shell: tab\.shell === true \}\)/);
-  assert.match(MAIN, /resolvePort\(\{ cwd: tab\.cwd, occupantAt, side, kind: tab\.shell === true \? 'shell' : undefined \}\)/);
+  assert.match(MAIN, /resolvePort\(\{ cwd: tab\.cwd, occupantAt, side, kind: tab\.shell === true \? 'shell' : undefined, hint: companion \? null : attachHint\.take\(tab\.cwd\) \}\)/,
+    'a shell tab never gets the Open hint (#239)');
   const choose = MAIN.slice(MAIN.indexOf('async function chooseHostPort'), MAIN.indexOf('function spawnHost'));
   assert.match(choose, /const side = tab\.side === true;/);
   assert.match(choose, /const companion = side \|\| tab\.shell === true;/);
@@ -91,7 +92,7 @@ test('main.js: a shell tab\'s menu has its shell item and a Close shell that goe
 });
 
 test('main.js: the probe driver clicks the menu a person gets, and a tab\'s x with a real click (Ricardo\'s look, 2026-10-26)', () => {
-  const drv = MAIN.slice(MAIN.indexOf('function probeApi('), MAIN.indexOf('async mouseMove('));   // the window's half of the probe driver (the server is app/probe-driver.js)
+  const drv = MAIN.slice(MAIN.indexOf('function createProbeApi('), MAIN.indexOf('async mouseMove('));   // the window's half of the probe driver (app/project-window-probe.js; the server is app/probe-driver.js)
   assert.match(drv, /Menu\.buildFromTemplate\(tabMenuTemplate\(key\)\)\.items/,'the popup\'s own template, built by Electron');
   assert.match(drv, /if \(!hit\.enabled\) return \{ ok: false, error: `\$\{item\} is disabled`, items \};\s*hit\.click\(\);/, 'a disabled item is not clicked');
   assert.match(drv, /async xClick\(label\) \{ return stripClick\(label, true, \[\]\); \}/);
@@ -100,14 +101,15 @@ test('main.js: the probe driver clicks the menu a person gets, and a tab\'s x wi
 });
 
 test('main.js: the probe driver clicks the strip alert\'s Stop button with a real input event, and the state says whether it is drawn (#129)', () => {
-  const drv = MAIN.slice(MAIN.indexOf('function probeApi('), MAIN.indexOf('async mouseMove('));
+  const drv = MAIN.slice(MAIN.indexOf('function createProbeApi('), MAIN.indexOf('async mouseMove('));
   assert.match(drv, /async stopClick\(\) \{ return stripStopClick\(\); \}/);
-  assert.match(drv, /const stripStopClick = async \(\) => \{[\s\S]*?querySelector\('#strip-alert \.stop'\)[\s\S]*?sendInputEvent\(\{ type: 'mouseDown', \.\.\.base \}\)/);
+  assert.match(drv, /const stripStopClick = async \(\) => \{[\s\S]*?querySelector\('#strip-alert \.stop'\)[\s\S]*?return clickAt\(rect, \[\]\);/);
+  assert.match(drv, /const clickAt = \(rect, modifiers\) => \{[\s\S]*?sendInputEvent\(\{ type: 'mouseDown', \.\.\.base \}\)/, 'clickAt is a real input event');
   assert.match(drv, /stop: !!document\.querySelector\('#strip-alert \.stop'\)/, 'stripChrome says if the offer is drawn');
 });
 
 test('host.js: a stop ends the shell host the way it ends any host: the pty tree by pid, then its identity file', () => {
-  const stop = HOST.slice(HOST.indexOf("if (msg.type === 'stop') {"), HOST.indexOf("if (msg.type === 'raise') {"));
+  const stop = require('./host-controls').controlHandler('stop');
   assert.match(stop, /shutdown\(\);\s*process\.exit\(0\);/);
   const down = HOST.slice(HOST.indexOf('function shutdown({ removeIdentity = true } = {}) {'), HOST.indexOf("process.on('SIGINT'"));
   assert.ok(down.includes('stopPty(term, { killChildTree })'), 'host/kill-tree.js by pid, proven by start time');

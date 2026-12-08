@@ -115,7 +115,12 @@ test('every strip channel is gated on the window\'s own page, and only they', ()
 test('every other channel is gated on "one of this window\'s tab views"', () => {
   // secretsFor(e) IS a gate: its definition below is `fromWindow(event) ? <that window's service> : null`, and every secrets:* handler answers a refusal on null
   assert.match(MAIN, /const secretsFor = \(event\) => \(fromWindow\(event\) \? projectRecords\.secretsOf\(viewOwner\(event\.sender\)\) : null\);/);
-  assert.deepStrictEqual(ungated(MAIN, /isTabView\(|fromWindow\(|secretsFor\(/, c => !c.name.startsWith('strip:')), []);
+  // tabOf(e.sender) IS a gate too (El Gordo 11): its definition is the isTabView check first, and null for any other sender; every site
+  // refuses on null (behaviour: test/tab-ipc-trust.test.js)
+  assert.match(MAIN, /const tabOf = \(sender\) => \(isTabView\(sender\) \? viewOwner\(sender\)\.tabShell\.tabForSender\(sender\) : null\);/);
+  assert.deepStrictEqual(ungated(MAIN, /isTabView\(|fromWindow\(|secretsFor\(|tabOf\(e\.sender\)/, c => !c.name.startsWith('strip:') && !c.name.startsWith('home:')), []);
+  // Jiandu Home's two channels are its page's alone: gated on the Home window's own webContents (app/home-window.js isSender)
+  assert.deepStrictEqual(ungated(MAIN, /homeWindow\.isSender\(/, c => c.name.startsWith('home:')), []);
 });
 
 test('nothing compares a sender to the window\'s own webContents except the strip gate', () => {
@@ -166,14 +171,12 @@ test('a host is spawned through hostEnv, never an inline environment', () => {
   assert.match(body, /detached: true/);
 });
 
-test('Open from the ▾ menu spawns a window through attachEnv, detached, never an inline environment', () => {
-  const at = MAIN.indexOf('spawnWindow: ({ cwd, port }) => {');
-  assert.ok(at !== -1, 'the ▾ actions must get a spawnWindow');
+test('PR 3: Open from the ▾ menu on another project\'s session opens its window in THIS process (no attach-only spawn, no second tray)', () => {
+  assert.strictEqual(MAIN.indexOf('spawnWindow'), -1, 'the attach-only spawn is gone from the menu\'s Open');
+  const at = MAIN.indexOf('createBackgroundActions({');
   const body = MAIN.slice(at, MAIN.indexOf('confirmStop:', at));
-  assert.match(body, /env: attachEnv\(process\.env, \{ cwd, port \}\)/);
-  assert.match(body, /spawn\(process\.execPath, \[INSTALL_DIR\]/);
-  assert.match(body, /detached: true/);
-  assert.doesNotMatch(body, /\.\.\.process\.env|ELECTRON_RUN_AS_NODE/);
+  assert.match(body, /openProject: \(\{ cwd, port \}\) => openProject\(\{ cwd, port, show: 'shown' \}\),/);
+  assert.doesNotMatch(body, /attachEnv|spawn\(/);
 });
 
 test('an attach-only window (Open from ▾) never spawns: it refuses and says why (Dexter, PR 2 F2)', () => {
@@ -181,7 +184,7 @@ test('an attach-only window (Open from ▾) never spawns: it refuses and says wh
   const body = MAIN.slice(at, MAIN.indexOf('function spawnHost(', at));
   assert.match(body, /attachOnlyDecision\(decideAttach\(\{/);
   assert.match(body, /attachOnlyRefusal = decision/);
-  const start = MAIN.indexOf('const { first } = await startProject(LAUNCH_CWD, { launch: true });');
+  const start = MAIN.indexOf("const launched = await startProject(LAUNCH_CWD, { launch: true, show: 'setting' });");   // PR 3: read as `launched`
   assert.ok(start !== -1, 'main opens the launch window and reads what came back');
   const after = MAIN.slice(start, start + 1500);
   assert.match(after, /if \(launchWindow\.attachOnlyRefusal\)/);
@@ -217,7 +220,7 @@ test('the poller runs every 3 s', () => {
 test('the probe driver does nothing without its env var, and only listens locally', () => {
   assert.match(MAIN, /const PROBE_PORT = Number\(process\.env\.CLAUDE_CUSTOM_TABS_PROBE\) \|\| 0/);
   // single-instance PR 2: one server for the process (app/probe-driver.js), started only under a probe port; the window offers its api
-  assert.match(MAIN, /if \(PROBE_PORT\) \{\s*startProbeServer\(\{/);
+  assert.match(MAIN, /function startProbe\(\) \{\s*if \(!PROBE_PORT\) return;\s*startProbeServer\(\{/);
   assert.match(fs.readFileSync(path.join(__dirname, '..', 'app', 'probe-driver.js'), 'utf8'), /server\.listen\(port, '127\.0\.0\.1'/);
   assert.match(MAIN, /if \(PROBE_PORT\) \{\r?\n\s+probeConfirms\.push\(\{ label: tab\.branch \|\| projectLabel\(tab\.cwd\), reason, unsaved \}\);\r?\n\s+return reason === '';/,
     'the confirm is auto-yes only under the driver, and only for a close that had no reason to ask');
@@ -247,7 +250,7 @@ test('there is NO application menu bar: it is nulled once, before the window, an
   const calls = MAIN.match(/Menu\.setApplicationMenu\([^)]*\)/g) || [];
   assert.deepStrictEqual(calls, ['Menu.setApplicationMenu(null)']);
   // the window is made by start() inside startProject (single-instance PR 2), and the bar is removed before the first one
-  assert.match(MAIN, /Menu\.setApplicationMenu\(null\);\s*registerIpc\(\);[\s\S]*?await startProject\(LAUNCH_CWD, \{ launch: true \}\)/,
+  assert.match(MAIN, /Menu\.setApplicationMenu\(null\);\s*registerIpc\(\);[\s\S]*?await startProject\(LAUNCH_CWD, \{ launch: true, show: 'setting' \}\)/,
     'the bar is removed before the window is created');
   assert.doesNotMatch(MAIN, /buildAppMenu|accelerator:/);
 });
@@ -290,8 +293,9 @@ test('setCue drives the taskbar flash from cueFlash, and focus stops it (BACKLOG
 
 test('the screenshot path captures the SELECTED view and the strip beside it', () => {
   assert.match(MAIN, /capture\(sel\.webContents, outFile\)/);
-  assert.match(MAIN, /capture\(win\.webContents, stripFileFor\(outFile\)\)/);
-  assert.match(MAIN, /const stripFileFor = \(file\) => file\.replace\(/);
+  assert.match(MAIN, /capture\(pw\.win\.webContents, stripFileFor\(outFile\)\)/);   // app/project-window-probe.js reads the window through `pw`
+  // the capture and the strip's file name live in app/main-probes.js (behaviour: test/main-probes.test.js)
+  assert.match(MAIN, /const \{ capture, stripFileFor, startVaultProbe, homeProbeApi \} = require\('\.\/main-probes'\);/);
 });
 
 test('the notification click goes to the tab that raised it', () => {
@@ -397,15 +401,15 @@ test('Dexter L2 #3: the view\'s top comes from viewTop, with this window\'s fram
 });
 
 test('L2 #28: createWindow reads the frameless setting for THIS window and tells the strip', () => {
-  const body = MAIN.slice(MAIN.indexOf('function createWindow()'), MAIN.indexOf('registerShortcuts(win.webContents)'));
+  const body = MAIN.slice(MAIN.indexOf('function createWindow({ show } = {})'), MAIN.indexOf('registerShortcuts(win.webContents)'));
   assert.match(body, /readChromeSettings\(uiStore\)/);
   assert.match(body, /frame: !\w+\.framelessWindow/);
   assert.match(body, /loadFile\([^)]*tab-strip\.html'\),\s*\{\s*query:/);
 });
 
 test('PR #80 Miguel Y2: every fire-and-forget create / reopen has a catch, so nothing rejects unhandled in main', () => {
-  // A call that is returned or awaited hands its rejection to its caller.
-  const calls = [...MAIN.matchAll(/tabShell\.(createWorktree|reopen)\(/g)]
+  // A call that is returned or awaited hands its rejection to its caller. `pw.tabShell` is the probe driver's (app/project-window-probe.js).
+  const calls = [...MAIN.matchAll(/(?:pw\.)?tabShell\.(createWorktree|reopen)\(/g)]
     .filter(m => !/(return|await)\s+$/.test(MAIN.slice(Math.max(0, m.index - 8), m.index)));
   assert.ok(calls.length >= 4, `found ${calls.length}`);
   for (const m of calls) {
@@ -539,7 +543,7 @@ test("L1: the project's own layout is served to this window's tab views and push
   assert.ok(at !== -1, 'registerLayoutHandlers is called');
   const call = callText(MAIN, at);
   // single-instance PR 2: one registration, served from the asking page's window's own store, sync and send (app/project-records.js scopeFor);
-  // #211: the project's own layout store, the install-wide file is only a default (makeProjectLayoutStore)
+  // #211: the project's own layout store, the install-wide file is only a default (layoutStoreMaker, app/project-records.js)
   assert.match(call, /scopeFor: projectRecords\.scopeFor\(viewOwner, 'layoutSync'\)/);
   assert.doesNotMatch(call, /store:|isSender:|send:/, 'no store, gate or push of its own: the scope carries them');
 });
@@ -659,10 +663,11 @@ test('#37: tab:checkPaths and tab:openPath are gated FIRST and resolve against t
   const open = channels.find(x => x.name === 'tab:openPath');
   assert.ok(check && open, 'both channels are registered');
   const cb = callText(MAIN, check.at);
-  assert.match(cb, /^ipcMain\.handle\(\s*'tab:checkPaths',\s*\(e, lists\) => \{\s*if \(!isTabView\(e\.sender\)\) return \[\];/);
+  // the gate is tabOf (isTabView first, null for any other sender: pinned above), and its null is refused before anything else
+  assert.match(cb, /^ipcMain\.handle\(\s*'tab:checkPaths',\s*\(e, lists\) => \{\s*const tab = tabOf\(e\.sender\);\s*return tab \? /);
   assert.match(cb, /fileLink\.check\(lists, tab\.cwd, fileFs\)/);
   const ob = callText(MAIN, open.at);
-  assert.match(ob, /^ipcMain\.handle\(\s*'tab:openPath',\s*\(e, p\) => \{\s*if \(!isTabView\(e\.sender\)\) return \{ ok: false, why: 'refused' \};/);
+  assert.match(ob, /^ipcMain\.handle\(\s*'tab:openPath',\s*\(e, p\) => \{\s*const tab = tabOf\(e\.sender\);\s*if \(!tab\) return \{ ok: false, why: 'refused' \};/);
   assert.match(ob, /fileLink\.open\(p, tab\.cwd, fileFs, shell\)/);
 });
 

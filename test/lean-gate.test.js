@@ -37,7 +37,7 @@ test('only a real true is lean', () => {
 test('wiring: the host pauses the summary tick on the gate, learns lean from the page, and drops a detached viewer', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
   assert.match(src, /if \(leanGate\.paused\(clients\.size\)\) return;\s*summary\.tick\(\)/);
-  assert.match(src, /msg\.type === 'lean'[\s\S]{0,200}leanGate\.set\(ws, msg\.on === true\)/);
+  assert.match(src, /controls\.register\('lean'[\s\S]{0,200}leanGate\.set\(ws, msg\.on === true\)/);
   assert.match(src, /leanGate\.drop\(ws\)/);
 });
 
@@ -50,5 +50,5 @@ test('D5, the other half: lean never stops main\'s process-tree sampler (it driv
 });
 
 test('the page\'s lean frame is on the control allow-list: off it, it would be typed into the pty as JSON', () => {
-  assert.ok(require('../host/control').CONTROL_TYPES.has('lean'));
+  assert.ok(require('./host-controls').CONTROL_TYPES.has('lean'));
 });

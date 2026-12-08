@@ -264,6 +264,11 @@ test('the chip pops the projects; picking one adds there from then on, and Undo 
   assert.strictEqual(t.calls.submit[0][0], 'C:\\q');
   await t.ipcMain.invoke('indexing:undo', overlayOf(t, 'toast').webContents, 'n1');
   assert.strictEqual(t.calls.undo[0][1], 'C:\\q');
+  // #201: the window remembers the pick for the session: the menu opens again with it checked.
+  t.calls.menu.length = 0;
+  t.ipcMain.emit('strip:indexChip', t.strip);
+  await new Promise(r => setImmediate(r));
+  assert.deepStrictEqual(t.calls.menu.map(m => [m.label, m.checked]), [['p', false], ['q', true]]);
 });
 
 test('a snapshot that throws (the journal unreadable for a moment) leaves the toast as it was: it still comes back once its note is filed (Dexter F5, PR #121)', async () => {

@@ -47,6 +47,8 @@ const ALLOWED_GLOBALS = new Set([
   // renderer.js calls it as a bare global inside the xterm key handler,
   // which is the only place that can stop the terminal eating Ctrl+B.
   'nextTab', 'TABS', 'DEFAULT_TAB', 'isKnownTab', 'isPanelToggle',
+  // app/council-display.js (#225 part 2): the Models tab's council section, one namespace, reached through `window.`.
+  'councilDisplay',
   // app/rail-icons.js (#85 follow-up): the rail tabs' vendored line icons, one namespace.
   'railIcons',
   // app/rail-groups.js (chrome grammar): the rail's Work / Repo / Me grouping, one namespace.
@@ -98,6 +100,8 @@ const ALLOWED_GLOBALS = new Set([
   'projectsDisplay',
   // app/style-display.js
   'styleDisplay', 'STYLE_SECTIONS', 'formatSetAt', 'describeSource', 'backgroundSectionView', 'coloursSectionView', 'toPercent', 'reduceStyle', 'emptyStyleState',
+  // app/model-name.js (BACKLOG #214): ONE name leaves its IIFE.
+  'modelName',
   // app/agent-card-display.js
   'instanceCounts', 'modelLine', 'modelEntry',
   // app/agent-state-display.js (BACKLOG #55): ONE name leaves its IIFE.
@@ -204,6 +208,10 @@ const ALLOWED_GLOBALS = new Set([
   'refreshButtonState',
   // app/models-catalogue.js (BACKLOG E #5, PR #60 review: Dexter F1/F4)
   'mergeCatalogueReply', 'shouldClearPending',
+  // app/dock-probe.js: the ?probe=1 dock driver, installed by renderer.js. ONE name leaves its IIFE.
+  'dockProbe',
+  // app/setting-reader.js: "ask main until it answers" for the Style tab's install-wide settings. ONE name leaves its IIFE.
+  'settingReader',
 ]);
 
 // The scripts renderer.html loads from ./, in document order. node_modules
@@ -313,7 +321,7 @@ test('the display modules the renderer needs are actually defined after loading'
   // module that has already been caught once.
   for (const fn of ['usageDisplay', 'careerDisplay', 'quotaDisplay', 'projectsDisplay',
                     'rosterWidth', 'faceSize', 'bugVaultDisplay',
-                    'vaultLockDisplay', 'styleDisplay', 'instanceCounts', 'modelLine', 'modelEntry',
+                    'vaultLockDisplay', 'styleDisplay', 'modelName', 'instanceCounts', 'modelLine', 'modelEntry',
                     'pasteAction', 'isPasteKey', 'pasteFrame', 'pasteFailureNote', 'fileEntries', 'pasteEventDecision', 'noUsablePathNote',
                     'emptyFavourites', 'normalizeFavourites', 'isFavourite', 'setFavourite',
                     'partitionFavourites', 'pinFavouritesFirst', 'filterCatalogue', 'refreshButtonState',

@@ -46,7 +46,12 @@
  *   'wait-games'                   written by Electron MAIN, app/main.js (the games' score store, host/game-scores.js,
  *                                  BACKLOG #41): the best of each wait game, install-wide. It opts in to withLock for a
  *                                  raise, since another window may be raising the same file.
- *   'look-global'                  written by Electron MAIN, app/main.js UI_KEY,
+ *   'home-projects'                written by Electron MAIN, app/home-record.js (Jiandu Home, documentation/DESIGN_PROJECT_HUB.md):
+ *                                  the projects Jiandu opened, the pins and the removed set, install-wide. Pins are made by hand,
+ *                                  so it opts in to withLock and readState: a file it could not read is never written over.
+ *   'home-window'                  written by Electron MAIN, app/home-window.js: Jiandu Home's size and place (saved on close and
+ *                                  hide). Regenerable, last-writer-wins: a bad value only centres Home at its default size.
+ *   'look-global'                 written by Electron MAIN, app/main.js UI_KEY,
  *                                  not by the host (see below).
  *
  * The list above was re-derived by grepping host/ and app/ for every store key

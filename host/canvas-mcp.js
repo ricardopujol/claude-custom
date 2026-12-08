@@ -6,7 +6,8 @@
  * it (measured: verify/probe71/probe-mcp-config.js, verify/probe-canvas-mcp.js).
  *
  * Two tools:
- *   canvas_render(html)         write the page the host watches (<state>/canvas/<session-id>/index.html), atomically
+ *   canvas_render(html)         write the page the host watches (<state>/canvas/_project-<hash>/index.html, the PROJECT's
+ *                               page since #175), atomically
  *   canvas_list_artifacts()     read the shelf the host keeps (host/canvas-shelf.js); read-only
  * A third, `canvas_add_button`, was considered and left out: a button is one line of HTML that calls `claudePanel.send(...)`,
  * which the render tool's description teaches; a tool would add always-on context for nothing.
@@ -17,15 +18,16 @@
  *
  * THE SESSION. The CLI's session id does not exist when this process is spawned, so the host keeps a POINTER FILE with it
  * (host/canvas-control.js: <state>/canvas/_tab-<port>.json) and this server re-reads it on every call, so `/clear` and
- * `--resume` follow. Env: CLAUDE_CUSTOM_CANVAS_ROOT (the state dir) and CLAUDE_CUSTOM_CANVAS_POINTER. With neither, every call is
- * an error answer, never a throw, and nothing is written. The id is checked before it becomes a path (host/canvas-store.js).
+ * `--resume` follow. The pointer is `{ sessionId, page }`: the session names the shelf, `page` the project's page key (#175).
+ * Env: CLAUDE_CUSTOM_CANVAS_ROOT (the state dir) and CLAUDE_CUSTOM_CANVAS_POINTER. With neither, every call is an error answer,
+ * never a throw, and nothing is written. The id and the key are checked before they become a path (host/canvas-store.js).
  *
  * Stdio, newline-delimited JSON-RPC 2.0, as the CLI speaks to MCP servers.
  */
 const fs = require('fs');
 const path = require('path');
 const readline = require('readline');
-const { panelDir, MAX_HTML_BYTES } = require('./canvas-store');
+const { panelDir, validSessionId, projectPageDir, pageSignature, WRITER_FILE, MAX_HTML_BYTES } = require('./canvas-store');
 const { readShelf } = require('./canvas-shelf');
 const { writeFileAtomic } = require('./atomic-write');
 
@@ -58,23 +60,35 @@ const ok = (text) => ({ content: [{ type: 'text', text }] });
 const fail = (text) => ({ content: [{ type: 'text', text }], isError: true });
 
 function createCanvasMcp({ root, pointerFile } = {}) {
-  function sessionDir() {
+  function pointer() {
     if (!root || !pointerFile) return null;
     try {
-      const id = JSON.parse(fs.readFileSync(pointerFile, 'utf8')).sessionId;
-      return panelDir(root, id);
+      const p = JSON.parse(fs.readFileSync(pointerFile, 'utf8'));
+      return p && typeof p === 'object' ? p : null;
     } catch { return null; }
   }
+  // The shelf is the session's; the page is the PROJECT's (#175), named by the pointer's `page` key. A pointer with no page key
+  // (an older host's) is refused with "restart the tab", never a write into the session folder.
+  function sessionDir() { const p = pointer(); return p ? panelDir(root, p.sessionId) : null; }
 
   function render(args) {
     const html = args && typeof args === 'object' ? args.html : undefined;
     if (typeof html !== 'string') return fail('canvas_render needs `html`: the complete page, as a string.');
     const bytes = Buffer.byteLength(html);
     if (bytes > MAX_HTML_BYTES) return fail(`The page is too big (${bytes} bytes, the limit is ${MAX_HTML_BYTES}). Make it smaller: inline only what it needs.`);
-    const dir = sessionDir();
+    const p = pointer();                                   // read once: the page folder and the writer come from the same pointer
+    const dir = p ? projectPageDir(root, p.page) : null;
+    // A session but no page key: the tab's host was started before #175 and this server is newer (a `git pull` and a restarted
+    // claude). Retrying never helps, so say what does (PR #276 Dexter F6).
+    if (!dir && p && validSessionId(p.sessionId) && p.page === undefined) {
+      return fail('Claude\'s panel cannot take a page in this tab until the tab is restarted (its host is older than this tool). Ask the user to restart the tab.');
+    }
     if (!dir) return fail('The panel is not ready yet (no session). Try again in a moment.');
     try {
       fs.mkdirSync(dir, { recursive: true });
+      // Who wrote which page, BEFORE the page (PR #276 Miguel M1): the host whose session this is docks the panel; the project's
+      // other tabs only follow the new page. Written first so the page's own change event already finds it.
+      writeFileAtomic(path.join(dir, WRITER_FILE), JSON.stringify({ sessionId: p.sessionId, signature: pageSignature(html) }));
       const file = path.join(dir, 'index.html');
       writeFileAtomic(file, html);
     } catch (err) { return fail(`Could not write the panel: ${err && err.message ? err.message : 'unknown error'}`); }

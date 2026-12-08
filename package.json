@@ -11,6 +11,8 @@
     "start": "electron .",
     "host": "node host/host.js",
     "test": "node scripts/with-heavy-lock.js node --test --test-concurrency=2 \"test/**/*.test.js\"",
+    "test:changed": "node scripts/test-changed.js",
+    "test:file": "node scripts/test-changed.js --files",
     "build:helper": "powershell -NoProfile -ExecutionPolicy Bypass -File helper/build.ps1",
     "bench:hooks": "node verify/measure-hook-latency.js",
     "mutate": "stryker run",
@@ -51,5 +53,10 @@
     "jsdom": "29.1.1",
     "marked": "18.1.1",
     "mermaid": "12.2.0"
+  },
+  "allowScripts": {
+    "electron": true,
+    "esbuild": true,
+    "node-pty": true
   }
 }

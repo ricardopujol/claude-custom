@@ -353,6 +353,36 @@ test('buildClaim: the touches become worktree + also; a fresh claim counts its o
   assert.strictEqual(O.buildClaim({ ...GOOD, touches: [] }), null);
 });
 
+// PR #275 Dexter F4: `worktree` is the latest TOUCH (a Read moves it); `wroteIn` is the lane the agent last WROTE in, so a
+// builder that writes in feat-b and then reads feat-c still counts for feat-b.
+test('buildClaim: wroteIn is the worktree of the latest write, whatever was read since; no write, no wroteIn', () => {
+  const touches = [
+    { worktree: FEAT, firstAt: 1000, lastAt: 1500, count: 2, wroteAt: 1400 },
+    { worktree: FEAT2, firstAt: 1800, lastAt: 2000, count: 1 },
+  ];
+  const b = O.buildClaim({ ...GOOD, touches });
+  assert.strictEqual(b.worktree, FEAT2, 'the latest touch is still where the agent is now');
+  assert.strictEqual(b.wroteIn, FEAT);
+  assert.strictEqual(b.wroteInAt, 1400);
+  const both = O.buildClaim({ ...GOOD, touches: [touches[0], { ...touches[1], wroteAt: 1900 }] });
+  assert.strictEqual(both.wroteIn, FEAT2, 'the later write wins');
+  const none = O.buildClaim({ ...GOOD, touches: [{ worktree: FEAT, firstAt: 1, lastAt: 2, count: 1 }] });
+  assert.ok(!('wroteIn' in none) && !('wroteInAt' in none));
+  const junk = O.buildClaim({ ...GOOD, touches: [{ worktree: FEAT, firstAt: 1, lastAt: 2, count: 1, wroteAt: NaN }] });
+  assert.ok(!('wroteIn' in junk), 'a time that is not a number is no write');
+});
+
+test('wroteIn round-trips through the claim file; a relative or junk one is dropped, never trusted', () => {
+  const r = O.parseClaim(O.serializeClaim({ ...GOOD, wroteIn: FEAT, wroteInAt: 1400 })).claim;
+  assert.strictEqual(r.wroteIn, FEAT);
+  assert.strictEqual(r.wroteInAt, 1400);
+  const rel = O.parseClaim(JSON.stringify({ ...GOOD, wroteIn: 'feat-x', wroteInAt: 1 })).claim;
+  assert.ok(!('wroteIn' in rel) && !('wroteInAt' in rel));
+  const noTime = O.parseClaim(JSON.stringify({ ...GOOD, wroteIn: FEAT, wroteInAt: 'x' })).claim;
+  assert.ok(!('wroteIn' in noTime), 'a write with no time is not proven');
+  assert.ok(!('wroteIn' in O.parseClaim(O.serializeClaim(GOOD)).claim));
+});
+
 test('buildClaim: the session goes into the record when it is a safe id, and only then', () => {
   const touches = [{ worktree: FEAT, firstAt: 1000, lastAt: 1500, count: 2 }];
   assert.strictEqual(O.buildClaim({ ...GOOD, touches }).sessionId, GOOD.sessionId);

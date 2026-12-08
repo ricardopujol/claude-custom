@@ -4,6 +4,7 @@
  * why persistence and DOM writes are deliberately kept out of this module.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fc = require('fast-check');
 
@@ -223,6 +224,6 @@ test('filterCatalogue: never changes its input, and a non-list is an empty one',
 });
 
 test('the Models panel uses filterCatalogue', () => {
-  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const src = rendererSource();
   assert.match(src, /let rows = filterCatalogue\(catalogue, \{ target, search, freeOnly \}\);/);
 });

@@ -6,6 +6,7 @@
  * vm context with the scripts that precede them, the way the page loads them.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -14,7 +15,7 @@ const vm = require('vm');
 const APP = path.join(__dirname, '..', 'app');
 const read = (f) => fs.readFileSync(path.join(APP, f), 'utf8');
 const HTML = read('renderer.html');
-const RENDERER = read('renderer.js');
+const RENDERER = rendererSource();
 const SCRIPTS = ['paste-action.js', 'chat-blocks.js', 'chat-view-state.js', 'chat-display.js'];
 
 test('the page loads the chat scripts after paste-action.js and before renderer.js', () => {
@@ -93,7 +94,7 @@ test('Ctrl+wheel over the chat zooms its conversation, never the page or the ter
   assert.doesNotMatch(block, /term\.options|fit\.fit|sendResize/);
   // the zoom is the CSS variable the conversation reads, and a saved record (this window's or another's) goes through the saver
   assert.match(HTML, /#chat-log \{[^}]*zoom: var\(--chat-zoom, 1\);/);
-  const take = RENDERER.slice(RENDERER.indexOf('function takeFontSettings('), RENDERER.indexOf('function refreshFontSettings('));
+  const take = RENDERER.slice(RENDERER.indexOf('function takeFontSettings('), RENDERER.indexOf('const fontSetting = window.settingReader.create({'));
   assert.match(take, /applyChatZoom\(chatZoomSaver\.record\(fontSettings\.chatZoom\)\)/);
 });
 

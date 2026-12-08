@@ -16,6 +16,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { rendererSource } = require('./renderer-source');
 
 const HOST = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
 
@@ -49,8 +50,7 @@ test('every type host.js broadcasts by hand is a real WebSocket message, not a t
   // The general shape check test/control.test.js applies to the CLIENT->HOST
   // vocabulary applies just as well to the new HOST->CLIENT one: `effort` is
   // a real type the renderer must have a branch for.
-  const rendererPath = path.join(__dirname, '..', 'app', 'renderer.js');
-  const renderer = fs.readFileSync(rendererPath, 'utf8');
+  const renderer = rendererSource();
   assert.ok(/msg\.type === ['"]effort['"]/.test(renderer),
     'app/renderer.js must handle the {type:"effort"} broadcast host.js now sends');
 });

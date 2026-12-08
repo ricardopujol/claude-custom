@@ -7,13 +7,14 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const APP = path.join(__dirname, '..', 'app');
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
-const RAW = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8');
+const RAW = rendererSource();
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
 const BROWSER = strip(fs.readFileSync(path.join(APP, 'repo-browser.js'), 'utf8'));
 const { TABS } = require('../app/side-tabs');
@@ -97,6 +98,6 @@ test('both control conversations of the browser are gated on the host\'s hello a
 test('the probe may read and operate the panel through the tab shell\'s whitelist', () => {
   const shell = fs.readFileSync(path.join(APP, 'tab-shell.js'), 'utf8');
   assert.match(shell, /'changesProbe'/);
-  assert.match(RENDERER, /case 'changesProbe':/);
+  assert.match(strip(dockProbeSource()), /case 'changesProbe':/);
   void VIEW_PROBE_ACTIONS;
 });

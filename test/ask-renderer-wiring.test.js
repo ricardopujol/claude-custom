@@ -6,12 +6,13 @@
  * verify/probe-ask-panel.js.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const APP = path.join(__dirname, '..', 'app');
-const JS = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+const JS = rendererSource();
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8').replace(/\r\n/g, '\n');
 const { TABS } = require('../app/side-tabs');
 
@@ -63,8 +64,8 @@ test('the profile lives in the page\'s localStorage, which every tab shares: one
 test('the probe actions the view may be driven with are on the allow-list', () => {
   const shell = fs.readFileSync(path.join(APP, 'tab-shell.js'), 'utf8');
   assert.match(shell, /'askState', 'askDo',/);
-  assert.match(JS, /case 'askState':/);
-  assert.match(JS, /case 'askDo':/);
+  assert.match(dockProbeSource(), /case 'askState':/);
+  assert.match(dockProbeSource(), /case 'askDo':/);
 });
 
 test('every class the panel builds has a rule in renderer.html', () => {

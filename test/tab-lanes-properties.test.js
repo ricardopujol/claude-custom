@@ -20,10 +20,14 @@ const RUNS = { numRuns: Number(process.env.LAYOUT_RUNS) || 300 };
 const phaseArb = fc.constantFrom('live', 'finishing', 'removing', 'remove-failed', 'kept');
 const laneArb = (i) => fc.record({
   started: fc.boolean(), starting: fc.boolean(), ended: fc.boolean(), briefing: fc.boolean(),
-  phase: phaseArb, badge: fc.constantFrom(null, 'merged', 'warn'),
+  phase: phaseArb, badge: fc.constantFrom(null, 'merged', 'warn'), brief: fc.constantFrom(undefined, null, true, false),
+  // PR #276 Dexter F4: nobody, an agent writing (count 1), or readers only (count 0).
+  occupancy: fc.constantFrom(null, { tags: ['builder'], more: 0, warn: false, lines: [], count: 1 }, { tags: ['EP'], more: 0, warn: false, lines: [], count: 0 }),
   setup: fc.constantFrom(null, { running: true }, { running: false, error: 'x' }),
   side: fc.boolean(), shell: fc.boolean(),
-}).map(r => ({ key: `lane${i}`, label: `lane${i}`, isDev: false, selected: false, ...r }));
+}).map(r => ({ key: `lane${i}`, label: `lane${i}`, isDev: false, selected: false, ...r,
+  // Occupancy only on MERGED lanes (F4): on a live lane it puts a claim-only tab on the strip (PR #275), which P4 and P7b predate.
+  occupancy: r.phase === "finishing" || r.phase === "kept" ? r.occupancy : null }));
 
 /**
  * A strip model: develop first, 0..12 lanes (each with 0..2 companions), exactly one selected entry (any of them),
@@ -56,15 +60,26 @@ const keysOf = (list) => list.map(e => e.key);
 
 // --- placeLanes ----------------------------------------------------------------------------
 
-test('P1: every lane is reachable exactly once, on the strip or as a menu row', () => {
+// #210 A: a merged lane (finishing or kept) whose brief reader said "no brief" waits for its removal and is listed nowhere.
+const MERGED = ['finishing', 'kept'];
+const writing = (e) => !!e.occupancy && e.occupancy.count > 0;
+const doneMerged = (e) => MERGED.includes(e.phase) && e.brief === false && !writing(e);   // F4: a writer keeps it listed
+
+test('P1: every lane is reachable exactly once, on the strip or as a menu row (a merged lane with no brief: on the strip or nowhere)', () => {
   fc.assert(fc.property(modelArb, closedArb, (entries, closed) => {
     const r = L.placeLanes(entries, closed);
     const lanes = entries.filter(e => !e.side && !e.shell).map(e => e.key);
+    const strip = keysOf(r.strip);
+    for (const e of entries) {
+      if (e.side || e.shell || !doneMerged(e) || strip.includes(e.key)) continue;
+      assert.ok(![...r.menu.notStarted, ...r.menu.merged].some(x => x.key === e.key), `${e.key} is merged with no brief and still listed`);
+    }
+    const reachable = (k) => { const e = entries.find(x => x.key === k); return !(doneMerged(e) && !strip.includes(k)); };
     const placed = [
       ...keysOf(r.strip).filter(k => lanes.includes(k)),
       ...r.menu.notStarted.map(x => x.key), ...r.menu.merged.map(x => x.key),
     ];
-    for (const k of lanes) assert.strictEqual(placed.filter(p => p === k).length, 1, `${k} placed ${placed.filter(p => p === k).length} times`);
+    for (const k of lanes) assert.strictEqual(placed.filter(p => p === k).length, reachable(k) ? 1 : 0, `${k} placed ${placed.filter(p => p === k).length} times`);
     // a closed row is for a lane with no entry, and appears once; a closed develop is menu.develop, never a Not started row
     const all = [...(r.menu.develop ? [r.menu.develop] : []), ...r.menu.notStarted, ...r.menu.merged].map(x => x.key);
     assert.strictEqual(new Set(all).size, all.length, 'no menu row repeats');

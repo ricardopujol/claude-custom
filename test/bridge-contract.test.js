@@ -30,6 +30,7 @@
  * feature.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -59,7 +60,7 @@ test('every IPC channel main sends on is listened for in a preload', () => {
 test('every window.harness member the renderer reaches for is exposed by the preload', () => {
   // THE GENERAL CHECK. `isPanelToggle` died exactly this way once already --
   // reachable through the bridge in one file, absent in the other, silent.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const preload = strip(read('preload.js'));
 
   // THE WHOLE PATH, not the first segment. Miguel, PR #42, A1.
@@ -120,7 +121,7 @@ test('the bridge guard detects a member that is called but not exposed', () => {
 test('every class the renderer toggles has a rule in renderer.html', () => {
   // A cue whose class has no styling is a cue that raises nothing. The third
   // string in FF4's chain, and the one with no runtime error of any kind.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const html = read('renderer.html');
 
   const toggled = new Set(
@@ -137,7 +138,7 @@ test('the attention cue is wired end to end, by name', () => {
   // feature broke rather than only which rule did.
   const main = strip(mainProcessSource());
   const preload = strip(read('preload.js'));
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const html = read('renderer.html');
 
   assert.match(main, /webContents\.send\(\s*['"]attention-cue['"]/, 'main must send the cue');
@@ -155,23 +156,11 @@ test('main.js gives the secret service a project, or the whole scope reverts', (
   // vault where every secret is shared again -- and before that guard existed,
   // deleting it reverted the entire feature silently.
   //
-  // Asserted against source because main.js is not loadable in a test: it
-  // requires electron. Same instrument as the channel and bridge checks above.
-  const fs = require('fs');
-  const path = require('path');
-  const main = strip(fs.readFileSync(path.join(APP, 'main.js'), 'utf8'));
-
-  const call = main.slice(main.indexOf('createSecretService('));
-  assert.ok(call.length > 0, 'main.js must construct the secret service');
-  const head = call.slice(0, call.indexOf('});') + 3);
-  assert.match(head, /project:/,
-    'createSecretService must be given a project -- without it every secret is shared');
-  // PR 2: NEW entries go under the project's state root, and entries saved
-  // under the project root (before the layout move) stay visible via `scopes`.
-  assert.match(head, /project: STATE_ROOT/,
-    "and it must be the window's own project's state root, not a literal or a default");
-  assert.match(head, /scopes: \[PROJECT_ROOT, LAUNCH_CWD\]/,
-    'older entries stay visible: scoped to the project root or the launch folder');
+  // The call moved with main's factory into app/project-records.js (secretsMaker), where it loads under plain node: the project and
+  // the scopes are behaviour in test/project-records-makers.test.js, and the call's text is pinned in test/source-contracts.test.js
+  // (project-records.js is mutated, so no test in the mutation command may read it as text). Here: main still hands that factory in.
+  const { mainOnly } = require('./main-source');
+  assert.match(mainOnly({ strip: true }), /makeSecrets: secretsMaker\(\{/, 'main builds each window\'s secrets with secretsMaker');
 });
 
 test('every class the vault list renders is actually reachable by a rule', () => {
@@ -190,7 +179,7 @@ test('every class the vault list renders is actually reachable by a rule', () =>
   // nobody emits matches nothing, whatever it contains.
   const fs = require('fs');
   const path = require('path');
-  const renderer = strip(fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8'));
+  const renderer = strip(rendererSource());
   const html = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
 
   const body = renderer.slice(renderer.indexOf('#vault-list'), renderer.indexOf('#vault-list') + 2000);
@@ -227,7 +216,7 @@ test('every class renderer.js EMITS as markup has a rule that can match it', () 
   // `.scope`, but nothing emits `.vault-row`, so that selector matches nothing
   // and `html.includes('.scope')` reports health. That is the exact trap that
   // made my first version of the #40 guard useless.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const html = read('renderer.html');
 
   // LITERAL class names only. A `class="${cond ? 'a' : 'b'}"` is computed at
@@ -353,7 +342,7 @@ test('a failed delete is surfaced, not swallowed by a re-render', () => {
   // Miguel raised it: scoping gave `{ok:false}` a SECOND meaning. It used to
   // mean only "already gone" -- benign, and defensible to discard. It now also
   // means "not yours", and both answered by redrawing a row that is still there.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
 
   const at = renderer.indexOf("secrets.remove(id)");
   assert.ok(at > 0, 'the vault list must still delete by id');
@@ -377,7 +366,7 @@ test('the melt confirmation puts Cancel before the destructive button', () => {
   // the password field, ahead of the safe one.
   //
   // Source-asserted because the order is a property of the emitted markup.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const cancel = renderer.indexOf('data-lock="melt-cancel"');
   const confirm = renderer.indexOf('data-lock="melt-confirm"');
   assert.ok(cancel > 0 && confirm > 0, 'both melt buttons must exist');
@@ -394,7 +383,7 @@ test('every password field in the lock panel has a real label', () => {
   // Miguel A7: all three had a placeholder only, which is a WCAG 3.3.2 failure
   // on the field holding a vault key. Placeholders are not labels -- they vanish
   // on input and are not reliably announced.
-  const renderer = strip(read('renderer.js'));
+  const renderer = strip(rendererSource());
   const html = read('renderer.html');
 
   const passwordInputs = [...renderer.matchAll(/<input[^>]*type="password"[^>]*>/g)];
@@ -409,10 +398,10 @@ test('every password field in the lock panel has a real label', () => {
 });
 
 // --- host control frames added by worktree tabs ------------------------------
-// A control type missing from CONTROL_TYPES is typed into the pty as literal
-// JSON (happened twice). Each of these must be a known type AND have a
-// dispatch branch in host.js, or the frame is dropped after being classified.
-const { parseControlFrame } = require('../host/control');
+// A control type with no registered handler is typed into the pty as literal
+// JSON (happened twice while the allowed list and the handlers were two lists).
+// Each of these must be registered in host.js (host/control-registry.js).
+const { parseControlFrame, controlHandler } = require('./host-controls');
 const HOST_SRC = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
 
 for (const type of ['stop', 'raise']) {
@@ -421,7 +410,7 @@ for (const type of ['stop', 'raise']) {
   });
 
   test(`host.js dispatches ${type}`, () => {
-    assert.ok(HOST_SRC.includes(`msg.type === '${type}'`), `dispatchControl must handle ${type}`);
+    assert.ok(controlHandler(type), `host.js must register ${type}`);
   });
 }
 
@@ -431,13 +420,12 @@ test('hello tells every client which control types this host accepts', () => {
   const at = HOST_SRC.indexOf("type: 'hello'");
   assert.ok(at !== -1);
   const hello = HOST_SRC.slice(at, HOST_SRC.indexOf('});', at));
-  assert.match(hello, /controls:\s*\[\.\.\.CONTROL_TYPES\]/);
-  assert.match(HOST_SRC, /\bCONTROL_TYPES\b[^;]*\}\s*=\s*require\('\.\/control'\)/);
+  assert.match(hello, /controls:\s*controls\.types\(\)/);
+  assert.match(HOST_SRC, /const controls = createControlRegistry\(\);/);
 });
 
 test('raise answers the sender with raised + a window count, and tells every window', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'raise'");
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+  const branch = controlHandler('raise');
   // The sender is a one-shot client, not a window: `windows` counts the OTHERS,
   // and only they are told to come forward.
   assert.match(branch, /const targets = raiseTargets\(clients, ws\)/);
@@ -447,8 +435,7 @@ test('raise answers the sender with raised + a window count, and tells every win
 });
 
 test('stop runs shutdown() and then exits', () => {
-  const at = HOST_SRC.indexOf("msg.type === 'stop'");
-  const branch = HOST_SRC.slice(at, HOST_SRC.indexOf('if (msg.type ===', at + 10));
+  const branch = controlHandler('stop');
   assert.ok(branch.indexOf('shutdown()') !== -1 && branch.indexOf('process.exit(0)') > branch.indexOf('shutdown()'));
 });
 

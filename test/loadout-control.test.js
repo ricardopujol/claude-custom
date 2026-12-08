@@ -16,7 +16,7 @@ const path = require('path');
 const { tmpDir } = require('./tmp-dir');
 const { createStore } = require('../host/store');
 const { createLoadoutControl, STORE_KEY } = require('../host/loadout-control');
-const { parseControlFrame, handleFrame, CONTROL_TYPES } = require('../host/control');
+const { parseControlFrame, handleFrame, CONTROL_TYPES } = require('./host-controls');
 const L = require('../host/loadout');
 
 function harness() {

@@ -1884,6 +1884,21 @@ test('criterion 10: a failing setup still starts the session, and the error stay
   assert.strictEqual(tabModel.phaseText(e), "Setup failed: run: 'npm ci' exited with 1 (output in L).");
 });
 
+test('PR #265 Miguel G6: createWorktree\'s answer says a failed setup (setupError), so Home never reads it as a clean success', async () => {
+  const h = harness({ running: { 7700: wt('dev') } });
+  await h.shell.open();
+  await flush();
+  h.setupResult = { ok: false, error: "run: 'npm ci' exited with 1 (output in L).", log: 'L' };
+  const r = await h.shell.createWorktree('feat/demo');
+  assert.strictEqual(r.ok, true, 'the lane was made');
+  assert.strictEqual(r.setupError, "run: 'npm ci' exited with 1 (output in L).");
+  const h2 = harness({ running: { 7700: wt('dev') } });
+  await h2.shell.open();
+  await flush();
+  const ok = await h2.shell.createWorktree('feat/demo');
+  assert.strictEqual(ok.setupError, undefined, 'a setup that passed says nothing');
+});
+
 test('a tab closed by hand while its setup runs leaves no setup error behind for a reopen', async () => {
   const h = harness({ running: { 7700: wt('dev') } });
   await h.shell.open();
@@ -3184,7 +3199,8 @@ test('ctrl-close R4: a re-check whose git read throws asks, and an unchanged one
 const OCC_NOW = 1_000_000_000;
 const claimIn = (name, over = {}) => ({
   agentId: 'a1', agent: 'electron-pro', worktree: wt(name), also: [], fromBranch: 'develop', fromRoot: wt('dev'),
-  hostPid: 4242, hostStartedAt: '1', firstAt: OCC_NOW - 4 * 60000, lastAt: OCC_NOW - 1000, count: 3, ...over,
+  hostPid: 4242, hostStartedAt: '1', firstAt: OCC_NOW - 4 * 60000, lastAt: OCC_NOW - 1000, count: 3,
+  wroteAt: OCC_NOW - 1000, ...over,     // a writer: only a writer marks a tab (PR #275 Dexter F4/F7)
 });
 
 test('occupancy: a tab a live claim sits in carries the strip mark; every other tab carries null', async () => {
@@ -3271,7 +3287,7 @@ test("occupancy: each started tab's page is pushed what is in it and what it lau
   claims = [];
   h.shell.refresh();
   const cleared = sentOcc().slice(first.length);
-  assert.deepStrictEqual(cleared.map(([, , p]) => p), [{ here: [], launched: [] }, { here: [], launched: [] }]);
+  assert.deepStrictEqual(cleared.map(([, , p]) => p), [{ here: [], launched: [], writing: [] }, { here: [], launched: [], writing: [] }]);
 });
 
 test("occupancy: a tab with no page yet is not pushed to, and occupancyFor answers a page's own question", async () => {

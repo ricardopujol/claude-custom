@@ -24,8 +24,9 @@ function rig(sessionId = SID) {
   fs.mkdirSync(root);
   const pointerFile = path.join(root, 'canvas', '_tab-4242.json');
   fs.mkdirSync(path.dirname(pointerFile), { recursive: true });
-  fs.writeFileSync(pointerFile, JSON.stringify({ sessionId }));
-  return { root, pointerFile, dir: (id = SID) => path.join(root, 'canvas', id) };
+  const page = '_project-0123456789abcdef';                 // #175: the project's page, which the pointer names
+  fs.writeFileSync(pointerFile, JSON.stringify({ sessionId, page }));
+  return { root, pointerFile, dir: (id = SID) => path.join(root, 'canvas', id), pageDir: path.join(root, 'canvas', page) };
 }
 
 // The real thing: the script, over stdio, as the CLI runs it.
@@ -46,7 +47,7 @@ test('as a process: newline-delimited JSON-RPC over stdio, tools/call writes the
   child.stdin.end();
   await new Promise(res => child.on('exit', res));
   assert.deepStrictEqual(answers.map(a => a.id), [1, 2, 3], 'one answer per request, none for the notification');
-  assert.strictEqual(fs.readFileSync(path.join(r.dir(), 'index.html'), 'utf8'), '<p>from a process</p>');
+  assert.strictEqual(fs.readFileSync(path.join(r.pageDir, 'index.html'), 'utf8'), '<p>from a process</p>');
 });
 
 test('as a process with no environment it still starts and answers, and refuses to write', async () => {

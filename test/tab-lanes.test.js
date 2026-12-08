@@ -60,13 +60,59 @@ test('a merged lane with no session goes to the Merged group; a merged lane stil
     lane('n'),
   ], []);
   assert.deepStrictEqual(keys(r.strip), ['dev', 'm3']);
-  assert.deepStrictEqual(r.menu.merged.map(x => [x.key, x.state]), [['m1', 'merged'], ['m2', 'merged']]);
-  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state]), [['n', 'not started']]);
+  // No brief reader said anything (`brief` absent): a kept lane kept its folder for its brief, a finishing one is not known.
+  assert.deepStrictEqual(r.menu.merged.map(x => [x.key, x.state]), [['m1', 'merged'], ['m2', 'merged, more work']]);
+  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state]), [['n', '']]);
+});
+
+test('#210 A: a merged lane with NO brief is not listed (it waits for its removal); one with a brief is "merged, more work"', () => {
+  const r = L.placeLanes([
+    dev({ selected: true }),
+    lane('gone1', { phase: 'finishing', brief: false }), lane('gone2', { phase: 'kept', brief: false }),
+    lane('more1', { phase: 'finishing', brief: true }), lane('more2', { phase: 'kept', brief: true }),
+    lane('run', { phase: 'finishing', brief: false, started: true }),
+  ], []);
+  assert.deepStrictEqual(keys(r.strip), ['dev', 'run'], 'a merged lane still running keeps its tab, brief or not');
+  assert.deepStrictEqual(r.menu.merged.map(x => [x.key, x.state]), [['more1', 'merged, more work'], ['more2', 'merged, more work']]);
+  assert.deepStrictEqual(r.menu.notStarted, []);
+});
+
+test('PR #276 Dexter F4: a merged lane with no brief but an agent WRITING in it stays a Merged row (PR #275 F7); readers only do not keep it', () => {
+  const writer = { tags: ['builder'], more: 0, warn: false, lines: [], count: 1 };
+  const readers = { tags: ['EP'], more: 0, warn: false, lines: [], count: 0 };
+  const r = L.placeLanes([
+    dev({ selected: true }),
+    lane('busy', { phase: 'finishing', brief: false, occupancy: writer }),
+    lane('idle', { phase: 'kept', brief: false, occupancy: readers }),
+  ], []);
+  assert.deepStrictEqual(keys(r.strip), ['dev'], 'still no tab for a merged lane (F7)');
+  assert.deepStrictEqual(r.menu.merged.map(x => [x.key, x.state]), [['busy', 'merged']]);
+});
+
+test('#210 A: a lane with no session has no "(not started)" suffix; "ended" and "closed" stay', () => {
+  const r = L.placeLanes([dev({ selected: true }), lane('n'), lane('e', { started: true, ended: true })], [{ key: 'z', label: 'feat/z' }]);
+  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state]), [['n', ''], ['e', 'ended'], ['z', 'closed']]);
+  const rows = L.lanesMenuRows(r.menu, []);
+  assert.strictEqual(rows.find(x => x.key === 'n').state, '');
 });
 
 test('a lane whose folder is being removed, or that failed to go, stays visible so its message is seen', () => {
   const r = L.placeLanes([dev({ selected: true }), lane('r', { phase: 'removing' }), lane('f', { phase: 'remove-failed', badge: 'warn' })], []);
   assert.deepStrictEqual(keys(r.strip), ['dev', 'r', 'f']);
+});
+
+test('#223: a lane an agent works in keeps its tab with no session; a mark with no tag, or junk, is nobody', () => {
+  const r = L.placeLanes([
+    dev({ selected: true }),
+    lane('a', { occupancy: { tags: ['EP'], more: 0, warn: false, lines: [], count: 1 } }),
+    lane('b', { occupancy: { tags: [], count: 1 } }), lane('c', { occupancy: {} }), lane('d', { occupancy: null }),
+    lane('e', { occupancy: 'EP' }), lane('f', { occupancy: { tags: 'EP', count: 1 } }),
+    // PR #275 Dexter F7: readers only (#81, count 0), and a count that is not a whole number, are nobody working here
+    lane('g', { occupancy: { tags: ['EX'], count: 0, readersOnly: true } }), lane('h', { occupancy: { tags: ['EP'], count: '1' } }),
+    lane('i', { occupancy: { tags: ['EP'] } }),
+  ], []);
+  assert.deepStrictEqual(keys(r.strip), ['dev', 'a']);
+  assert.deepStrictEqual(r.menu.notStarted.map(x => x.key), ['b', 'c', 'd', 'e', 'f', 'g', 'h', 'i']);
 });
 
 test('a lane keeps its tab while it has a side or shell tab, and the companions follow it', () => {
@@ -86,7 +132,7 @@ test('a selected side tab keeps its (unselected) branch tab on the strip', () =>
 
 test('closed-by-hand lanes are menu rows after the others, marked closed, and never duplicated', () => {
   const r = L.placeLanes([dev({ selected: true }), lane('a')], [{ key: 'z', label: 'feat/z' }, { key: 'a', label: 'a again' }]);
-  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state, x.closed]), [['a', 'not started', false], ['z', 'closed', true]]);
+  assert.deepStrictEqual(r.menu.notStarted.map(x => [x.key, x.state, x.closed]), [['a', '', false], ['z', 'closed', true]]);
 });
 
 test('junk in, no throw: non-array entries, null entries, closed rows without keys', () => {
@@ -265,4 +311,26 @@ test('2A (PR #227 Dexter 3): a tab holding messages is never pushed into +N, the
   const list = [dev({ selected: true }), lane('a'), lane('b'), lane('c', { messages: 2 })];
   const r = L.splitOverflow(list, 3);
   assert.deepStrictEqual([keys(r.shown), keys(r.hidden)], [['dev', 'a', 'c'], ['b']]);
+});
+
+// --- PR #275 Dexter F3, F7: a lane on the strip only by an agent's claim (#223) --------------------------------------------
+const mark = { tags: ['EP'], more: 0, warn: false, lines: [], count: 1 };
+
+test('Dexter F3: running lanes get the strip\'s slots before a claim-only lane; the claim-only lane goes to +N first', () => {
+  const list = [dev({ selected: true }), lane('b', { occupancy: mark }), lane('c', { started: true }), lane('d', { started: true })];
+  const r = L.splitOverflow(list, 3);
+  assert.deepStrictEqual([keys(r.shown), keys(r.hidden)], [['dev', 'c', 'd'], ['b']]);
+  const roomy = L.splitOverflow(list, 4);
+  assert.deepStrictEqual(keys(roomy.shown), ['dev', 'b', 'c', 'd'], 'with room, the strip keeps its order');
+});
+
+test('Dexter F3 + #210: a claim-only lane in +N is not "running" in the Lanes menu and has no suffix; a running one still is', () => {
+  const rows = L.lanesMenuRows({}, [lane('b', { occupancy: mark }), lane('c', { started: true })]);
+  assert.deepStrictEqual(rows.filter(x => x.type === 'row').map(x => [x.key, x.state]), [['b', ''], ['c', 'running']]);
+});
+
+test('Dexter F7: a merged lane kept on disk stays a Merged row with an agent in it; a live claim-only lane is on the strip', () => {
+  const r = L.placeLanes([dev({ selected: true }), lane('k', { phase: 'kept', occupancy: mark }), lane('f', { phase: 'finishing', occupancy: mark }), lane('a', { occupancy: mark })], []);
+  assert.deepStrictEqual(keys(r.strip), ['dev', 'a']);
+  assert.deepStrictEqual(r.menu.merged.map(x => x.key), ['k', 'f']);
 });

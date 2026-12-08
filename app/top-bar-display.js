@@ -17,6 +17,9 @@
  */
 (function (root) {
 
+// BACKLOG #214: the chip names the model ("Opus 5.5 · 1M"), the raw id is its hover text. app/model-name.js loads before this file.
+const modelName = typeof module !== 'undefined' && module.exports ? require('./model-name').modelName : root.modelName;
+
 // Approved 2026-09-23 (Ricardo): a PERSISTENT recognition cue, independent of
 // theme. Unlike --accent, which is chosen per project, these colours are
 // meant to mean the same model everywhere -- so they are fixed, not derived
@@ -160,14 +163,17 @@ function pendingResolver(pending, event) {
 
 const UNKNOWN = '—';   // em dash, same non-claim as the sibling display modules
 
-function chipState(value, pending, notice) {
+// `name(value)` is how the chip reads a known value (the model chip: app/model-name.js); the hover text keeps the value itself.
+function chipState(value, pending, notice, name = (v) => v) {
   const family = modelFamily(typeof value === 'string' ? value : null);
+  const known = typeof value === 'string' && value ? value : null;
   return {
-    value: typeof value === 'string' && value ? value : null,
-    label: typeof value === 'string' && value ? value : UNKNOWN,
+    value: known,
+    label: known ? name(known) || known : UNKNOWN,
+    hover: known || UNKNOWN,
     family,
     pending: !!pending,
-    pendingLabel: pending ? pending.value : null,
+    pendingLabel: pending ? name(pending.value) || pending.value : null,      // PR #276 L4: a requested full id reads by its name too
     notice: typeof notice === 'string' && notice ? notice : null,
   };
 }
@@ -182,7 +188,7 @@ function topBarState(input) {
   const family = modelFamily(typeof model === 'string' ? model : null);
   const n = notices && typeof notices === 'object' ? notices : {};
   return {
-    model: chipState(model, pendingModel, n.model),
+    model: chipState(model, pendingModel, n.model, modelName),
     effort: chipState(effort, pendingEffort, n.effort),
     accent: cueColour(family, theme),
   };
@@ -204,7 +210,7 @@ function writeChip(el, chip, verb) {
   if (chip.notice && !chip.pending) el.classList.add('notice'); else el.classList.remove('notice');
   el.title = chip.pending
     ? `switching ${verb} to ${chip.pendingLabel}…`
-    : (chip.notice || `${verb}: ${chip.label}`);
+    : (chip.notice || `${verb}: ${chip.hover || chip.label}`);
 }
 
 function topBarDisplay(els, state) {

@@ -21,8 +21,9 @@ function rig({ probePort = 51000, token = TOKEN } = {}) {
   const resolved = [];
   const windowApi = (root) => { resolved.push(root); const key = root === undefined ? 'A' : root; return apis[key] || null; };
   const opened = [];
-  const startProject = async (cwd) => { opened.push(cwd); return cwd.includes('BAD') ? { pw: null, error: 'start failed' } : { pw: { root: cwd }, existing: cwd.includes('OPEN'), first: null }; };
-  const appApi = createAppApi({ probePort, token, tempRoot: os.tmpdir(), registry, launchWindow: wins[0], startProject });
+  // PR 3: main's openProject (app/open-project.js) answers { ok, root, existing } | { ok: false, error }
+  const openProject = async ({ cwd }) => { opened.push(cwd); return cwd.includes('BAD') ? { ok: false, error: 'start failed' } : { ok: true, root: cwd, existing: cwd.includes('OPEN') }; };
+  const appApi = createAppApi({ probePort, token, tempRoot: os.tmpdir(), registry, launchWindow: wins[0], openProject });
   const route = (obj) => routeProbeLine(JSON.stringify(obj), { token, windowApi, appApi });
   return { route, calls, resolved, opened, appApi, wins };
 }
@@ -66,7 +67,7 @@ test('openProject is refused without BOTH the probe port and a real token', asyn
   const noPort = rig({ probePort: 0 });
   assert.match((await noPort.route({ cmd: 'openProject', token: TOKEN, cwd: path.join(os.tmpdir(), 'cc-x') })).error, /needs the probe driver/);
   assert.deepStrictEqual(noPort.opened, []);
-  const noToken = createAppApi({ probePort: 1, token: null, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, startProject: async () => { throw new Error('must not run'); } });
+  const noToken = createAppApi({ probePort: 1, token: null, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, openProject: async () => { throw new Error('must not run'); } });
   assert.match((await noToken.openProject(path.join(os.tmpdir(), 'x'))).error, /needs the probe driver/);
 });
 
@@ -104,7 +105,7 @@ test('isInside: the folder itself and anything under it, nothing beside or above
 
 test('webContents is the process\'s own command: it answers the count of pages the process holds, picking no window (PR #256 Miguel B1)', async () => {
   const t = rig();
-  const api = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, startProject: async () => ({}), countWebContents: () => 7 });
+  const api = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, openProject: async () => ({}), countWebContents: () => 7 });
   const r = await routeProbeLine(JSON.stringify({ cmd: 'webContents', token: TOKEN }), { token: TOKEN, windowApi: () => { throw new Error('must not pick a window'); }, appApi: api });
   assert.deepStrictEqual([r.ok, r.count, r.pid], [true, 7, process.pid]);
   assert.deepStrictEqual(await t.route({ cmd: 'webContents', token: 'wrong' }), { ok: false, error: 'bad token' });
@@ -129,11 +130,182 @@ test('isInside compares real paths: a junction inside the temp folder that point
 
 test('openProject is refused in a process that was launched with a port: its CLAUDE_CUSTOM_TOKEN is the launch window\'s alone (plan risk 6; PR #256 Miguel Y4)', async () => {
   const opened = [];
-  const api = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, portNamed: true, startProject: async (c) => { opened.push(c); return { pw: { root: c } }; } });
+  const api = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, portNamed: true, openProject: async (o) => { opened.push(o.cwd); return { ok: true, root: o.cwd }; } });
   const r = await api.openProject(path.join(os.tmpdir(), 'cc-probe-two', 'B'));
   assert.strictEqual(r.ok, false);
   assert.match(r.error, /port/);
   assert.deepStrictEqual(opened, [], 'no second window for a port-named launch');
-  const free = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, portNamed: false, startProject: async (c) => { opened.push(c); return { pw: { root: c } }; } });
+  const free = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, portNamed: false, openProject: async (o) => { opened.push(o.cwd); return { ok: true, root: o.cwd }; } });
   assert.strictEqual((await free.openProject(path.join(os.tmpdir(), 'cc-probe-two', 'B'))).ok, true);
+});
+
+// ---- single-instance PR 3 step 13 ---------------------------------------------------------------------------------------------------
+
+test('PR 3: openProject goes through main\'s openProject (the queue), with the cwd and show: shown', async () => {
+  const seen = [];
+  const api = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null,
+    openProject: async (o) => { seen.push(o); return { ok: true, root: 'R', existing: false }; } });
+  const r = await api.openProject(path.join(os.tmpdir(), 'cc-probe-si', 'A', 'dev'));
+  assert.deepStrictEqual(r, { ok: true, existing: false, root: 'R', pid: process.pid });
+  assert.deepStrictEqual(seen, [{ cwd: path.join(os.tmpdir(), 'cc-probe-si', 'A', 'dev'), show: 'shown' }]);
+  const failed = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null,
+    openProject: async () => ({ ok: false, error: 'the folder is gone' }) });
+  assert.deepStrictEqual(await failed.openProject(path.join(os.tmpdir(), 'x')), { ok: false, error: 'the folder is gone' });
+});
+
+test('PR 3: appLock and openWindows are the process\'s commands (token first, no window picked)', async () => {
+  const api = createAppApi({ probePort: 51000, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null,
+    openProject: async () => ({ ok: true }),
+    appLock: () => ({ owns: true, file: 'C:\s\app.json', pid: 4242 }),
+    openWindows: () => ({ clean: false, windows: [] }) });
+  const resolved = [];
+  const route = (obj) => routeProbeLine(JSON.stringify(obj), { token: TOKEN, windowApi: (r) => { resolved.push(r); return null; }, appApi: api });
+  assert.deepStrictEqual(await route({ cmd: 'appLock', token: TOKEN }), { ok: true, owns: true, file: 'C:\s\app.json', pid: 4242 });
+  assert.deepStrictEqual(await route({ cmd: 'openWindows', token: TOKEN }), { ok: true, record: { clean: false, windows: [] } });
+  assert.deepStrictEqual(await route({ cmd: 'appLock', token: 'wrong' }), { ok: false, error: 'bad token' });
+  assert.deepStrictEqual(resolved, []);
+});
+
+test('PR 3: reader-unsaved is a window command: it reports unsaved text for a tab without a real edit (token-gated like the rest)', async () => {
+  const got = [];
+  const windowApi = () => ({ async readerUnsaved(key, p) { got.push([key, p]); return { ok: true }; } });
+  const route = (obj) => routeProbeLine(JSON.stringify(obj), { token: TOKEN, windowApi, appApi: {} });
+  assert.deepStrictEqual(await route({ cmd: 'reader-unsaved', token: TOKEN, key: 'develop', path: 'notes.md' }), { ok: true });
+  assert.deepStrictEqual(got, [['develop', 'notes.md']]);
+  assert.match((await route({ cmd: 'reader-unsaved', token: TOKEN, key: 'develop' })).error, /needs a key and a path/);
+  assert.deepStrictEqual(await route({ cmd: 'reader-unsaved', token: 'nope', key: 'k', path: 'p' }), { ok: false, error: 'bad token' });
+});
+
+test('PR 3: window-hide is a window command (a restore\'s hidden window, verify/probe-single-instance.js case 8)', async () => {
+  let hidden = 0;
+  const route = (obj) => routeProbeLine(JSON.stringify(obj), { token: TOKEN, windowApi: () => ({ async hide() { hidden++; return { ok: true, visible: false }; } }), appApi: {} });
+  assert.deepStrictEqual(await route({ cmd: 'window-hide', token: TOKEN, window: 'B' }), { ok: true, visible: false });
+  assert.strictEqual(hidden, 1);
+});
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivors P1-P4) ------------------------------------------------------------------------------
+
+const net = require('net');
+const { startProbeServer } = require('../app/probe-driver');
+
+const quietLog = () => { const l = { errors: [], logs: [] }; l.error = (...a) => l.errors.push(a.join(' ')); l.log = (...a) => l.logs.push(a.join(' ')); return l; };
+const listening = (server) => new Promise((resolve, reject) => {
+  if (server.listening) return resolve();
+  server.once('listening', resolve); server.once('error', reject);
+});
+// Every server here is closed with its sockets destroyed first: net.Server.close waits for open connections.
+const SOCKETS = new WeakMap();
+const track = (server) => { const set = new Set(); SOCKETS.set(server, set); server.on('connection', (c) => set.add(c)); return server; };
+const closeServer = (server) => new Promise((resolve) => { for (const c of SOCKETS.get(server) || []) c.destroy(); server.close(() => resolve()); });
+const connect = (port) => new Promise((resolve, reject) => { const s = net.connect(port, '127.0.0.1', () => resolve(s)); s.once('error', reject); });
+const firstLine = (sock) => new Promise((resolve, reject) => {
+  let buf = '';
+  sock.setEncoding('utf8');
+  sock.on('data', (d) => { buf += d; const i = buf.indexOf('\n'); if (i >= 0) resolve(buf.slice(0, i + 1)); });
+  sock.once('error', reject);
+  sock.once('close', () => resolve(buf));
+});
+
+// P1 (High): the server itself had no test. A mutant that listens on '' binds every interface; one that drops the 'error' listener lets
+// a single socket reset crash the whole app.
+test('startProbeServer listens on 127.0.0.1 only and answers one JSON line ending in a newline (#231 P1)', { timeout: 5000 }, async (t) => {
+  const log = quietLog();
+  const appApi = createAppApi({ probePort: 1, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, openProject: async () => ({}), countWebContents: () => 3 });
+  const server = track(startProbeServer({ port: 0, token: TOKEN, lineMax: 4096, windowApi: () => null, appApi, log }));
+  t.after(() => closeServer(server));
+  await listening(server);
+  assert.strictEqual(server.address().address, '127.0.0.1');
+  const sock = await connect(server.address().port);
+  t.after(() => sock.destroy());
+  sock.write(JSON.stringify({ cmd: 'webContents', token: TOKEN }) + '\n');
+  const line = await firstLine(sock);
+  assert.ok(line.endsWith('\n'), 'the reply ends in a newline');
+  assert.deepStrictEqual(JSON.parse(line), { ok: true, count: 3, pid: process.pid });
+  assert.deepStrictEqual(log.errors, []);
+});
+
+test('startProbeServer cuts off a peer that sends more than lineMax bytes with no newline (#231 P1)', { timeout: 5000 }, async (t) => {
+  const server = track(startProbeServer({ port: 0, token: TOKEN, lineMax: 64, windowApi: () => null, appApi: {}, log: quietLog() }));
+  t.after(() => closeServer(server));
+  await listening(server);
+  const sock = await connect(server.address().port);
+  const closed = new Promise((resolve) => sock.once('close', resolve));
+  sock.on('error', () => {});
+  sock.write('x'.repeat(65));
+  await closed;
+  assert.ok(true, 'the server closed the socket');
+});
+
+test('startProbeServer: an error on a connection socket is handled, not thrown (#231 P1)', { timeout: 5000 }, async (t) => {
+  const server = track(startProbeServer({ port: 0, token: TOKEN, lineMax: 4096, windowApi: () => null, appApi: {}, log: quietLog() }));
+  t.after(() => closeServer(server));
+  await listening(server);
+  const accepted = new Promise((resolve) => server.once('connection', resolve));
+  const client = await connect(server.address().port);
+  t.after(() => client.destroy());
+  const sock = await accepted;
+  assert.ok(sock.listenerCount('error') >= 1, 'the connection socket has an error listener');
+  assert.doesNotThrow(() => sock.emit('error', new Error('ECONNRESET')));
+});
+
+test('startProbeServer on a busy port logs the error and does not throw (#231 P1)', { timeout: 5000 }, async (t) => {
+  const busy = net.createServer();
+  await new Promise((resolve) => busy.listen(0, '127.0.0.1', resolve));
+  t.after(() => closeServer(busy));
+  const log = quietLog();
+  const server = track(startProbeServer({ port: busy.address().port, token: TOKEN, lineMax: 4096, windowApi: () => null, appApi: {}, log }));
+  t.after(() => closeServer(server));
+  // The event, not a sleep: the module's own 'error' listener was added first, so it has run when this one fires.
+  // Bounded (the test's own 5 s timeout is the backstop): a regression that never errors fails here with a clear message, never hangs.
+  let timer;
+  await Promise.race([
+    new Promise((resolve) => server.once('error', resolve)),
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('no error event within 3 s on a busy port')), 3000); }),
+  ]).finally(() => clearTimeout(timer));
+  assert.strictEqual(log.errors.length, 1);
+  assert.match(log.errors[0], /probe driver/);
+});
+
+// P2: the token-length bound of openProject, at the boundary.
+test('openProject needs a token of at least 16 characters: 15 is refused, 16 opens (#231 P2)', async () => {
+  const opened = [];
+  const mk = (token) => createAppApi({ probePort: 51000, token, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null,
+    openProject: async (o) => { opened.push(o.cwd); return { ok: true, root: o.cwd }; } });
+  const cwd = path.join(os.tmpdir(), 'cc-probe-p2');
+  const short = await mk('x'.repeat(15)).openProject(cwd);
+  assert.strictEqual(short.ok, false);
+  assert.deepStrictEqual(opened, []);
+  assert.strictEqual((await mk('x'.repeat(16)).openProject(cwd)).ok, true);
+  assert.deepStrictEqual(opened, [cwd]);
+});
+
+// P3: the two early refusals of routeProbeLine, before any window is picked.
+test('routeProbeLine refuses non-JSON and a missing cmd exactly, and picks no window (#231 P3)', async () => {
+  const picked = [];
+  const deps = { token: TOKEN, windowApi: (r) => { picked.push(r); return { async state() { return { ok: true }; } }; }, appApi: {} };
+  assert.deepStrictEqual(await routeProbeLine('not json', deps), { ok: false, error: 'not JSON' });
+  assert.deepStrictEqual(await routeProbeLine(JSON.stringify({ token: TOKEN }), deps), { ok: false, error: 'no cmd' });
+  assert.deepStrictEqual(picked, [], 'no window was looked up');
+});
+
+// P4: isInside's edges: a missing drive returns, empty sides are false, case is folded on Windows; webContents with no counter.
+test('isInside: an unmapped drive returns false, empty or missing sides are false, case is folded on win32 (#231 P4)', () => {
+  const tmp = os.tmpdir();
+  // A drive that is not mapped HERE, found by asking (no letter is assumed): the parent climb must stop at its missing root.
+  const fs = require('fs');
+  const free = 'ZYXWVUTSRQPONMLKJIHGFED'.split('').find((l) => !fs.existsSync(l + ':\\'));
+  if (process.platform === 'win32' && free) assert.strictEqual(isInside(tmp, free + ':\\nope\\x'), false);
+  assert.strictEqual(isInside(tmp, ''), false);
+  assert.strictEqual(isInside('', tmp), false);
+  assert.strictEqual(isInside(undefined, tmp), false);
+  // '' must not resolve to the working folder: under a mutant that lets '' through, both of these read true.
+  assert.strictEqual(isInside(process.cwd(), ''), false);
+  assert.strictEqual(isInside('', process.cwd()), false);
+  // Case is folded on win32. realpath gives an EXISTING folder its real case, so the folders here do not exist.
+  if (process.platform === 'win32') assert.strictEqual(isInside(path.join(tmp, 'cc-NoSuch-P4'), path.join(tmp, 'cc-nosuch-p4', 'x')), true);
+});
+
+test('webContents with no counter answers count: null (#231 P4)', async () => {
+  const api = createAppApi({ probePort: 1, token: TOKEN, tempRoot: os.tmpdir(), registry: createProjectRegistry(), launchWindow: null, openProject: async () => ({}) });
+  assert.strictEqual((await api.webContents()).count, null);
 });

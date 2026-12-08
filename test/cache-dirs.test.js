@@ -91,3 +91,75 @@ test("main.js calls useOwnCaches at the top level, before app.whenReady, and not
   assert.ok(ready > at, 'app.whenReady comes after it');
   assert.ok(!lines.slice(0, ready).some(l => /^app\.on\('ready'/.test(l)), 'no earlier ready handler');
 });
+
+test('removeOwn (single-instance PR 3 step 6): a handed-off launch removes its own cache folder before app.exit(0), which skips will-quit', () => {
+  const fs = require('fs');
+  const { removeOwn, cacheDirFor } = require('../app/cache-dirs');
+  const tmp = require('./tmp-dir').tmpDir('cc-cache-own-');
+  fs.mkdirSync(path.join(cacheDirFor(4242, tmp), 'Cache'), { recursive: true });
+  fs.mkdirSync(cacheDirFor(4343, tmp), { recursive: true });
+  assert.strictEqual(removeOwn(4242, tmp), true);
+  assert.ok(!fs.existsSync(cacheDirFor(4242, tmp)));
+  assert.ok(fs.existsSync(cacheDirFor(4343, tmp)), 'another process\'s folder stays');
+  assert.strictEqual(removeOwn(4242, tmp), true, 'already gone is fine (force)');
+});
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27 survivors C1-C4) ------------------------------------------------------------------------------
+
+// C1 (High): every test above builds names through PREFIX or cacheDirFor, so they move with a mutated prefix. With an empty prefix the
+// sweep deletes, recursively, every numeric-named folder in %TEMP% whose number is not a live pid. The prefix is pinned as a literal.
+test('the cache folder name is the literal claude-custom-cache-<pid>, and a bare number is never ours (#231 C1)', () => {
+  assert.equal(path.basename(cacheDirFor(42, 'T')), 'claude-custom-cache-42');
+  assert.equal(PREFIX, 'claude-custom-cache-');
+  assert.equal(pidOfName('42'), null);
+  assert.equal(pidOfName('claude-custom-cache-42'), 42);
+});
+
+test('sweepStale never touches a bare numeric folder, even for a dead pid (#231 C1)', () => {
+  const tmp = scratch();
+  fs.mkdirSync(path.join(tmp, '33'));
+  fs.writeFileSync(path.join(tmp, '33', 'keep.txt'), 'x');
+  assert.deepEqual(sweepStale(tmp, () => false), []);
+  assert.ok(fs.existsSync(path.join(tmp, '33', 'keep.txt')));
+});
+
+// C2: the removes are recursive (Chromium leaves files in the folder), and useOwnCaches really sweeps.
+test('sweepStale removes a stale folder that holds files (#231 C2)', () => {
+  const tmp = scratch();
+  fs.mkdirSync(path.join(cacheDirFor(11, tmp), 'Cache'), { recursive: true });
+  fs.writeFileSync(path.join(cacheDirFor(11, tmp), 'Cache', 'data_0'), 'x');
+  assert.deepEqual(sweepStale(tmp, () => false), [`${PREFIX}11`]);
+  assert.ok(!fs.existsSync(cacheDirFor(11, tmp)));
+});
+
+test('useOwnCaches sweeps a dead process\'s folder, and its will-quit removes its own folder with files in it (#231 C2)', () => {
+  const tmp = scratch();
+  const dead = 2 ** 22 + 12345;
+  fs.mkdirSync(cacheDirFor(dead, tmp));
+  fs.writeFileSync(path.join(cacheDirFor(dead, tmp), 'f'), 'x');
+  const o = fakeApp(); useOwnCaches(o.app, process.pid, tmp, {});
+  assert.ok(!fs.existsSync(cacheDirFor(dead, tmp)), 'the stale folder is swept at start');
+  fs.writeFileSync(path.join(cacheDirFor(process.pid, tmp), 'index'), 'x');
+  o.quit();
+  assert.ok(!fs.existsSync(cacheDirFor(process.pid, tmp)), 'the own folder, with a file in it, is removed at will-quit');
+});
+
+// C3: EPERM means "alive, not ours to signal"; any other error means gone.
+test('pidAlive reads EPERM as alive and ESRCH as gone (#231 C3)', (t) => {
+  const real = process.kill;
+  t.after(() => { process.kill = real; });
+  process.kill = () => { throw Object.assign(new Error('perm'), { code: 'EPERM' }); };
+  assert.equal(pidAlive(7), true);
+  process.kill = () => { throw Object.assign(new Error('srch'), { code: 'ESRCH' }); };
+  assert.equal(pidAlive(7), false);
+});
+
+// C4: return values and defaults.
+test('sweepStale and livePeers return [] for an empty or missing folder; cacheSwitches has one switch by default (#231 C4)', () => {
+  const tmp = scratch();
+  assert.deepEqual(sweepStale(tmp), []);
+  assert.deepEqual(sweepStale(path.join(tmp, 'missing')), []);
+  assert.deepEqual(livePeers(1, path.join(tmp, 'missing')), []);
+  assert.equal(cacheSwitches(1, tmp).length, 1);
+  assert.deepEqual(cacheSwitches(1, tmp, true)[1], ['disable-gpu-shader-disk-cache', '']);
+});

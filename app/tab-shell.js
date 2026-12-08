@@ -276,6 +276,9 @@ function createShell(deps) {
     // BACKLOG #141: what the strip keeps between runs (host/strip-layout.js): `load()` -> { order, closed } and
     // `save({ order, closed })`. Optional; either may throw, and neither ever takes the strip down.
     layout = null,
+    // BACKLOG #210 A: `has(branch, folder)` -> true | false, whether a merged lane's branch still has a handoff brief (more work
+    // on it). A merged lane with none is not listed in the Lanes menu. Optional; absent, throwing or junk is "not known": listed.
+    briefs = null,
   } = deps;
   for (const k of HOST_DEPS) {
     if (!hosts || typeof hosts[k] !== 'function') throw new TypeError(`createShell: hosts.${k} is required`);
@@ -391,6 +394,28 @@ function createShell(deps) {
       log('[shell] marks.markFor threw:', err && err.message);
       return null;
     }
+  }
+
+  // #210 A: does a MERGED lane still have a brief? Only merged lanes are asked (the menu's only use of it); true / false, or null for
+  // "not known" (no reader, a throw, a junk answer), which keeps the lane listed. The phases are tab-lanes' own list (PR #276 L2).
+  // The reader touches the disk, and model() runs on every publish, so an answer is kept until git's next answer (reconcileWith clears
+  // it): a brief written or removed is seen on the next refresh, never by a snapshot or a menu (PR #276 Miguel L3).
+  const briefCache = new Map();          // lane key -> true | false | null
+  function readBrief(e) {
+    if (!briefs || typeof briefs.has !== 'function' || isCompanionEntry(e) || e.isDev || !tabLanes.MERGED_PHASES.includes(e.phase)) return null;
+    if (briefCache.has(e.key)) return briefCache.get(e.key);
+    const branch = branchOf(e.key);
+    const t = state.tabs.find(x => keyOf(x.path) === e.key);
+    if (!branch || !t) return null;
+    let answer = null;
+    try {
+      const has = briefs.has(branch, t.path);
+      answer = typeof has === 'boolean' ? has : null;
+    } catch (err) {
+      log('[shell] briefs.has threw:', err && err.message);
+    }
+    briefCache.set(e.key, answer);
+    return answer;
   }
 
   // The CPU warning chip is decoration too: a reader that fails or answers oddly draws none.
@@ -531,6 +556,8 @@ function createShell(deps) {
           : t && t.ended === true && e.side === true ? SIDE_ENDED_TEXT
           : t && t.ended === true && e.shell === true ? SHELL_ENDED_TEXT : tabModel.phaseText(e),
         mark: readMark(branchOf(e.key)),
+        // #210 A: a merged lane's brief (true / false / null for not known); app/tab-lanes.js placeLanes hides one with none.
+        brief: readBrief(e),
         // #119 A6: the GitHub issue this lane was started from ({ number, title, url } or null).
         issue: isCompanionEntry(e) ? null : issueOf(e.key),
         // #119 A6: this tab's lane brief is being written, and its session waits for it.
@@ -549,12 +576,17 @@ function createShell(deps) {
 
   // What one tab's page is told: the claims that sit in its folder (its banner and keystroke confirm) and the
   // ones its own session launched (its hub cards). Only what changed is sent.
-  const EMPTY_OCCUPANCY = JSON.stringify({ here: [], launched: [] });
+  const EMPTY_OCCUPANCY = JSON.stringify({ here: [], launched: [], writing: [] });
+  // #151 for the roster too (PR #275 Dexter F2): develop's page, and its side and shell tabs, list no visitor.
+  const payloadFor = (tab, claims) => {
+    const folder = tab.folderKey || tab.key;
+    return occupancyDisplay.viewPayload(claims, folder, { keyOf, develop: state.tabs.some(t => t.isDev && keyOf(t.path) === folder) });
+  };
   function pushOccupancy() {
     const claims = readClaims();
     for (const tab of tabs.values()) {
       if (!tab.view) continue;
-      const payload = occupancyDisplay.viewPayload(claims, tab.folderKey || tab.key, { keyOf });
+      const payload = payloadFor(tab, claims);
       const text = JSON.stringify(payload);
       if (text === tab.occupancySent) continue;
       tab.occupancySent = text;
@@ -566,7 +598,7 @@ function createShell(deps) {
   function occupancyFor(sender) {
     const tab = tabForSender(sender);
     if (!tab) return null;
-    const payload = occupancyDisplay.viewPayload(readClaims(), tab.folderKey || tab.key, { keyOf });
+    const payload = payloadFor(tab, readClaims());
     tab.occupancySent = JSON.stringify(payload);
     return payload;
   }
@@ -586,7 +618,10 @@ function createShell(deps) {
   }
 
   /** The tabs you can see (1B), in strip order, from a model. Ctrl+Tab and a close's neighbour only ever land here. */
-  const visibleOf = (m) => tabLanes.placeLanes(m, []).strip;
+  // Not a lane that is on the strip only by an agent's claim (#223): the shell never picks one by itself (a close, Ctrl+Tab, the
+  // first running tab), or it would start a session in the worktree a builder writes in (PR #275 Dexter F1). A click on its tab
+  // still selects it, as a click on its Lanes row did.
+  const visibleOf = (m) => tabLanes.placeLanes(m.map(e => (e.occupancy ? { ...e, occupancy: null } : e)), []).strip;
 
   // Lanes reopened since git last listed the worktrees: state.tabs lags them, so a prune must not take their slot (PR #227 Dexter r2 A).
   const reopenedUnlisted = new Set();
@@ -1108,6 +1143,7 @@ function createShell(deps) {
   const usableAnswer = (o) => !!o && Array.isArray(o.worktrees) && o.worktrees.some(w => w && w.isDev === true);
 
   function reconcileWith(observation) {
+    briefCache.clear();           // git has answered: ask the brief reader again (PR #276 L3)
     const before = model();
     const usable = usableAnswer(observation);
     if (usable) listedKeys = new Set(observation.worktrees.map(w => keyOf(w.path)));
@@ -1899,7 +1935,9 @@ function createShell(deps) {
     }
     const tab = tabByKey(key);
     if (tab && key === selectedKey && !tab.started && !tab.starting) start(tab);
-    return { ok: true, path: made.path };
+    // the lane is made either way; a failed setup is said, so a caller (Jiandu Home) never reads it as a clean success (PR #265 Miguel G6)
+    const st = setups.get(key);
+    return st && st.running === false && typeof st.error === 'string' && st.error ? { ok: true, path: made.path, setupError: st.error } : { ok: true, path: made.path };
   }
 
   /**
@@ -2692,7 +2730,7 @@ function shortcutWillAct(action, shell) {
 const PROBE_TOKEN_MIN = 16;
 // The selected view's probe actions (layout pass L1): named, so the driver can
 // never hand the page a string of code to run.
-const VIEW_PROBE_ACTIONS = new Set(['previewState', 'previewDo', 'animState', 'state', 'move', 'select', 'toggleAll', 'dropOwn', 'measure', 'openMenu', 'closeMenu', 'secretRedraw', 'reconnect', 'focusState',
+const VIEW_PROBE_ACTIONS = new Set(['previewState', 'previewDo', 'animState', 'state', 'move', 'select', 'dropOwn', 'openMenu', 'closeMenu', 'reconnect', 'focusState',
   // dockable panels D1: verify/probe-dock-tree.js
   'boxes', 'layout', 'dock', 'hide', 'show', 'foldAll', 'drag', 'tabClick', 'gutter', 'gutterRace', 'abortedDrag', 'menuTick', 'menuButton', 'squeeze',
   // dockable panels D3: verify/probe-dock-tree.js
@@ -2723,6 +2761,8 @@ const VIEW_PROBE_ACTIONS = new Set(['previewState', 'previewDo', 'animState', 's
   'wandState', 'wandClick', 'wandSetField', 'wandDrag', 'wandFocus', 'wandKey',
   // BACKLOG #119 A7: verify/probe-schedules.js reads the Schedules panel and clicks a row
   'schedulesState', 'schedulesClick',
+  // #225 part 2: verify/probe-council-models.js reads the Models tab's council section and types into its ask box
+  'councilState', 'councilDo',
   // backlog #63: verify/probe-resource-panel.js reads the Resources panel and chip, and clicks them
   'resourcesState', 'resourcesClick', 'resourcesChipMenu', 'resourcesHistoryDo',
   // backlog #41: verify/probe-games.js reads the Games panel and operates it
@@ -2790,6 +2830,34 @@ async function handleProbeCommand(line, api, expectedToken) {
       // single-instance PR 2: the process's own commands (app/probe-driver.js answers them): the windows it holds, and opening one more.
       case 'windows': return { ok: true, ...(await api.windows()) };
       case 'webContents': return await api.webContents();
+      // single-instance PR 3 (verify/probe-single-instance.js): the app lock, the crash-restore record, and unsaved reader text with no edit
+      case 'appLock': return await api.appLock();
+      case 'openWindows': return await api.openWindows();
+      // Jiandu Home (verify/probe-home.js): the process's Home window, read and clicked in its real page
+      case 'home': return await api.home();
+      case 'homeShow': return await api.homeShow();
+      case 'homeClose': return await api.homeClose();
+      case 'homeClick':
+        if (typeof cmd.key !== 'string' || !cmd.key || typeof cmd.act !== 'string' || !cmd.act) return { ok: false, error: 'homeClick needs a key and an act' };
+        return await api.homeClick(cmd.key, cmd.act);
+      case 'homeType':
+        if (typeof cmd.text !== 'string') return { ok: false, error: 'homeType needs a text' };
+        return await api.homeType(cmd.text);
+      case 'homeDblClick':
+        if (typeof cmd.key !== 'string' || !cmd.key || typeof cmd.act !== 'string' || !cmd.act) return { ok: false, error: 'homeDblClick needs a key and an act' };
+        return await api.homeDblClick(cmd.key, cmd.act);
+      case 'homeField':
+        if (typeof cmd.key !== 'string' || !cmd.key || (cmd.field !== 'prefix' && cmd.field !== 'name') || typeof cmd.value !== 'string') {
+          return { ok: false, error: 'homeField needs a key, a field (prefix | name) and a value' };
+        }
+        return await api.homeField(cmd.key, cmd.field, cmd.value);
+      case 'homeNavigate':
+        if (typeof cmd.url !== 'string' || !cmd.url) return { ok: false, error: 'homeNavigate needs a url' };
+        return await api.homeNavigate(cmd.url);
+      case 'reader-unsaved':
+        if (typeof cmd.key !== 'string' || !cmd.key || typeof cmd.path !== 'string' || !cmd.path) return { ok: false, error: 'reader-unsaved needs a key and a path' };
+        return await api.readerUnsaved(cmd.key, cmd.path);
+      case 'window-hide': return await api.hide();
       case 'openProject':
         if (typeof cmd.cwd !== 'string' || cmd.cwd === '') return { ok: false, error: 'openProject needs a cwd' };
         return await api.openProject(cmd.cwd);
@@ -2895,7 +2963,7 @@ async function handleProbeCommand(line, api, expectedToken) {
       case 'windowBlur': return await api.windowBlur();
       case 'view':
         // Layout pass L1: one of the selected view's NAMED probe actions
-        // (renderer.js window.__dockProbe), never a string of code.
+        // (app/dock-probe.js window.__dockProbe), never a string of code.
         if (typeof cmd.action !== 'string' || !VIEW_PROBE_ACTIONS.has(cmd.action)) {
           return { ok: false, error: 'view needs a known action' };
         }

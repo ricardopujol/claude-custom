@@ -5,6 +5,7 @@
  * renderer.js / renderer.html / host.js as text.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -20,7 +21,7 @@ test('the page loads the state display before renderer.js, as a plain script', (
 });
 
 test('the roster card keeps data-state for the base state and adds data-detail, the badge and the words', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   assert.match(js, /data-state="\$\{escapeHtml\(r\.state\)\}" data-detail="\$\{escapeHtml\(look\.detail\)\}"/);
   assert.match(js, /window\.agentStateDisplay\.badgeHtml\(r\.state, r\.detail\)/);
   // #150's medal chip follows the words in the same line (integration 2026-10-10); #162's cause is the words' title when stressed
@@ -47,7 +48,7 @@ test('the host asks for the observe-only PermissionRequest hook, and the mood en
 });
 
 test('the roster is ordered by sortRows (waiting on you first), not by an inline rank', () => {
-  const js = read('app/renderer.js');
+  const js = rendererSource();
   // the Ask explainer's row (BACKLOG #33 gamification) joins the agents' rows in the SAME sort
   assert.ok(js.includes('const rows = window.agentStateDisplay.sortRows([...roster.values(), ...(exRow ? [exRow] : [])]);'));
   assert.doesNotMatch(js, /const rank = { working: 0, stressed: 1, happy: 2, sleeping: 3 };/);

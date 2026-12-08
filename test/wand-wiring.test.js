@@ -10,7 +10,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const { CONTROL_TYPES, parseControlFrame } = require('../host/control');
+const { CONTROL_TYPES, parseControlFrame } = require('./host-controls');
 const { WAND_TYPES, createWandControl } = require('../host/wand-control');
 
 const HOST = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
@@ -37,11 +37,12 @@ test('every attaching window is told the wand in its hello', () => {
 });
 
 test('a wand message is answered by wandControl.handle and BROADCAST to every window', () => {
-  const at = HOST.indexOf('if (wandControl.handles(msg.type)) {');
-  assert.ok(at !== -1, 'the wand branch must be findable');
-  const block = HOST.slice(at, HOST.indexOf('\n    }', at));
+  const src = HOST.replace(/\r\n/g, '\n');
+  const at = src.indexOf('\nconst wandHandler = (msg) => {');
+  assert.ok(at !== -1, 'the wand handler must be findable');
+  const block = src.slice(at, src.indexOf('\n};\n', at));
   assert.match(block, /broadcastControl\(wandControl\.handle\(msg\)\);/);
-  assert.match(block, /return;/);
+  for (const t of WAND_TYPES) assert.match(src, new RegExp(`\\ncontrols\\.register\\('${t}', wandHandler\\);`), t);
 });
 
 test('another host\'s edit and a skill added on disk both reach this host\'s windows, quietly', () => {

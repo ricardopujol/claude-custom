@@ -60,7 +60,7 @@ test('the night\'s PR count refreshes the schedule, so a bedtime row\'s detail f
 
 test('hello carries the list, a window\'s request is answered to that window, and another host\'s write reaches this host\'s windows', () => {
   assert.match(HOST, /\n\s+schedules: schedulesControl\.payload\(\),/);
-  assert.match(HOST, /if \(schedulesControl\.handles\(msg\.type\)\) \{\s*sendControl\(ws, schedulesControl\.reply\(msg\)\);\s*return;\s*\}/);
+  assert.match(HOST, /controls\.register\('schedules', \(msg, \{ ws \}\) => \{\s*sendControl\(ws, schedulesControl\.reply\(msg\)\);\s*\}\);/);
   const at = HOST.indexOf("match: (f) => f === 'schedules.json'");
   assert.ok(at !== -1, 'a watch on the shared file');
   assert.match(HOST.slice(at, at + 260), /schedulesControl\.changed\(\)[\s\S]*broadcastControl\(frame\)/);
@@ -70,5 +70,5 @@ test('a heartbeat keeps a host with rows alive, and a clean exit says so', () =>
   assert.match(HOST, /setInterval\(\(\) => \{ schedulesControl\.beat\(\); \}, 30_000\)/);
   const shut = HOST.slice(HOST.indexOf('function shutdown('), HOST.indexOf('// SIGINT is not how this host usually dies'));
   assert.match(shut, /schedulesControl\.end\(\)/);
-  assert.match(HOST, /process\.on\('exit', \(\) => \{ schedulesControl\.end\(\); \}\);/);
+  assert.match(HOST, /process\.on\('exit', \(\) => \{[^}]*\bschedulesControl\.end\(\);[^}]*\}\);/);
 });
