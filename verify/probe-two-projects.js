@@ -36,7 +36,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder, isInsideOf } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { tmpDir } = require(path.join(ROOT, 'test', 'tmp-dir'));
 
 const hygiene = createHygieneRegistry();
@@ -121,15 +121,9 @@ function command(app, cmd, timeoutMs = 30000) {
 
 const seenPids = require(path.join(ROOT, 'verify', 'lib', 'seen-pids')).createSeenPids();
 function hostsOfThisRun() {
-  const out = [];
-  let files = [];
-  try { files = fs.readdirSync(path.join(HARNESS_DIR, 'hosts')).filter(f => f.endsWith('.json')); } catch { return out; }
-  const inside = path.resolve(tmp).toLowerCase() + path.sep;
-  for (const f of files) {
-    const id = readIdentity({ dir: HARNESS_DIR, port: Number(f.replace(/\.json$/, '')) });
-    if (id && path.resolve(id.cwd).toLowerCase().startsWith(inside)) out.push(id);
-  }
-  return out;
+  // The live hosts whose folder is inside `tmp`, by REAL path (8.3 vs long temp path, #237), each with the start it wrote, so
+  // seenPids.add(pid, processStartedAt) can prove and end it (#233: readIdentity gave no start and every host was left running).
+  return liveHostsUnder(HARNESS_DIR, tmp);
 }
 function killEverything() {
   for (const id of hostsOfThisRun()) seenPids.add(id.pid, id.processStartedAt);
@@ -220,7 +214,7 @@ async function main() {
   const mains = electronMainsUnderUserData();
   check('2: ...and there is exactly one Electron main process under the probe\'s user-data', mains === 1, `mains=${mains}`);
   const stB = await windowUp(app, bRoot);
-  check('2: B\'s state shows B\'s tabs (develop and feat/a, inside B)', !!stB && stB.hosts.every(h => h.cwd.toLowerCase().startsWith(path.resolve(B.container).toLowerCase())) && stB.hosts.length === 2,
+  check('2: B\'s state shows B\'s tabs (develop and feat/a, inside B)', !!stB && stB.hosts.every(h => isInsideOf(B.container)(h.cwd)) && stB.hosts.length === 2,
     stB ? JSON.stringify(stB.hosts.map(h => [h.label, h.cwd])) : 'no B state');
   const stA1 = await stateOf(app, aRoot);
   check('2: A\'s state did not move', stA1.selectedKey === aDevKey && stA1.hosts.length === 2, `selected=${stA1.selectedKey}`);

@@ -39,7 +39,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { resolveWorktreeGitDir } = require(path.join(ROOT, 'host', 'git-branch'));
 const WebSocket = require(path.join(ROOT, 'node_modules', 'ws'));
 
@@ -201,14 +201,9 @@ const hostOf = (s, label) => (s && s.hosts ? s.hosts.find(h => h.label === label
 const labelsOf = (s) => (s && s.tabs ? s.tabs.map(t => t.label) : []);
 
 function hostsUnder(dir) {
-  const out = [];
-  let files = [];
-  try { files = fs.readdirSync(path.join(HARNESS_DIR, 'hosts')).filter(f => f.endsWith('.json')); } catch { return out; }
-  for (const f of files) {
-    const id = readIdentity({ dir: HARNESS_DIR, port: Number(f.replace(/\.json$/, '')) });
-    if (id && path.resolve(id.cwd).toLowerCase() === path.resolve(dir).toLowerCase()) out.push(id);
-  }
-  return out;
+  // The live hosts whose folder IS `dir`, by REAL path (8.3 vs long temp path, #237), each with the start it wrote, so
+  // seenPids.add(pid, processStartedAt) can prove and end it (#233: readIdentity gave no start and every host was left running).
+  return liveHostsUnder(HARNESS_DIR, dir, { exact: true });
 }
 
 const seenPids = require(path.join(ROOT, 'verify', 'lib', 'seen-pids')).createSeenPids();

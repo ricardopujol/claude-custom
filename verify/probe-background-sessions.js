@@ -41,6 +41,7 @@ const WebSocket = require('ws');
 const ROOT = path.join(__dirname, '..');
 const BUILD = path.basename(ROOT);
 const { createHygieneRegistry, killChildTree } = require('./lib/process-hygiene');
+const { hostsUnder } = require('./lib/run-hosts');
 
 if (process.platform !== 'win32') {
   console.log('SKIP: this probe drives cmd.exe and taskkill; Windows only');
@@ -174,18 +175,11 @@ const itemOn = (list, port) => (list && list.items ? list.items.find(i => i.port
 
 // Every host serving a folder under tmp (W's own included), from this build's identity files.
 function probeHostPids() {
-  const dir = path.join(ROOT, '.harness', 'hosts');
+  // verify/lib/run-hosts.js: inside tmp by REAL path (8.3 vs long, #237), with the start each host wrote.
   const out = [];
-  let files = [];
-  try { files = fs.readdirSync(dir).filter(f => /^\d+\.json$/.test(f)); } catch { return out; }
-  for (const f of files) {
-    try {
-      const id = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-      if (id && typeof id.cwd === 'string' && path.resolve(id.cwd).toLowerCase().startsWith(path.resolve(tmp).toLowerCase())) {
-        seen.add(id.pid, id.processStartedAt);
-        out.push({ pid: id.pid, port: id.port, cwd: id.cwd });
-      }
-    } catch { /* half-written */ }
+  for (const id of hostsUnder(path.join(ROOT, '.harness'), tmp)) {
+    seen.add(id.pid, id.processStartedAt);
+    out.push({ pid: id.pid, port: id.port, cwd: id.cwd });
   }
   return out;
 }
@@ -305,19 +299,11 @@ async function main() {
   if (!mA || !mB) return;
   // Every host serving proj2, from this build's identity files; any the window spawned is also ended at cleanup.
   const proj2Hosts = () => {
-    const dir = path.join(ROOT, '.harness', 'hosts');
-    let files = [];
-    try { files = fs.readdirSync(dir).filter(f => /^\d+\.json$/.test(f)); } catch { return []; }
     const out = [];
-    for (const f of files) {
-      try {
-        const id = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
-        if (id && typeof id.cwd === 'string' && path.resolve(id.cwd).toLowerCase().startsWith(proj2.toLowerCase())) {
-          seen.add(id.pid, id.processStartedAt);
-          if (!extraPids.includes(id.pid)) extraPids.push(id.pid);
-          out.push(id);
-        }
-      } catch { /* half-written */ }
+    for (const id of hostsUnder(path.join(ROOT, '.harness'), proj2)) {   // by real path (#237)
+      seen.add(id.pid, id.processStartedAt);
+      if (!extraPids.includes(id.pid)) extraPids.push(id.pid);
+      out.push(id);
     }
     return out;
   };

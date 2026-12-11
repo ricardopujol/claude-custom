@@ -58,6 +58,7 @@ const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { snapshotFile } = require('./lib/file-snapshot');
 const { isLiveHost } = require('./lib/live-host');
 const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder, isInsideOf } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { lookup } = require(path.join(ROOT, 'host', 'port-blocks'));
 const { worktreeRoot } = require(path.join(ROOT, 'host', 'worktree-env'));
 
@@ -141,15 +142,9 @@ const view = (app, action, args = {}) => command(app, { cmd: 'view', action, arg
 
 const seenPids = require(path.join(ROOT, 'verify', 'lib', 'seen-pids')).createSeenPids();
 function hostsOfThisRun() {
-  const out = [];
-  let files = [];
-  try { files = fs.readdirSync(path.join(ROOT, '.harness', 'hosts')).filter(f => f.endsWith('.json')); } catch { return out; }
-  const inside = path.resolve(tmp).toLowerCase() + path.sep;
-  for (const f of files) {
-    const id = readIdentity({ dir: path.join(ROOT, '.harness'), port: Number(f.replace(/\.json$/, '')) });
-    if (id && path.resolve(id.cwd).toLowerCase().startsWith(inside)) out.push(id);
-  }
-  return out;
+  // The live hosts whose folder is inside `tmp`, by REAL path (8.3 vs long temp path, #237), each with the start it wrote, so
+  // seenPids.add(pid, processStartedAt) can prove and end it (#233: readIdentity gave no start and every host was left running).
+  return liveHostsUnder(path.join(ROOT, '.harness'), tmp);
 }
 // A killed host cannot remove its own identity file, and a stale one whose pid Windows has reused makes the NEXT run's REFUSED check
 // answer "live" whenever it cannot read a start time. So this run's files go with its hosts.
@@ -157,11 +152,11 @@ function removeIdentityFiles() {
   const hostsDir = path.join(ROOT, '.harness', 'hosts');
   let files = [];
   try { files = fs.readdirSync(hostsDir).filter(f => f.endsWith('.json')); } catch { return; }
-  const inside = path.resolve(tmp).toLowerCase() + path.sep;
+  const inside = isInsideOf(tmp);   // by real path (#237)
   for (const f of files) {
     const port = f.replace(/\.json$/, '');
     const id = readIdentity({ dir: path.join(ROOT, '.harness'), port: Number(port) });
-    if (id && path.resolve(String(id.cwd || '')).toLowerCase().startsWith(inside)) {
+    if (id && inside(String(id.cwd || ''))) {
       try { fs.rmSync(path.join(hostsDir, f), { force: true }); fs.rmSync(path.join(hostsDir, `${port}.token`), { force: true }); } catch { /* gone */ }
     }
   }
@@ -192,7 +187,7 @@ async function liveForeignHost() {
     const id = readIdentity({ dir: path.join(ROOT, '.harness'), port: Number(f.replace(/\.json$/, '')) });
     if (!id || !Number.isInteger(id.pid)) continue;
     if (path.basename(path.dirname(path.dirname(String(id.cwd || '')))).startsWith('cc-probe-preview-panel-')) continue;
-    if (await isLiveHost(id) && !path.resolve(String(id.cwd || '')).toLowerCase().startsWith(path.resolve(tmp).toLowerCase() + path.sep)) return id;
+    if (await isLiveHost(id) && !isInsideOf(tmp)(String(id.cwd || ''))) return id;
   }
   return null;
 }

@@ -39,6 +39,7 @@ const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { samePath } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));   // by real path: 8.3 vs long (#237, PR #284 S3)
 const { sendControl } = require(path.join(ROOT, 'host', 'host-client'));
 const sideSession = require(path.join(ROOT, 'host', 'side-session'));
 // A host's teardown is bounded by the host itself (host/bounded-shutdown.js: the pty kill is proven by start time, up to 30 s on a
@@ -181,7 +182,7 @@ function identitiesUnder(dir) {
     let raw = null;
     try { raw = JSON.parse(fs.readFileSync(path.join(HARNESS_DIR, 'hosts', f), 'utf8')); } catch { continue; }
     const id = readIdentity({ dir: HARNESS_DIR, port });
-    if (id && raw && path.resolve(id.cwd).toLowerCase() === path.resolve(dir).toLowerCase()) out.push({ ...id, claudePid: raw.claudePid, processStartedAt: raw.processStartedAt });
+    if (id && raw && samePath(id.cwd, dir)) out.push({ ...id, claudePid: raw.claudePid, processStartedAt: raw.processStartedAt });
   }
   return out;
 }

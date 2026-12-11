@@ -38,7 +38,7 @@ const ROOT = path.join(__dirname, '..');
 const STATE_DIR = path.join(ROOT, '.harness', 'state');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
 const { snapshotFile } = require('./lib/file-snapshot');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { suspendVerified } = require(path.join(ROOT, 'host', 'process-suspend'));
 const { startTimes } = require(path.join(ROOT, 'host', 'proc-start'));
 const { createExec } = require(path.join(ROOT, 'host', 'resource-sampler'));
@@ -128,15 +128,9 @@ const view = (app, action, args = {}) => command(app, { cmd: 'view', action, arg
 // pid -> the start time it had when first seen: a pid is ended at the end ONLY while it is still the process that had that start time.
 const seenPids = require('./lib/seen-pids').createSeenPids();
 function hostsOfThisRun() {
-  const out = [];
-  let files = [];
-  try { files = fs.readdirSync(path.join(ROOT, '.harness', 'hosts')).filter(f => f.endsWith('.json')); } catch { return out; }
-  const inside = path.resolve(tmp).toLowerCase() + path.sep;
-  for (const f of files) {
-    const id = readIdentity({ dir: path.join(ROOT, '.harness'), port: Number(f.replace(/\.json$/, '')) });
-    if (id && path.resolve(id.cwd).toLowerCase().startsWith(inside)) out.push(id);
-  }
-  return out;
+  // The live hosts whose folder is inside `tmp`, by REAL path (8.3 vs long temp path, #237), each with the start it wrote, so
+  // seenPids.add(pid, processStartedAt) can prove and end it (#233: readIdentity gave no start and every host was left running).
+  return liveHostsUnder(path.join(ROOT, '.harness'), tmp);
 }
 
 // Whatever this probe paused is woken again on every exit path (the proof is the recorded start time, on a held handle).

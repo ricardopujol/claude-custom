@@ -37,21 +37,42 @@ function isInsideOf(folder, real = realLower) {
   return (p) => { const r = real(p); return r === base || r.startsWith(withSep); };
 }
 
-/** [{ port, pid, cwd, processStartedAt }] for every host file under `<harnessDir>\hosts` whose cwd is inside `folder`. */
-function hostsUnder(harnessDir, folder, { readDir = fs.readdirSync, readFile = fs.readFileSync, real = realLower } = {}) {
+// `samePath(a, b)`: one folder, by real path (an 8.3 short and a long spelling agree; case-blind on Windows).
+function samePath(a, b, real = realLower) { return real(a) === real(b); }
+
+// Signal 0 tests the pid without touching it. EPERM means it exists but is not ours to signal: alive.
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (err) { return !!err && err.code === 'EPERM'; }
+}
+
+/**
+ * [{ port, pid, cwd, processStartedAt }] for every host file under `<harnessDir>\hosts` whose cwd is inside `folder`
+ * (`exact: true`: whose cwd IS `folder`). `isAlive`, when given, drops a file whose pid is gone (a stale identity file).
+ */
+function hostsUnder(harnessDir, folder, { readDir = fs.readdirSync, readFile = fs.readFileSync, real = realLower, exact = false, isAlive = null } = {}) {
   let files = [];
   try { files = readDir(path.join(harnessDir, 'hosts')).filter((f) => /^\d+\.json$/.test(f)); } catch { return []; }
-  const inside = isInsideOf(folder, real);
+  const inside = exact ? ((p) => samePath(p, folder, real)) : isInsideOf(folder, real);
   const out = [];
   for (const f of files) {
     let j;
     try { j = JSON.parse(readFile(path.join(harnessDir, 'hosts', f), 'utf8')); } catch { continue; }
     if (!j || typeof j.cwd !== 'string' || !Number.isInteger(j.pid) || j.pid <= 0) continue;
     if (!inside(j.cwd)) continue;
+    if (isAlive && !isAlive(j.pid)) continue;
     out.push({ port: Number(f.replace(/\.json$/, '')), pid: j.pid, cwd: j.cwd,
       processStartedAt: typeof j.processStartedAt === 'string' && /^\d+$/.test(j.processStartedAt) ? j.processStartedAt : null });
   }
   return out;
 }
 
-module.exports = { hostsUnder, isInsideOf };
+/**
+ * hostsUnder, only the hosts whose pid is alive: what the probes' own copies (readIdentity, which checks liveness) returned, now
+ * with the start time each host wrote, so `seenPids.add(h.pid, h.processStartedAt)` can prove and end it (#233), and by real
+ * path (#237). A pid reused by a stranger still passes here; killProven's start proof is what refuses to end it.
+ */
+function liveHostsUnder(harnessDir, folder, opts = {}) {
+  return hostsUnder(harnessDir, folder, { ...opts, isAlive: opts.isAlive || pidAlive });
+}
+
+module.exports = { hostsUnder, liveHostsUnder, isInsideOf, samePath };

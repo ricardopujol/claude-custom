@@ -37,26 +37,64 @@
    child, exactly as app/main.js does. */
 const { spawn } = require('child_process');
 const { spawnElectron, noteChild } = require('./lib/launch-electron');
+const { createSettingsGuard, openDurableSettingsGuard } = require('./lib/settings-guard');
+const { durableSnapshot, recoverLeftover } = require('./lib/file-snapshot');
+const { settleAfterChild } = require('./lib/guarded-parent');
+const { liveHostsUnder } = require('./lib/run-hosts');
+const { createSeenPids } = require('./lib/seen-pids');
 const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+const REPO = path.join(__dirname, '..');
+// The host's port; the parent needs it too, to find the host its child started (Dexter 9).
+const PORT = 7841;
+// Every settings file /model or /effort could rewrite. Guarded TWICE (2026-12-06, the probe-debt lane):
+//   - here, in the plain-node parent, durably: the originals go to the per-user stash folder first, and the
+//     parent puts the files back when the Electron child ends in ANY way (a crash, a hard kill of the child, the 300 s bail);
+//     a hard kill of the parent itself leaves the stash, and the next run refuses to start until a person has looked
+//     (verify/lib/settings-guard.js openDurableSettingsGuard);
+//   - in the Electron child, in memory, at its own finish and process exit, as before.
+// Every write is temp + rename, and the parent checks that ~/.claude/settings.json still parses after the restore.
+const guarded = [
+  path.join(os.homedir(), '.claude', 'settings.json'),
+  path.join(os.homedir(), '.claude', 'settings.local.json'),
+  path.join(REPO, '.claude', 'settings.json'),
+  path.join(REPO, '.claude', 'settings.local.json'),
+];
 
 if (!process.versions.electron) {
+  // The stash is in ONE per-user folder, not this checkout's .harness: the files are user-wide, so a run killed in another worktree
+  // must be seen from this one (PR #284 r1 Y2; verify/lib/settings-guard.js userStashDir).
+  const opened = openDurableSettingsGuard(guarded);
+  if (opened.refused) {
+    console.log(`REFUSED: ${opened.why}`);
+    process.exit(2);
+  }
+  opened.guard.installExitRestore();
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const child = spawnElectron(require('electron'), [__filename, ...process.argv.slice(2)],
     { stdio: 'inherit', windowsHide: true, env }, { keepEnv: ['CLAUDE_CUSTOM_CWD', 'CLAUDE_CUSTOM_HELPER', 'CLAUDE_CUSTOM_PORT', 'CLAUDE_CUSTOM_TOKEN'] });
-  child.on('exit', (code) => process.exit(code ?? 0));
+  // A signal death or a failed restore is never exit 0 (PR #284 r1 Y3; verify/lib/guarded-parent.js). Dexter 9: the host the child
+  // started (this checkout's folder, this probe's PORT) is ended through its proven start first; one left alive keeps the stash.
+  child.on('exit', (code, signal) => {
+    process.exit(settleAfterChild({ code, signal, guard: opened.guard, userSettings: guarded[0],
+      findSurvivors: () => liveHostsUnder(path.join(REPO, '.harness'), REPO, { exact: true }).filter((h) => h.port === PORT),
+      endSurvivors: (list) => {
+        const seen = createSeenPids();
+        for (const h of list) seen.add(h.pid, h.processStartedAt);
+        const { left } = seen.endAll();
+        return list.filter((h) => left.includes(h.pid));
+      } }));
+  });
   return;
 }
 
 const { app, BrowserWindow } = require('electron');
 const { probeWindowOptions } = require('../host/probe-window');
 const crypto = require('crypto');
-const fs = require('fs');
-const os = require('os');
-
-const REPO = path.join(__dirname, '..');
 const OUT_DIR = process.argv[2] || path.join(REPO, '.harness', 'top-bar-shots');
-const PORT = 7841;
 const TOKEN = crypto.randomBytes(16).toString('hex');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -65,23 +103,30 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 const HELPER = [path.join(REPO, '.harness', 'hook-helper.exe'),
   path.join(REPO, '..', 'claude-custom', '.harness', 'hook-helper.exe')].find(p => fs.existsSync(p));
 
-const guarded = [
-  path.join(os.homedir(), '.claude', 'settings.json'),
-  path.join(os.homedir(), '.claude', 'settings.local.json'),
-  path.join(REPO, '.claude', 'settings.json'),
-  path.join(REPO, '.claude', 'settings.local.json'),
-];
-const snapshot = new Map(guarded.map(f => [f, fs.existsSync(f) ? fs.readFileSync(f) : null]));
-function restore() {
-  const changed = [];
-  for (const [f, before] of snapshot) {
-    const now = fs.existsSync(f) ? fs.readFileSync(f) : null;
-    if (before === null ? now === null : (now !== null && before.equals(now))) continue;
-    changed.push(f);
-    if (before === null) fs.rmSync(f, { force: true }); else fs.writeFileSync(f, before);
-  }
-  return changed;
+const settingsGuard = createSettingsGuard(guarded);
+settingsGuard.installExitRestore();
+// "Status line in the header" is the DEFAULT since #67: the relay (host/status-relay.js --quiet-when) then prints nothing and the
+// CLI drops its row, so the "user line" case below saw only the mode line on every machine (measured 2026-12-06: this checkout's
+// .harness/state/chrome-global.json says statusInHeader: true). The case is about the CHAIN (the user's own statusLine still runs
+// under the relay), so this run turns the header copy off for its own host and puts this checkout's file back after (durably: a
+// hard kill leaves the original beside it, and the next run restores it first; verify/lib/file-snapshot.js).
+const CHROME_FILE = path.join(REPO, '.harness', 'state', 'chrome-global.json');
+// PR #284 r1 Dexter 8 / Miguel Y7: a killed run's leftover is put back only while the file still holds what that run wrote; a file
+// the person changed since is 'refused', left alone, and this run stops (the parent sees exit 2).
+if (recoverLeftover(CHROME_FILE) === 'refused') {
+  console.log(`REFUSED: ${CHROME_FILE} changed after a killed run of this probe, so its saved original (${CHROME_FILE}.probe-orig `
+    + 'or .probe-absent) was not written over it. Compare them, keep what you want, then delete the .probe-* files beside it.');
+  process.exit(2);
 }
+const chromeSnap = durableSnapshot(CHROME_FILE);
+process.on('exit', () => chromeSnap.restore());
+{
+  let chrome = {};
+  try { chrome = JSON.parse(fs.readFileSync(CHROME_FILE, 'utf8')) || {}; } catch { chrome = {}; }
+  // Through the snapshot: it records what this run wrote before it writes (temp + rename).
+  chromeSnap.write(Buffer.from(JSON.stringify({ ...chrome, statusInHeader: false }, null, 2)));
+}
+const restore = () => { chromeSnap.restore(); return settingsGuard.restore(); };
 
 let host = null;
 let hostLog = '';
@@ -97,10 +142,13 @@ async function finish(code) {
   clearTimeout(bail);
   try { if (host) host.kill(); } catch {}
   await sleep(1500);
-  const changed = restore();
+  let changed = [];
+  try { changed = restore(); } catch (err) { console.log(`settings restore FAILED in the child (the parent tries again): ${err.message}`); }
   console.log(`\nsettings restored: ${changed.length ? changed.join(', ') : 'nothing had changed'}`);
-  process.exitCode = code;
-  app.quit();
+  if (failures.length) console.log(`\n${failures.length} FAILED: ${failures.join('; ')}`);
+  // app.exit, not process.exitCode + app.quit(): Electron's quit exits 0 whatever process.exitCode says, so this probe reported
+  // "2 FAILED" and exited 0 (measured 2026-12-06). The pause lets the lines above reach the parent's pipe.
+  setTimeout(() => app.exit(code), 500);
 }
 
 app.on('ready', async () => {
@@ -261,16 +309,40 @@ app.on('ready', async () => {
     check(`model: a click on "${wantFamily}" is confirmed with a claude-${wantFamily}-* id`, !!modelDone,
       JSON.stringify(await chip('tb-model')));
     const accent = await js(`getComputedStyle(document.documentElement).getPropertyValue('--model-accent').trim()`);
-    const expected = { sonnet: '#4c8bf5', haiku: '#4caf6a' }[wantFamily];
-    check(`model: the accent is the ${wantFamily} colour`, accent.toLowerCase() === expected, accent);
+    // Backlog #64 (app/top-bar-display.js cueColour): an accent the person CHOSE beats the family cue, so on a machine with a
+    // chosen look (Raider: #ffdd00) the family colour is never on screen. Measured 2026-12-06: the old check expected the
+    // family colour regardless and failed on a correct window. Read the chosen accent from the page and expect it when set.
+    const chosen = String(await js(`(typeof chosenAccent === 'function' && chosenAccent(currentTheme)) || ''`) || '').toLowerCase();
+    const expected = chosen || { sonnet: '#4c8bf5', haiku: '#4caf6a' }[wantFamily];
+    check(chosen ? `model: the accent stays the CHOSEN accent ${chosen} (#64), not the ${wantFamily} colour` : `model: the accent is the ${wantFamily} colour`,
+      accent.toLowerCase() === expected, accent);
     await shot('3-model');
 
     // --- Dexter r2 N4: a [1m] alias is confirmed, not timed out ----------------
     await idle();
     await js(`requestSwitch('model', 'sonnet[1m]'); true`);
-    const oneM = await until(async () => { const c = await chip('tb-model'); return !c.pending && c; }, 10000);
-    check('1m: sonnet[1m] is confirmed by a claude-sonnet-*[1m] id, with no notice',
-      !!oneM && /sonnet.*\[1m\]$/.test(oneM.title) && / · 1M$/.test(oneM.text) && !oneM.notice, JSON.stringify(await chip('tb-model')));
+    // Wait past the app's own pending timeout (app/top-bar-display.js PENDING_TIMEOUT_MS, 15 s), not 10 s: a switch the CLI never
+    // confirms must end here as the app's own timeout notice. With 10 s the chip was still PENDING when the next cases ran, and
+    // the two bad-id checks below then read the stuck switch instead of their own refusal (measured 2026-12-06).
+    const pendingLimit = (await js(`typeof PENDING_TIMEOUT_MS === 'number' ? PENDING_TIMEOUT_MS : 15000`)) + 3000;
+    const oneM = await until(async () => { const c = await chip('tb-model'); return !c.pending && c; }, pendingLimit);
+    // Two honest outcomes (measured 2026-12-06, CLI 2.1.337: `/model sonnet[1m]` answers "Set model to Sonnet 5.5" and the status
+    // document reports plain claude-sonnet-5-5; on 2.1.283 it reported claude-sonnet-5[1m]):
+    //   - the CLI keeps a [1m] id: the chip confirms it, " · 1M", no notice (Dexter r2 N4);
+    //   - the CLI drops the suffix: the app must NOT claim 1M and must not stay pending; it ends with its notice naming the id
+    //     the session reports. Whether that notice is the right thing to show is an open question in the PR, not decided here.
+    const cliLines = (await screen()).split('\n').filter(l => /Set model to|Kept model as/.test(l));
+    const cliSaid = cliLines.length ? cliLines[cliLines.length - 1].trim() : '';
+    const cliKept1m = /1M|\[1m\]/i.test(cliSaid);
+    console.log(`      the CLI after /model sonnet[1m]: "${cliSaid}"`);
+    if (cliKept1m || (oneM && /\[1m\]$/.test(oneM.title))) {
+      check('1m: sonnet[1m] is confirmed by a claude-sonnet-*[1m] id, with no notice',
+        !!oneM && /sonnet.*\[1m\]$/.test(oneM.title) && / · 1M$/.test(oneM.text) && !oneM.notice, JSON.stringify(await chip('tb-model')));
+    } else {
+      check('1m: the CLI dropped [1m] (it reports a plain sonnet id): the chip claims no 1M and ends with a notice, not stuck pending',
+        !!oneM && !oneM.pending && oneM.notice && !/1M/.test(oneM.text) && /the session reports claude-sonnet-/.test(oneM.title),
+        `${cliSaid} | ${JSON.stringify(await chip('tb-model'))}`);
+    }
 
     // --- dialog -----------------------------------------------------------------------
     await idle();
@@ -329,7 +401,6 @@ app.on('ready', async () => {
 
     console.log(`\nshots: ${path.resolve(OUT_DIR)}`);
     await finish(failures.length ? 1 : 0);
-    if (failures.length) console.log(`\n${failures.length} FAILED: ${failures.join('; ')}`);
   } catch (err) {
     console.error('probe failed:', err && err.stack);
     console.error('--- host log tail ---\n' + hostLog.split('\n').slice(-30).join('\n'));

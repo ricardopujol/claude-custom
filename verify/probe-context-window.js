@@ -62,7 +62,7 @@ if (process.argv[2] === '--status') {
 
 const pty = require('node-pty');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
-const { createSettingsGuard } = require('./lib/settings-guard');
+const { openDurableSettingsGuard } = require('./lib/settings-guard');
 
 const COLS = 110;
 const ROWS = 34;
@@ -82,8 +82,15 @@ const guarded = [
 ];
 // Restored on 'exit' as well as in the finally below: process-hygiene's SIGINT
 // handler ends in process.exit(130), which skips a finally (Miguel, PR #67 M1).
-// Installed here, before claude is spawned or /model is typed.
-const guard = createSettingsGuard(guarded);
+// Installed here, before claude is spawned or /model is typed. DURABLE (PR #284 r1): the originals are also in the per-user stash
+// (verify/lib/settings-guard.js userStashDir), so a hard kill leaves a copy, and the next run of any guarded probe refuses until a
+// person has looked. A file that cannot be read, or a leftover stash, refuses this run before anything is changed.
+const opened = openDurableSettingsGuard(guarded);
+if (opened.refused) {
+  console.log(`REFUSED: ${opened.why}`);
+  process.exit(2);
+}
+const guard = opened.guard;
 guard.installExitRestore();
 const restore = guard.restore;
 
@@ -148,11 +155,17 @@ async function main() {
     hygiene.unregisterSpawnedTree(child.pid);
     try { killChildTree(child); } catch { /* already gone */ }
     await sleep(1500);
-    const changed = restore();
-    console.log(`\nsettings restored: ${changed.length ? changed.join(', ') : 'nothing had changed'}`);
+    let restoreFailed = false;
+    try {
+      const changed = restore();
+      console.log(`\nsettings restored: ${changed.length ? changed.join(', ') : 'nothing had changed'}`);
+    } catch (err) {
+      restoreFailed = true;
+      console.log(`\nFAIL  settings restore FAILED: ${err.message}\n      the originals are kept in ${guard.stashFile}`);
+    }
     console.log(`status log kept at ${statusLog}`);
     fs.rmSync(settingsFile, { force: true });
-    process.exit(failed ? 1 : 0);
+    process.exit(restoreFailed ? 3 : failed ? 1 : 0);
   }
 }
 main();

@@ -25,7 +25,7 @@ const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 
 if (process.platform !== 'win32') { console.log('SKIP: this probe drives cmd.exe; Windows only'); process.exit(0); }
 
@@ -131,11 +131,8 @@ async function main() {
 (async () => {
   try { await main(); } catch (err) { console.log(`FAIL  the probe threw: ${err && err.stack || err}`); failures++; } finally {
     try {
-      const dir = path.join(HARNESS_DIR, 'hosts');
-      for (const f of fs.existsSync(dir) ? fs.readdirSync(dir).filter(x => x.endsWith('.json')) : []) {
-        const id = readIdentity({ dir: HARNESS_DIR, port: Number(f.replace(/\.json$/, '')) });
-        if (id && path.resolve(id.cwd).toLowerCase().startsWith(path.resolve(tmp).toLowerCase())) seenPids.add(id.pid, id.processStartedAt);
-      }
+      // verify/lib/run-hosts.js: by real path, with the start each host wrote (#233, #237).
+      for (const id of liveHostsUnder(HARNESS_DIR, tmp)) seenPids.add(id.pid, id.processStartedAt);
     } catch { /* best effort */ }
     seenPids.endAll();
     hygiene._emergencyCleanup('done');

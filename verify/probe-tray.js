@@ -39,7 +39,7 @@ const path = require('path');
 const ROOT = path.join(__dirname, '..');
 const HARNESS_DIR = path.join(ROOT, '.harness');
 const { createHygieneRegistry } = require('./lib/process-hygiene');
-const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
 const { tmpDir } = require(path.join(ROOT, 'test', 'tmp-dir'));
 
 const hygiene = createHygieneRegistry();
@@ -128,15 +128,9 @@ function command(app, cmd, timeoutMs = 30000) {
 
 const seenPids = require(path.join(ROOT, 'verify', 'lib', 'seen-pids')).createSeenPids();
 function hostsOfThisRun() {
-  const out = [];
-  let files = [];
-  try { files = fs.readdirSync(path.join(HARNESS_DIR, 'hosts')).filter(f => f.endsWith('.json')); } catch { return out; }
-  const inside = path.resolve(tmp).toLowerCase() + path.sep;
-  for (const f of files) {
-    const id = readIdentity({ dir: HARNESS_DIR, port: Number(f.replace(/\.json$/, '')) });
-    if (id && path.resolve(id.cwd).toLowerCase().startsWith(inside)) out.push(id);
-  }
-  return out;
+  // The live hosts whose folder is inside `tmp`, by REAL path (8.3 vs long temp path, #237), each with the start it wrote, so
+  // seenPids.add(pid, processStartedAt) can prove and end it (#233: readIdentity gave no start and every host was left running).
+  return liveHostsUnder(HARNESS_DIR, tmp);
 }
 function killEverything() {
   for (const id of hostsOfThisRun()) seenPids.add(id.pid, id.processStartedAt);
@@ -175,22 +169,31 @@ const trayIs = (app, want) => waitFor(async () => {
 }, 15000, 250);
 
 // Both tabs started (a view each), `develop` selected, feat/a in the background.
-async function bothStarted(app) {
-  const up = await waitFor(async () => (tabOf(await stateOf(app), 'feat/a') ? true : null), 45000);
-  if (!up) return null;
+// `why` names the step that did not come up, so a failure says which (it said nothing before: #219 b).
+async function bothStarted(app, why = {}) {
+  // Since #139 a lane nobody started is a Lanes menu row, not a painted strip tab, so the PAINTED strip has no feat/a until it is
+  // selected: wait for the window's lane list (state.tabs) instead, as verify/probe-worktree-tabs.js does. The old wait on
+  // stripDom timed out at 45 s on every run (#219 b, #237).
+  const laneOf = (st, label) => (st && Array.isArray(st.tabs) ? st.tabs.find(t => t.label === label) || null : null);
+  const up = await waitFor(async () => (laneOf(await stateOf(app), 'feat/a') ? true : null), 45000);
+  if (!up) { const st = await stateOf(app); why.step = `no feat/a lane in 45 s; lanes: ${JSON.stringify(((st && st.tabs) || []).map(t => t.label))}`; return null; }
   const pageUp = () => waitFor(async () => {
     const v = (await stateOf(app)).viewDom;
     return v && v.hasTerm === true && v.xterm > 0 ? true : null;
   }, 30000);
   const a = await command(app, { cmd: 'select', label: 'feat/a' });
-  if (!(a && a.ok && a.started && await pageUp())) return null;
+  if (!(a && a.ok && a.started)) { why.step = `select feat/a: ${JSON.stringify(a)}`; return null; }
+  if (!await pageUp()) { why.step = `feat/a's page never mounted a terminal: ${JSON.stringify((await stateOf(app)).viewDom)}`; return null; }
   const d = await command(app, { cmd: 'select', label: 'develop' });
-  if (!(d && d.ok && d.started && await pageUp())) return null;
+  if (!(d && d.ok && d.started)) { why.step = `select develop: ${JSON.stringify(d)}`; return null; }
+  if (!await pageUp()) { why.step = `develop's page never mounted a terminal: ${JSON.stringify((await stateOf(app)).viewDom)}`; return null; }
   await sleep(1500);
-  return waitFor(async () => {
-    const st = await stateOf(app);
-    return hostPidOf(st, 'feat/a') && hostPidOf(st, 'develop') && tabOf(st, 'develop').selected ? st : null;
+  const st = await waitFor(async () => {
+    const s = await stateOf(app);
+    return hostPidOf(s, 'feat/a') && hostPidOf(s, 'develop') && tabOf(s, 'develop').selected ? s : null;
   }, 20000);
+  if (!st) { const s = await stateOf(app); why.step = `hosts/selection: ${JSON.stringify(((s && s.hosts) || []).map(h => [h.label, h.pid, h.started]))}`; }
+  return st;
 }
 
 const menuRows = async (app, click) => command(app, click ? { cmd: 'tray-menu', label: click } : { cmd: 'tray-menu' });
@@ -202,8 +205,9 @@ async function main() {
   git(dev, 'worktree', 'add', '-q', featA, '-b', 'feat/a');
 
   const app = await launchApp(container);
-  const ready = await bothStarted(app);
-  check('the window came up with both tabs started', !!ready, ready ? '' : app.out.slice(-600));
+  const why = {};
+  const ready = await bothStarted(app, why);
+  check('the window came up with both tabs started', !!ready, ready ? '' : `${why.step}\n${app.out.slice(-600)}`);
   if (!ready) return;
   const aPid = hostPidOf(ready, 'feat/a');
   const dPid = hostPidOf(ready, 'develop');

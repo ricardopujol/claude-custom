@@ -124,3 +124,11 @@ test('hostEnv keeps the probe mark: the host reads back exactly the mark its pro
   assert.ok(!PER_TAB_KEYS.includes(MARK_VAR));
   assert.ok(!MARK_VAR.startsWith('CLAUDE_CUSTOM_'), 'the CLAUDE_CUSTOM_ prefix is what the probes and tabs strip');
 });
+
+// PR #284 r1 (Dexter 6): scripts/run-probe-clean.js drops a tab's identity from a probe's environment with its own copy of
+// PER_TAB_KEYS (requiring this module would pull the runner's slow spawning tests into the Stryker command). A new per-tab key
+// must reach that copy too, or a probe started from a tab would inherit it.
+test('scripts/run-probe-clean.js SESSION_IDENTITY_KEYS is exactly PER_TAB_KEYS', () => {
+  const { SESSION_IDENTITY_KEYS } = require('../scripts/run-probe-clean');
+  assert.deepStrictEqual([...SESSION_IDENTITY_KEYS].sort(), [...PER_TAB_KEYS].sort());
+});

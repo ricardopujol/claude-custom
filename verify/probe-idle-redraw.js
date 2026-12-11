@@ -174,7 +174,7 @@ let cleanup = () => {};
 async function main() {
   const { tmpDir } = require(path.join(ROOT, 'test', 'tmp-dir'));
   const { createHygieneRegistry } = require('./lib/process-hygiene');
-  const { readIdentity } = require(path.join(ROOT, 'host', 'host-identity'));
+  const { liveHostsUnder } = require(path.join(ROOT, 'verify', 'lib', 'run-hosts'));
   const hygiene = createHygieneRegistry();
   hygiene.install();
   const tmp = tmpDir('cc-probe-idle-');
@@ -208,13 +208,8 @@ async function main() {
 
   const seenPids = require('./lib/seen-pids').createSeenPids();
   const killEverything = () => {
-    let files = [];
-    try { files = fs.readdirSync(path.join(HARNESS_DIR, 'hosts')).filter(f => /^\d+\.json$/.test(f)); } catch { /* none */ }
-    const inside = path.resolve(tmp).toLowerCase() + path.sep;
-    for (const f of files) {
-      const id = readIdentity({ dir: HARNESS_DIR, port: Number(f.replace(/\.json$/, '')) });
-      if (id && path.resolve(id.cwd).toLowerCase().startsWith(inside)) seenPids.add(id.pid, id.processStartedAt);
-    }
+    // verify/lib/run-hosts.js: by real path, with the start each host wrote (#233, #237).
+    for (const id of liveHostsUnder(HARNESS_DIR, tmp)) seenPids.add(id.pid, id.processStartedAt);
     seenPids.endAll();
   };
   hygiene.addCleanup(killEverything);

@@ -9,7 +9,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { tmpDir } = require('./tmp-dir');
-const { hostsUnder, isInsideOf } = require('../verify/lib/run-hosts');
+const { hostsUnder, liveHostsUnder, isInsideOf, samePath } = require('../verify/lib/run-hosts');
 
 function harnessWith(files) {
   const harness = tmpDir('cc-run-hosts-');
@@ -65,4 +65,42 @@ test('isInsideOf with the real resolver: the 8.3 short form of a real temp folde
   fs.mkdirSync(path.join(scratch, 'p', 'dev'), { recursive: true });
   assert.strictEqual(isInsideOf(scratch)(path.join(long, 'p', 'dev')), true);
   assert.strictEqual(isInsideOf(long)(path.join(scratch, 'p', 'dev')), true);
+});
+
+// #233 / #237: 36 probes had their own copy of a host finder built on readIdentity (no start time, so seen-pids skipped every
+// host they found: "no proven start, so it is left running") and a string prefix on the temp folder. They call these now.
+test('hostsUnder { exact }: only a host whose cwd IS the folder (by real path), not one below it', () => {
+  const scratch = tmpDir('cc-run-hosts-scratch-');
+  fs.mkdirSync(path.join(scratch, 'dev', 'sub'), { recursive: true });
+  const harness = harnessWith({
+    '7701.json': { pid: 11, cwd: path.join(scratch, 'dev'), processStartedAt: '5' },
+    '7702.json': { pid: 12, cwd: path.join(scratch, 'dev', 'sub'), processStartedAt: '6' },
+  });
+  assert.deepStrictEqual(hostsUnder(harness, path.join(scratch, 'dev'), { exact: true }).map((h) => h.pid), [11]);
+  assert.deepStrictEqual(hostsUnder(harness, path.join(scratch, 'dev')).map((h) => h.pid).sort(), [11, 12]);
+});
+
+test('liveHostsUnder drops a host whose pid is gone (a stale identity file), keeps the live one with its start', () => {
+  const scratch = tmpDir('cc-run-hosts-scratch-');
+  const harness = harnessWith({
+    '7701.json': { pid: 11, cwd: scratch, processStartedAt: '5' },
+    '7702.json': { pid: 12, cwd: scratch, processStartedAt: '6' },
+  });
+  const got = liveHostsUnder(harness, scratch, { isAlive: (pid) => pid === 12 });
+  assert.deepStrictEqual(got, [{ port: 7702, pid: 12, cwd: scratch, processStartedAt: '6' }]);
+});
+
+test('liveHostsUnder with the real liveness check: this process is alive, a pid that cannot exist is not', () => {
+  const scratch = tmpDir('cc-run-hosts-scratch-');
+  const harness = harnessWith({
+    '7701.json': { pid: process.pid, cwd: scratch, processStartedAt: '5' },
+    '7702.json': { pid: 2147483646, cwd: scratch, processStartedAt: '6' },
+  });
+  assert.deepStrictEqual(liveHostsUnder(harness, scratch).map((h) => h.pid), [process.pid]);
+});
+
+test('samePath compares real paths case-blind on Windows; different folders differ', () => {
+  const alias = (p) => p.toLowerCase().replace('c:\\users\\someon~1\\', 'c:\\users\\someone else\\');
+  assert.strictEqual(samePath('C:\\Users\\SOMEON~1\\x\\dev', 'C:\\Users\\Someone Else\\X\\Dev', alias), true);
+  assert.strictEqual(samePath('C:\\Users\\SOMEON~1\\x\\dev', 'C:\\Users\\Someone Else\\x\\dev2', alias), false);
 });
