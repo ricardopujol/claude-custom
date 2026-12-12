@@ -21,6 +21,7 @@
   "scripts": {
     "start": "electron .",
     "host": "node host/host.js",
+    "postinstall": "node scripts/ensure-electron.js",
     "test": "node scripts/with-heavy-lock.js node --test --test-concurrency=2 \"test/**/*.test.js\"",
     "test:changed": "node scripts/test-changed.js",
     "test:file": "node scripts/test-changed.js --files",
