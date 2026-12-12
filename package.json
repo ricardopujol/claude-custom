@@ -5,11 +5,11 @@
   "description": "Jiandu: a Windows desktop cockpit for Claude Code that wraps the real claude CLI and replaces only the display",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/ricardopujol/claude-custom.git"
+    "url": "git+https://github.com/ricardopujol/jiandu.git"
   },
-  "homepage": "https://github.com/ricardopujol/claude-custom#readme",
+  "homepage": "https://github.com/ricardopujol/jiandu#readme",
   "bugs": {
-    "url": "https://github.com/ricardopujol/claude-custom/issues"
+    "url": "https://github.com/ricardopujol/jiandu/issues"
   },
   "engines": {
     "node": ">=22.13.0"

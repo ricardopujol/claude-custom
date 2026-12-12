@@ -2,7 +2,7 @@
 
 A Windows desktop cockpit for Claude Code. It runs the real `claude` command-line program inside a terminal window and puts panels around it: who's working, what changed, what the machine is doing, what your quota looks like, what's in the repo.
 
-The app is called **Jiandu** on screen (the window, the tray icon, Jiandu Home). The repository and the command are `claude-custom`.
+The app is called **Jiandu** on screen (the window, the tray icon, Jiandu Home) and the repository is `jiandu`. The package, the command and the installed program are still called `claude-custom`.
 
 The founding bet is that it wraps the CLI and never reimplements it. The window is Electron with xterm.js and node-pty, and `claude` runs in a pty exactly as it would in any terminal. Only the display changes. Anything that belongs to the `claude` process (Remote Control, MCP servers, hooks, `--resume`, skills, plugins, background tasks) keeps working, because nothing in between has replaced it.
 
@@ -13,8 +13,8 @@ The founding bet is that it wraps the CLI and never reimplements it. The window 
 You need Windows 10 or 11, [Git](https://git-scm.com), [Node.js](https://nodejs.org) 22.13 or newer, and Claude Code installed and signed in (`npm install -g @anthropic-ai/claude-code`, then run `claude` once in a terminal and log in).
 
 ```
-git clone https://github.com/ricardopujol/claude-custom.git
-cd claude-custom
+git clone https://github.com/ricardopujol/jiandu.git
+cd jiandu
 npm ci
 node bin/claude-custom.js C:\path\to\your\project
 ```
