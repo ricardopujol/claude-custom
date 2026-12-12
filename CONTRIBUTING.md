@@ -26,7 +26,11 @@ npm ci
 npm test
 ```
 
-`npm test` runs `node --test` with two files at a time, behind a machine-wide lock so that several test runs and Electron probes can't pin the CPU together. The lock is a script in `~\.claude\scripts\`. If it isn't on your machine, `npm test` says so once and runs anyway.
+`npm test` runs `node --test` with two files at a time. The full suite is about 15,000 tests and takes several minutes.
+
+It runs behind a machine-wide lock, `~\.claude\scripts\heavy-lock.ps1`, so that several test runs and Electron probes can't pin the CPU together. **The lock is optional, and it isn't in this repo.** Without it, `npm test` prints one line saying the lock is missing and runs straight away, unthrottled; so do the probes. Nothing else changes. If you have it and it's busy, `npm test` waits; if it answers that the run can't go ahead, `npm test` exits with code 75 and prints NOT RUN, and no test has run.
+
+`npm run test:changed -- develop` runs only the test files named after the files your branch changed, which is the quick loop while you work.
 
 Write the failing test first. A fix for a review finding goes in the same commit as the test that fails without it. For a module with an invariant worth stating, add a property test with `fast-check`.
 
