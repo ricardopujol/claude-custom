@@ -2,8 +2,11 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { validResizeDims, parseControlFrame, handleFrame, MAX_TERMINAL_DIM, CONTROL_TYPES } =
+const { validResizeDims, MAX_TERMINAL_DIM } =
   require('../host/control');
+// Classified by the oracle's types (test/host-controls.js), which test/control-registry-oracle.test.js proves are the
+// types host.js registers (host/control-registry.js).
+const { parseControlFrame, handleFrame, CONTROL_TYPES } = require('./host-controls');
 
 // --- validResizeDims ---------------------------------------------------------
 
@@ -212,28 +215,13 @@ test('a style frame is CONTROL, and is never typed into the session', () => {
   assert.strictEqual(dispatchedWith.action, 'set-background');
 });
 
-test('every type host.js dispatches is on the control allow-list', () => {
-  // The general form of the bug above, so the next feature to add a control
-  // frame cannot reproduce it. Any `msg.type === 'x'` branch in
-  // dispatchControl whose 'x' is not in CONTROL_TYPES is a frame that gets
-  // typed into the session instead of handled.
-  const fs = require('fs');
-  const path = require('path');
-  const host = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
-  const start = host.indexOf('function dispatchControl');
-  assert.ok(start !== -1, 'dispatchControl must exist for this check to mean anything');
-  const body = host.slice(start, host.indexOf('\n  }', start));
-
-  const dispatched = new Set();
-  const re = /msg\.type === '([^']+)'/g;
-  let m;
-  while ((m = re.exec(body))) dispatched.add(m[1]);
-  assert.ok(dispatched.size > 0, 'found no dispatched types -- the scan is broken, not the code');
-
-  const missing = [...dispatched].filter(t => !CONTROL_TYPES.has(t));
-  assert.deepStrictEqual(missing, [],
-    'host.js dispatches these types, but parseControlFrame does not recognise them, ' +
-    'so the frames are written to the pty as literal keystrokes instead');
+test('every type host.js handles is on the control allow-list: one registry, no second list to forget', () => {
+  // The general form of the bug above. The allow-list IS the set of registered handlers (host/control-registry.js),
+  // so a handled type can no longer be missing from it; this pins that host.js has no other way to handle a type.
+  const { HOST_SRC, REGISTERED_IN_ORDER } = require('./host-controls');
+  assert.doesNotMatch(HOST_SRC, /function dispatchControl\(/);
+  assert.doesNotMatch(HOST_SRC, /\bCONTROL_TYPES\b/);
+  assert.ok(REGISTERED_IN_ORDER.length > 0, 'found no registered types -- the scan is broken, not the code');
 });
 
 test('stop and raise frames are control, never typed into the pty', () => {
@@ -330,8 +318,12 @@ test('Dexter F8: host.js holds the milestone and the quota warning for a WINDOW,
   const host = fs.readFileSync(path.join(__dirname, '..', 'host', 'host.js'), 'utf8');
   assert.match(host, /wss\.on\('connection', \(ws, req\) => \{/);
   assert.match(host, /const oneShot = isControlClient\(req && req\.url\);/);
-  assert.match(host, /if \(!oneShot && pendingMilestone && ws\.readyState === ws\.OPEN\)/);
-  assert.match(host, /if \(!oneShot && pendingQuotaWarning && ws\.readyState === ws\.OPEN\)/);
+  // host/held-events.js refuses a one-shot client and a socket that is not open (test/held-events.test.js); host.js must
+  // hand it the oneShot verdict and route both events through it.
+  assert.match(host, /heldEvents\.deliverTo\(ws, \{ oneShot \}\);/);
+  assert.match(host, /kinds: \['milestone', 'quotaWarning'\]/);
+  assert.match(host, /heldEvents\.holdOrBroadcast\('milestone', \{ type: 'milestone',/);
+  assert.match(host, /heldEvents\.holdOrBroadcast\('quotaWarning', \{ type: 'quotaWarning',/);
 });
 
 test('a program-status frame is control, never typed into the pty (OSC 7501, BACKLOG #116)', () => {

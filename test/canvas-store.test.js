@@ -36,6 +36,57 @@ test('property: panelDir is always inside <root>/canvas, or null', () => {
   assert.strictEqual(panelDir(root, 'ok-id'), path.join(root, 'canvas', 'ok-id'));
 });
 
+// BACKLOG #175 (Ricardo, 2026-11-06 "Per project"): the page is stored per PROJECT, so develop and every lane share one.
+const { projectPageKey, validPageKey, projectPageDir, pageSignature, writtenBy, WRITER_FILE } = require('../host/canvas-store');
+
+test('#175 projectPageKey: one key per project folder however it is spelled, never a session id, never a path', () => {
+  const root = path.resolve(os.tmpdir(), 'proj-x');
+  const k = projectPageKey(root);
+  assert.match(k, /^_project-[0-9a-f]{16}$/);
+  assert.strictEqual(projectPageKey(root + path.sep), k, 'a trailing separator is the same folder');
+  if (process.platform === 'win32') assert.strictEqual(projectPageKey(root.toUpperCase()), k, 'Windows paths are case-blind');
+  assert.notStrictEqual(projectPageKey(path.resolve(os.tmpdir(), 'proj-y')), k, 'another project is another page');
+  assert.strictEqual(validSessionId(k), false, 'it can never be a session folder');
+  for (const bad of [null, undefined, '', 42, {}]) assert.strictEqual(projectPageKey(bad), null, String(bad));
+});
+
+test('#175 validPageKey: only the exact _project-<16 hex> shape is a page key', () => {
+  assert.strictEqual(validPageKey('_project-0123456789abcdef'), true);
+  for (const bad of ['_project-0123456789abcde', '_project-0123456789abcdeg', '_project-0123456789ABCDEF', 'project-0123456789abcdef',
+    '_project-0123456789abcdef/..', '../_project-0123456789abcdef', '', null, 7]) assert.strictEqual(validPageKey(bad), false, String(bad));
+});
+
+test('#175 projectPageDir: <root>/canvas/<key> for a valid key, null otherwise', () => {
+  const root = path.resolve(os.tmpdir(), 'state-root');
+  assert.strictEqual(projectPageDir(root, '_project-0123456789abcdef'), path.join(root, 'canvas', '_project-0123456789abcdef'));
+  assert.strictEqual(projectPageDir(root, '../x'), null);
+  assert.strictEqual(projectPageDir('', '_project-0123456789abcdef'), null);
+  assert.strictEqual(projectPageDir(null, '_project-0123456789abcdef'), null);
+});
+
+test('PR #276 M1: pageSignature is exactly the signature readPage gives the same page on disk', () => {
+  const dir = tmp();
+  const html = '<p>héllo</p>';
+  fs.writeFileSync(path.join(dir, 'index.html'), html);
+  assert.strictEqual(pageSignature(html), readPage(dir).signature);
+  assert.strictEqual(pageSignature(Buffer.from(html)), readPage(dir).signature);
+});
+
+test('PR #276 M1: writtenBy names the session that wrote the page on disk, and only for that very page', () => {
+  const dir = tmp();
+  const SID_A = '0f6c8a1e-3b8e-4a5b-9f0e-1d2c3b4a5f6e';
+  fs.writeFileSync(path.join(dir, 'index.html'), '<p>a</p>');
+  assert.strictEqual(writtenBy(dir, readPage(dir)), null, 'no writer file: nobody known');
+  fs.writeFileSync(path.join(dir, WRITER_FILE), JSON.stringify({ sessionId: SID_A, signature: pageSignature('<p>a</p>') }));
+  assert.strictEqual(writtenBy(dir, readPage(dir)), SID_A);
+  fs.writeFileSync(path.join(dir, 'index.html'), '<p>b</p>');
+  assert.strictEqual(writtenBy(dir, readPage(dir)), null, 'the writer file is about another page');
+  for (const junk of ['{', 'null', '[]', JSON.stringify({ sessionId: '../x', signature: pageSignature('<p>b</p>') })]) {
+    fs.writeFileSync(path.join(dir, WRITER_FILE), junk);
+    assert.strictEqual(writtenBy(dir, readPage(dir)), null, junk);
+  }
+});
+
 test('readPage: a missing folder or file is empty, never an error', () => {
   const root = tmp();
   assert.deepStrictEqual(readPage(path.join(root, 'nope')), { status: 'empty', bytes: 0, signature: 'empty' });

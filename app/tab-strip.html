@@ -16,6 +16,8 @@
       --warn: #e6c34a;
       /* Backlog #52: a session in a /bedtime night. A still, deep blue: movement on the strip means "needs you". */
       --night: #1a2350; --night-edge: #7f93e0;
+      /* #167: the pin glyph's tint: the text colour leaning to the accent, so it follows a light or dark theme (Claude's call, shown at the live look). */
+      --pin: color-mix(in srgb, var(--text) 62%, var(--accent));
     }
     html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
       font: 12px/1.3 var(--font-ui, "Segoe UI", system-ui, sans-serif); overflow: hidden; user-select: none; }
@@ -23,8 +25,20 @@
     #strip { height: 34px; box-sizing: border-box; display: flex; align-items: stretch;
       background: var(--chrome); border-bottom: 1px solid var(--border); }
     #tabs { display: flex; align-items: stretch; min-width: 0; overflow: hidden; }
-    .tab { position: relative; display: flex; align-items: center; gap: 6px; padding: 0 10px; max-width: 240px;
-      border-right: 1px solid var(--border); cursor: default; white-space: nowrap; }
+    /* 2A (documentation/DESIGN_TAB_STRIP.md): tabs shrink to 112 px, the label ellipsizing; app/tab-lanes.js MIN_TAB is this number.
+       Past it the page moves the tabs that don't fit into the Lanes menu (+N). */
+    .tab { position: relative; display: flex; align-items: center; gap: 6px; padding: 0 10px; min-width: 112px; max-width: 240px;
+      flex: 0 1 auto; box-sizing: border-box; border-right: 1px solid var(--border); cursor: default; white-space: nowrap; }
+    .tab > * { flex-shrink: 0; }
+    .tab > .label { flex-shrink: 1; min-width: 0; }
+    /* Drag to reorder (#141): a bar on the edge where the dragged tab will land. ::after is the occupancy stripes'. */
+    .tab.drop-before::before, .tab.drop-after::before { content: ''; position: absolute; top: 4px; bottom: 4px; width: 2px;
+      background: var(--accent); pointer-events: none; }
+    .tab.drop-before::before { left: -1px; }
+    .tab.drop-after::before { right: -1px; }
+    /* A tab leaving the strip (merged, ended, closed): a short fade in its place; app/tab-strip.js keeps the ghost ~250 ms. */
+    .tab.leaving { pointer-events: none; overflow: hidden; animation: tab-leave 250ms ease-out forwards; }
+    @keyframes tab-leave { to { opacity: 0; min-width: 0; max-width: 0; padding-left: 0; padding-right: 0; border-right-width: 0; } }
     /* Worktree occupancy (#44 + #47, take B "hatched edge"): the lower edge turns to diagonal stripes while an
        agent is working in this tab's folder, in the warn colour when its own session is writing too. Still,
        always: movement on the strip means "needs you", and this is only "somebody is here". */
@@ -51,6 +65,8 @@
     .tab.night:hover { background: color-mix(in srgb, var(--night) 82%, white); }
     .tab.night .label { color: color-mix(in srgb, var(--text) 85%, var(--night-edge)); }
     .moon { font-size: 11px; line-height: 1; }
+    /* #156: cross-session messages held for approval in this tab; a still pill, the tab's own pulse says "look" */
+    .envelope { font-size: 11px; line-height: 1; padding: 1px 5px; border-radius: 8px; color: var(--chrome); background: var(--warn, #e6c34a); }
     /* Lean mode (#62): the button and the chip. The chip is a still pill; Back to normal is the way out. */
     #lean-btn { flex: 0 0 auto; align-self: center; margin-right: 4px; height: 20px; border: 1px solid var(--border);
       background: transparent; color: var(--dim); border-radius: 4px; cursor: pointer; font-size: 11px; padding: 0 8px; }
@@ -82,6 +98,9 @@
     .dot.needs.error { background: var(--bad); }
     .dot.done { background: var(--ok); }
     .dot.error { background: var(--bad); }
+    /* #167: a pinned lane's pin, before the status dot (P4 "A"). 11 px, tinted by --pin; still, like the dots' resting colours. */
+    .pin { width: 11px; height: 11px; flex: 0 0 auto; display: inline-flex; color: var(--pin); }
+    .pin svg { width: 11px; height: 11px; display: block; }
     .glyph { font-size: 11px; }
     .mark { font-size: 12px; line-height: 1; flex: 0 0 auto; }
     .health { font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; }
@@ -96,7 +115,20 @@
       background: transparent; color: var(--dim); cursor: pointer; font-size: 13px; }
     #bg:hover { color: var(--text); background: var(--border); }
     #bg:disabled { cursor: progress; color: var(--accent); }
+    /* The kill switch's STOP ALL (documentation/PLAN_SAFETY_NET.md lane 2): red, on the strip because lean mode, which a /bedtime
+       night turns on, hides every rail. Its wording, look and place are Ricardo's call (the PR's open question); this is the default. */
+    #stop-all { flex: 0 0 auto; align-self: center; margin-right: 6px; height: 20px; border: 1px solid var(--bad); border-radius: 4px;
+      background: color-mix(in srgb, var(--bad) 18%, transparent); color: var(--bad); cursor: pointer; font-size: 11px; font-weight: 600;
+      letter-spacing: 0.04em; padding: 0 8px; }
+    #stop-all:hover { background: var(--bad); color: #fff; }
+    #stop-all:disabled { cursor: progress; opacity: 0.6; }
     #strip-alert.info { color: var(--dim); }
+    /* #129: the Stop offer on a tab kept because its host wouldn't end. Same red-outline look as STOP ALL; Ricardo's to judge live. */
+    #strip-alert:has(.stop) { display: flex; align-items: center; }
+    #strip-alert .alert-text { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #strip-alert .stop { flex: none; margin-left: 8px; height: 18px; border: 1px solid var(--bad); border-radius: 4px; background: transparent;
+      color: var(--bad); cursor: pointer; font-size: 11px; font-weight: 600; padding: 0 8px; }
+    #strip-alert .stop:hover { background: var(--bad); color: #fff; }
     /* Layout pass L2 (#28): a frameless window. The strip is the title bar, so
        it drags the window (and a double-click maximises: Windows does that on a
        drag region); everything you click in it opts out. */
@@ -117,6 +149,12 @@
     .badge.warn { color: var(--bad); font-size: 11px; }
     /* PR 3: the + (main pops its menu) and the branch form. Both live outside
        #tabs: a repaint rebuilds #tabs, and must not wipe what is being typed. */
+    /* The Lanes menu (1B) and the +N overflow (2A): one fixed-width button, so the room the tabs get never depends on its text. */
+    #lanes { flex: 0 0 auto; width: 92px; border: 0; border-left: 1px solid var(--border); background: transparent; color: var(--dim);
+      cursor: pointer; font: inherit; font-size: 11px; white-space: nowrap; padding: 0 6px; }
+    #lanes:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 10%, var(--chrome)); }
+    #lanes.overflow { color: var(--accent); }
+    #lanes[hidden] { display: none; }
     #plus { border: 0; background: transparent; color: var(--dim); cursor: pointer; font-size: 17px;
       line-height: 1; padding: 0 12px; flex: 0 0 auto; }
     #plus:hover { color: var(--text); background: color-mix(in srgb, var(--accent) 10%, var(--chrome)); }
@@ -161,17 +199,33 @@
        goes into a session; Enter adds it to the chip's project's backlog `## Inbox`; the counter opens today's list. STATIC, outside #tabs, so a
        repaint never wipes what is being typed. Its toast and list are app/indexing-overlay.html, over the tab views. */
     #index ~ #bg { margin-left: 0; }
-    #index { margin-left: auto; flex: 0 1 340px; min-width: 150px; align-self: center; display: flex; align-items: center; gap: 6px;
+    #index { margin-left: auto; flex: 0 1000 340px; min-width: 150px; align-self: center; display: flex; align-items: center; gap: 6px;
       margin-right: 4px; height: 24px; box-sizing: border-box; padding: 0 3px 0 8px; border-radius: 6px;
       background: var(--bg); border: 1px solid var(--border); }
     #index:focus-within { border-color: var(--accent); }
+    /* The note form (#index: the field AND the project chip) gives up exactly the room develop and the selected tab need (2 x 112 px),
+       no more: the rest of the strip beside the tabs is Lanes 92 + "+" 34 + "N filed" 56 + Lean 52 + Stop all 75 + ▾ 34 = 343 px, its margins
+       20, the room measure's safety 24, and 30 of slack for a longer "N filed" (a 3-digit count is 12 px wider). 343+20+24+224+30 = 641.
+       Below the floor the form is nearly gone (PR #227 live look: at the 640 px minimum the selected tab sat half under the strip's edge).
+       A frameless window also carries #win-min and #win-close (88 px), so its rule starts 88 px later. The room measure (tab-strip.js
+       stripRoom) reads this computed min-width, so the refit agrees. These rules must stay AFTER the base rule above. */
+    #index { min-width: clamp(24px, calc(100vw - 641px), 150px); }
+    body.frameless #index { min-width: clamp(24px, calc(100vw - 729px), 150px); }
+    /* Ricardo, 2026-12-01: "get rid of" the ☾ Lean button and STOP ALL on the strip ("just keep the 0 of filed": the "N filed"
+       counter stays). Hidden, not deleted: their code and IPC stay, so the change is one rule to undo. The lean chip (Back to
+       normal) still shows when a /bedtime night turns lean on, because it is the only way out. The budget above still counts the
+       gone buttons' 127 px (Lean 52 + Stop all 75), so on a narrow window the note form can shrink further than it must; nothing
+       overlaps. */
+    #lean-btn, #stop-all { display: none; }
     #index-note { flex: 1 1 auto; min-width: 0; height: 100%; border: 0; outline: none; background: transparent;
       color: var(--text); font: inherit; font-size: 12px; padding: 0; user-select: text; }
     #index-note::placeholder { color: var(--dim); }
-    #index-chip { flex: 0 1 auto; min-width: 0; max-width: 130px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-      border: 1px solid var(--border); background: transparent; color: var(--dim); border-radius: 4px; cursor: pointer;
+    /* #201 A (Ricardo, 2026-12-06): "→ <project> ▾" with the accent as its edge, so it reads as a choice. */
+    #index-chip { flex: 0 1 auto; min-width: 0; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent);
+      background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text); border-radius: 4px; cursor: pointer;
       font: 11px/16px Consolas, "Cascadia Mono", monospace; padding: 0 6px; }
-    #index-chip:hover { color: var(--text); border-color: var(--dim); }
+    #index-chip:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, transparent); }
     #index-count { flex: 0 0 auto; align-self: center; margin-right: 6px; height: 20px; border: 1px solid var(--border);
       background: color-mix(in srgb, var(--accent) 6%, var(--chrome)); color: var(--text); border-radius: 4px; cursor: pointer;
       font: 11px/18px Consolas, "Cascadia Mono", monospace; padding: 0 6px; white-space: nowrap; }
@@ -217,6 +271,7 @@
       .tab.pulse-needs, .tab.pulse-done {
         animation: none; background: var(--pulse-hi-bg); box-shadow: inset 0 -2px 0 var(--pulse-hi-line);
       }
+      .tab.leaving { display: none; }
     }
     /* Visible only while the selected tab has no page of its own (starting,
        failed, or no worktrees yet); the tab's view covers it otherwise. */
@@ -231,19 +286,21 @@
   </style>
 </head>
 <body>
-  <div id="strip"><div id="tabs"></div><button type="button" id="plus" hidden
-      title="New branch, or reopen a tab you closed (Ctrl+Shift+T)">+</button><form id="create" hidden><input
+  <div id="strip"><div id="tabs"></div><button type="button" id="lanes" hidden
+      title="Lanes without a tab">Lanes ▾</button><button type="button" id="plus" hidden
+      title="New branch, or a shell tab for this lane">+</button><form id="create" hidden><input
       id="create-branch" placeholder="feat/…" spellcheck="false" autocomplete="off"
       aria-label="New branch name" /><button type="button" id="create-issues"
       title="Pick one of this repo's open GitHub issues">From an issue ▾</button><button type="button" id="create-cancel" title="Cancel (Esc)">✕</button></form><div
       id="strip-alert" hidden></div><form id="index" autocomplete="off"><input id="index-note"
       placeholder="Note an idea, a bug, a fix…" spellcheck="false" maxlength="10000"
       aria-label="Note for the indexing assistant (Ctrl+Alt+N)" /><button type="button" id="index-chip"
-      title="Adds to this project's backlog inbox. Click to switch project.">…</button></form><button type="button" id="index-count"
+      title="Adds to this project's backlog inbox. Click to choose another project.">…</button></form><button type="button" id="index-count"
       aria-expanded="false" title="Today's notes: Undo, or Copy one that wasn't filed">0 filed</button><button type="button" id="lean-btn"
       title="Lean mode: just the terminal. Panels, pollers and animations stop; the look stays. A /bedtime night turns it on by itself.">☾ Lean</button><span id="lean-faces" hidden></span><span
       id="lean-chip" hidden><span id="lean-chip-label"></span><span id="lean-chip-night" hidden></span><button type="button"
-      id="lean-back" title="Panels and animations come back">Back to normal</button></span><button type="button" id="bg" title="Running sessions">▾</button><button
+      id="lean-back" title="Panels and animations come back">Back to normal</button></span><button type="button" id="stop-all"
+      title="Stop every Claude session on this computer (asks first; writes ~/.claude/STOP-ALL)">STOP ALL</button><button type="button" id="bg" title="Running sessions">▾</button><button
       type="button" id="win-min" class="win-btn" title="Minimise" aria-label="Minimise" hidden>&#x2013;</button><button
       type="button" id="win-close" class="win-btn" title="Close window (sessions keep running)" aria-label="Close window"
       hidden>&#x2715;</button></div>
@@ -264,6 +321,7 @@
   <script src="./portrait-media-display.js"></script>
   <script src="./lean-display.js"></script>
   <script src="./program-status-display.js"></script>
+  <script src="./tab-lanes.js"></script>
   <script src="./tab-strip.js"></script>
 </body>
 </html>

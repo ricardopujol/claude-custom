@@ -356,18 +356,19 @@ test('heavy lock: a unit test process is not a probe, so launching with no heavy
   assert.strictEqual(probeName(path.join(__dirname, '..', 'verify-old', 'probe-x.js')), null);
 });
 
-test('heavy lock: busy / too loaded is one line and exit 1, not a stack; other errors are thrown as they were', () => {
+test('heavy lock: busy / too loaded is the reason, the NOT RUN line and exit 75, not a stack; other errors are thrown as they were', () => {
   const { takeLock } = require('../verify/lib/launch-electron');
   const { HeavyLockError } = require('../host/heavy-lock');
   const said = []; const exits = [];
-  const busy = { ensure: () => { throw new HeavyLockError('busy', 'busy: hub. Wait and retry'); } };
+  const busy = { ensure: () => { throw new HeavyLockError('busy', 'busy: hub. Wait and retry', { holder: 'hub (since 10:00:00)', waitedMs: 20 * 60000 }); } };
   assert.throws(() => takeLock(busy, (c) => exits.push(c), (m) => said.push(m)), HeavyLockError);   // the fake exit returns, so it rethrows
-  assert.deepStrictEqual(exits, [1]);
-  assert.strictEqual(said.length, 1);
+  assert.deepStrictEqual(exits, [75], '#178 b: NOT RUN is 75, never a probe\'s own failure code');
+  assert.strictEqual(said.length, 2);
   assert.match(said[0], /did not run: busy: hub/);
+  assert.strictEqual(said[1], '[heavy-lock] lock busy for 20 min, held by hub (since 10:00:00): NOT RUN', 'the NOT RUN line comes last');
   const other = { ensure: () => { throw new TypeError('x'); } };
   assert.throws(() => takeLock(other, (c) => exits.push(c), (m) => said.push(m)), TypeError);
-  assert.deepStrictEqual(exits, [1], 'no exit for an unexpected error');
+  assert.deepStrictEqual(exits, [75], 'no exit for an unexpected error');
   assert.doesNotThrow(() => takeLock(null));
 });
 
@@ -394,8 +395,63 @@ test('BACKLOG #112: noteChild records a hand-started child twice (unknown start 
   const child = { pid: 77 };
   assert.strictEqual(noteChild(child, heavyLock), child);
   assert.deepStrictEqual(seen, [[77, null], [77, undefined]]);
-  assert.strictEqual(noteChild({ pid: undefined }, heavyLock) !== null, true);
+  const noPid = { pid: undefined };
+  assert.strictEqual(noteChild(noPid, heavyLock), noPid, '#113 M3: the very child comes back, recorded or not');
   assert.strictEqual(seen.length, 2, 'a child with no pid is not recorded');
   assert.doesNotThrow(() => noteChild(child, null), 'no lock, nothing to record');
   assert.doesNotThrow(() => noteChild(child, { addWork: () => { throw new Error('disk'); } }), 'a failing record never stops the probe');
+});
+
+test('#112 M5: lockFor is declared before noteWork and noteChild, its users', () => {
+  const src = require('fs').readFileSync(require('path').join(__dirname, '..', 'verify', 'lib', 'launch-electron.js'), 'utf8');
+  const at = (re) => { const m = re.exec(src); assert.ok(m, String(re)); return m.index; };
+  const decl = at(/^const lockFor = /m);
+  assert.ok(decl < at(/^const noteWork = /m), 'lockFor before noteWork');
+  assert.ok(decl < at(/^const noteChild = /m), 'lockFor before noteChild');
+});
+
+// BACKLOG #234: the owner proof read each launch's start with ONE plain query (5 s). Under load it came back empty and the
+// launcher killed a healthy Electron mid hand-over. With no reader handed in, the proof now uses the PATIENT one (one retry on
+// the longer budget), as the app's own owner proof does since PR #261.
+test('#234: with no startTimes handed in, the owner proof asks the patient reader, not the one-shot one', async () => {
+  const procStart = require('../host/proc-start');
+  const launcherPath = require.resolve('../verify/lib/launch-electron');
+  const saved = { startTimes: procStart.startTimes, patientStartTimes: procStart.patientStartTimes, cached: require.cache[launcherPath] };
+  const asked = [];
+  procStart.startTimes = async (pids) => { asked.push('one-shot'); return null; };
+  procStart.patientStartTimes = async (pids) => { asked.push('patient'); return new Map(pids.map(p => [p, '777'])); };
+  delete require.cache[launcherPath];
+  try {
+    const { spawnElectron: fresh } = require('../verify/lib/launch-electron');
+    const f = spawnFakes();
+    const child = fresh('E.exe', [], {}, { spawnFn: f.spawnFn, selfStart: async () => '555', killFn: f.kill,
+      ledgerFile: null, install: false, parentEnv: {}, heavyLock: null });
+    assert.strictEqual(await child.ledgered, true);
+    assert.deepStrictEqual(asked, ['patient']);
+    assert.deepStrictEqual(f.calls.filter(c => c[0] === 'kill'), [], 'a launch the patient reader proved is not killed');
+  } finally {
+    procStart.startTimes = saved.startTimes;
+    procStart.patientStartTimes = saved.patientStartTimes;
+    require.cache[launcherPath] = saved.cached;
+  }
+});
+
+// PR #277 Dexter 1: the launcher's OWN start (the ledger's `launcher.start`) is asked with the retry too, as app/main.js asks its
+// own: a first query that timed out under load must not leave every launch of the next minute with a null launcher start.
+test('Dexter 1: the launcher\'s own start time is read with the retry exec, as the app reads its own', () => {
+  const procStart = require('../host/proc-start');
+  const launcherPath = require.resolve('../verify/lib/launch-electron');
+  const saved = { create: procStart.createSelfStartTime, cached: require.cache[launcherPath] };
+  const seen = [];
+  procStart.createSelfStartTime = (opts) => { seen.push(opts); return async () => '555'; };
+  delete require.cache[launcherPath];
+  try {
+    require('../verify/lib/launch-electron');
+    assert.strictEqual(seen.length, 1);
+    assert.strictEqual(typeof (seen[0] && seen[0].retryExec), 'function');
+    assert.strictEqual(seen[0].retryExec, procStart.retryExec, 'the same longer-budget retry the app uses');
+  } finally {
+    procStart.createSelfStartTime = saved.create;
+    require.cache[launcherPath] = saved.cached;
+  }
 });

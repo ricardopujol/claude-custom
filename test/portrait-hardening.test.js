@@ -4,6 +4,7 @@
  * of following them, and the face pencil is not offered while images are off.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -62,7 +63,7 @@ test('the host stats uploads with lstat, in both handlers', () => {
 });
 
 test('the face pencil is only drawn while images are known to be on', () => {
-  const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const src = rendererSource();
   const i = src.indexOf('function faceEditHtml');
   assert.ok(i !== -1);
   assert.match(src.slice(i, src.indexOf('\n}', i)), /agentImagesEnabled === true/);

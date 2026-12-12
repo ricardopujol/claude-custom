@@ -20,14 +20,16 @@ const path = require('path');
 const fs = require('fs');
 const pty = require('node-pty');
 const { WebSocketServer } = require('ws');
-const { writeHarnessSettings, buildClaudeArgs, findUserStatusLine, findUserTheme } = require('./settings-writer');
+const { writeHarnessSettings, buildClaudeArgs, argsForSpawn, findUserStatusLine, findUserTheme } = require('./settings-writer');
 const { claudeConfigDir, setConfigAnchor } = require('./claude-config-dir');
 const { createHookBridge } = require('./hook-bridge');
 const { createTerminalState } = require('./terminal-state');
 const { createProgramStatusHost, windowAttachedAmong } = require('./program-status-host');
 const { choosePtyBackend } = require('./conpty-choice');
 const { stopPty } = require('./pty-stop');
-const { killTree, killPidTree, killChildTree, trackExit } = require('./kill-tree');
+const { runShutdown } = require('./bounded-shutdown');
+const { killTree, killPidTree, killChildTree, killOutcomeOf, trackedStart, trackExit } = require('./kill-tree');
+const { createJobGuard, KILL_ANSWER_MS } = require('./job-guard');
 const { createMoodMachine } = require('./mood-machine');
 const { resolveTheme } = require('./themes');
 const { portraitFor, globalPortrait } = require('./portraits');
@@ -37,7 +39,7 @@ const { handlePortraitMessage, handleGlobalPortraitMessage } = require('./portra
 const { watchGlobalDir } = require('./global-watch');
 const { createHiddenAgents, validRosterMsg } = require('./hidden-agents');
 const { createMedals } = require('./medals');
-const { createUsageCounters } = require('./usage-counters');
+const { createUsageCounters, countingOff } = require('./usage-counters');
 const { validGive, validRemove } = require('../app/medals-display');
 const { createBubbles, createBubbleSettings } = require('./bubbles');
 const { createBubbleGate } = require('./bubble-gate');
@@ -86,10 +88,13 @@ const { watchLoadout } = require('./loadout-watch');
 const { createWandControl } = require('./wand-control');
 const { discoverSkills, claudeHomeOf, isSkillEvent } = require('./wand-skills');
 const { watchDir } = require('./wand-watch');
+const { runsDir, councilFrame, createRunsCache } = require('./council-runs');
+const { resolveSeatsFile, readCouncilSeats } = require('./council-seats');
 const { createCanvasControl } = require('./canvas-control');
 const { canvasMcpEnabled } = require('./canvas-settings');
 const { validResizeDims, handleFrame, validAgentLogRequest, raiseTargets, idleStopVerdict, leftAsWindow,
-        CONTROL_TYPES, isControlClient } = require('./control');
+        isControlClient } = require('./control');
+const { createControlRegistry } = require('./control-registry');
 const { acceptOverride } = require('./layout-override');
 const { readQuota, createQuotaAnnouncer } = require('./quota');
 const { createHostQuota, recordModWindows } = require('./quota-share');
@@ -97,11 +102,16 @@ const { createModServer } = require('./mod-feed');
 const { createContextSource } = require('./context-source');
 const { modEnabled, modPluginDirFor, modOffReason, readCliVersion } = require('./cc-mod-settings');
 const { createModRecordHandler } = require('./mod-records');
-const { planDrop, quote, MAX_DROP_FILES } = require('./drop');
+const { planDrop, MAX_DROP_FILES } = require('./drop');
+const { runDrop, createInputGate, KEY_GAP_MS: GRANT_KEY_GAP_MS } = require('./grant-sequence');
 const { createAttention } = require('./attention');
 const { createTurnState } = require('./turn-state');
 const { createPromptKeeper } = require('./prompt-keeper');
+const { createChatFeed } = require('./chat-feed');
+const { readTranscript, readLastTurnTexts } = require('./chat-transcript');
 const { createBedtime, isBedtimeOnly } = require('./bedtime-state');
+const { stopAllHome, sentinelsFor, watch: watchKillSwitch, createNightBudget, createStopper, createLinger, loadAnchorWithLegacy, legacyAnchorFile, saveAnchor, anchorFileFor, NIGHT_BUDGET_MS } = require('./kill-switch');
+const { writeFileAtomic } = require('./atomic-write');
 const { createNightStatus } = require('./night-status');
 const { createSchedulesControl, isSchedulesOnly, normalizeFolder } = require('./schedules-control');
 const { countNightPrs } = require('./night-prs');
@@ -118,6 +128,8 @@ const { createDriftGit } = require('./drift-git');
 const { readDocsDir } = require('./drift-docs-fs');
 const { milestoneFor, nextMilestone, progressTo, describeSpend,
         createAnnouncer } = require('./milestones');
+const { createHeldEvents } = require('./held-events');
+const { createSharedRead } = require('./shared-read');
 const { detectRunner, parseResults, healthFrom } = require('./health');
 const { createCappedBuffer } = require('./capped-buffer');
 const { readFog } = require('./fog');
@@ -135,8 +147,10 @@ const { createModels: createAskModels } = require('./ask-models');
 const { allowConnection, newToken } = require('./gatekeeper');
 const { portForCwd } = require('./port-for-project');
 const { writeIdentity, fileFor, readIdentity, readTokenFile } = require('./host-identity');
+const { markFromEnv } = require('./probe-mark');
 const { pickerPayload, createProjectsReader } = require('./project-picker');
 const { resolveLaunchTarget, pickShell, shellEnv } = require('./launch-target');
+const { ptyEnv, forPty } = require('./pty-env');
 const { samePath } = require('./project-path');
 const { lockPathFor, acquire: acquireSessionLock, release: releaseSessionLock,
         updateOwn: updateSessionLock, readHolder } = require('./session-lock');
@@ -145,6 +159,7 @@ const { createSelfStartTime, isAlive: procAlive, startTimes } = require('./proc-
 const { isSideEnv, siblingSessions } = require('./side-session');
 // BACKLOG #119 A5: a tab's plain shell is a host of its own too (host/shell-tab.js): its pty runs the person's shell, not claude.
 const { isShellEnv, startShellPty, identityFields, FAILED_START_LINGER_MS } = require('./shell-tab');
+const { createBootRetry, settleVersion, claudeLooksInstalled, createLiveBin } = require('./boot-retry');
 const { identitiesIn } = require('./background-hosts');
 // Worktree occupancy (backlog #44 + #47): which worktree each of this session's subagents is working in,
 // as claim files the other windows read. See host/occupancy-producer.js.
@@ -163,8 +178,9 @@ const { liveSessionsIn } = require('./session-registry');
 const { worktreeEnv, worktreeRoot } = require('./worktree-env');
 const { allocate: allocatePortBlock, excludedRanges } = require('./port-blocks');
 const { branchHealth } = require('./branch-health');
+const { recordMainSession, resumeIdFor } = require('./main-session');
+const { createResumeWatch, WITHIN_MS: RESUME_RETRY_MS } = require('./resume-retry');
 const firstRun = require('./first-run');
-const { forPty } = require('./pty-env');
 
 // --- locate the real claude binary -----------------------------------------
 // npm installs a native claude.exe; spawning it directly avoids a cmd.exe shim
@@ -189,6 +205,14 @@ function resolveClaude() {
 }
 
 const CLAUDE_BIN = resolveClaude();
+// Whether a claude is installed here at boot (BACKLOG #217): only then is a later "not found" an update in progress, not a claude that
+// isn't installed. The exe alone is not proof: an update has it deleted for a moment, and a tab opened then boots with the bare PATH
+// fallback (measured 2026-11-11), so the CLI's own folders count too (host/boot-retry.js claudeLooksInstalled).
+const CLAUDE_BIN_EXISTED = claudeLooksInstalled({
+  bin: CLAUDE_BIN, explicit: Boolean(process.env.CLAUDE_CUSTOM_BIN), exists: fs.existsSync, home: os.homedir(),
+});
+// The path to run, for the pty, the version read and Ask alike. A boot with no exe left the bare name; once the update has put the exe back, it is found again.
+const liveClaudeBin = createLiveBin({ initial: CLAUDE_BIN, exists: fs.existsSync, resolve: resolveClaude, log: (line) => console.log('[host]', line) });
 const CWD = process.env.CLAUDE_CUSTOM_CWD || process.cwd();
 // A relative CLAUDE_CONFIG_DIR means a folder under THIS tab's cwd (where its `claude` runs), not the host process's.
 setConfigAnchor(CWD);
@@ -473,10 +497,12 @@ adoptOnStart({
 const theme = resolveTheme(PROJECT_ROOT, { registryDir: REGISTRY_DIR });
 console.log('[host] theme          :', theme.name);
 
-const mood = createMoodMachine();
+// Flash deadlines on a monotonic clock: a wall-clock step back can't stretch a happy/stressed flash (PR #239 Dexter 7).
+const mood = createMoodMachine({ mono: () => performance.now() });
 const processes = createProcessTracker();
 const store = createStore({ dir: path.join(HARNESS_DIR, 'state') });
-const usageCounters = createUsageCounters({ store, log: (...a) => console.log(...a) });      // invisible: which features get used (scripts/usage-report.js); above its users (canvasControl's emit)
+// Off in a host a probe or a test started (BACKLOG #97): only a person's own windows count.
+const usageCounters = createUsageCounters({ store, off: countingOff(process.env), log: (...a) => console.log(...a) });      // invisible: which features get used (scripts/usage-report.js); above its users (canvasControl's emit)
 // The Git panel's data. The branch ledger is the PROJECT's (every tab of it shares one), so it
 // lives in <project>\.claude-custom\ beside the look, behind the same `*` .gitignore, and never
 // through a linked folder (ledgerFileFor).
@@ -522,7 +548,7 @@ const changesNotifier = createChangesNotifier({ announce: (msg) => broadcastCont
 // person's plan (host/ask-claude.js: no tools, no API key in its environment). The index is per worktree, kept under the harness state.
 const askOllama = createAskOllama({ baseUrl: seams.ollamaUrl || undefined });
 const askIndex = createAskIndex({ dir: seams.askIndexDir || path.join(HARNESS_DIR, 'state', 'ask-index'), embed: (t) => askOllama.embed(t), embedModel: askOllama.embedModel });
-const askClaude = createClaudeAnswerer({ claudeBin: CLAUDE_BIN, anchor: CWD });
+const askClaude = createClaudeAnswerer({ claudeBin: liveClaudeBin, anchor: CWD });
 // The explainer joins the roster (BACKLOG #33 gamification): its live state (host/ask-explainer.js, told by the service what happened) and its
 // two counts (host/ask-counts.js, install-wide like the medals). Every window of this host gets them as an `explainer` frame; the page puts it
 // on the roster only once the person has named it.
@@ -558,10 +584,12 @@ watchLoadout({
   },
 });
 // Claude's panel (BACKLOG #71): the page the running Claude builds for it, and the hosts the person approved for it, live in
-// .harness/state/canvas/<cli-session-id>/ (host/canvas-store.js). The session id arrives with the SessionStart hook, which
-// re-points the watch (sessionChanged); the page itself is only sent to a window that asks for it (host/canvas-control.js).
+// .harness/state/canvas/_project-<hash>/, one per PROJECT (BACKLOG #175: develop and every lane share it; a single-folder window's
+// project is its folder, host/project-roots.js). The artifact shelf is the session's, .harness/state/canvas/<cli-session-id>/; the
+// session id arrives with the SessionStart hook (sessionChanged). The page itself is only sent to a window that asks for it.
 const canvasControl = createCanvasControl({
   stateDir: path.join(HARNESS_DIR, 'state'),
+  projectRoot: PROJECT_ROOT,
   getSessionId: () => sessionId,
   emit: (frame) => { if (frame && frame.type === 'canvas' && frame.changed === true) usageCounters.bump('canvas:render'); broadcastControl(frame); },
   watch: watchDir,
@@ -642,6 +670,30 @@ attention.on('attention', e => broadcastControl({ type: 'attention', ...e }));
 const turnState = createTurnState();
 // Backlog #49: the main session's latest prompt, for the terminal bar. A reconnecting window gets it in `hello`.
 const promptKeeper = createPromptKeeper();
+// BACKLOG #157: the chat view's conversation (prompts and Claude's replies, never a tool line), from the same hooks. A window gets it in `hello`
+// and on every change; the transcript is read once, for a resumed session's earlier messages, and only as a fallback (host/chat-transcript.js).
+const chatFeed = createChatFeed();
+function noteChat(ev) {
+  const changed = chatFeed.handle(ev);
+  if (changed) broadcastControl({ type: 'chat', chat: chatFeed.snapshot() });
+  if (ev.event === 'Stop' && changed) {
+    // Stop.last_assistant_message is only the turn's LAST text block: the rest of what Claude wrote this turn is in the transcript.
+    const id = chatFeed.lastReplyId();
+    const payload = ev.payload && typeof ev.payload === 'object' ? ev.payload : {};
+    const from = typeof payload.transcript_path === 'string' && payload.transcript_path !== '' ? payload.transcript_path : chatFeed.transcriptPath();
+    if (id !== null && from) {
+      readLastTurnTexts(from)
+        .then((blocks) => { if (chatFeed.expandReply(id, blocks)) broadcastControl({ type: 'chat', chat: chatFeed.snapshot() }); })
+        .catch(() => { /* the closing message is already shown */ });
+    }
+  }
+  if (ev.event !== 'SessionStart') return;
+  const file = chatFeed.pendingHistory();
+  if (file === null) return;
+  readTranscript(file)
+    .then((history) => { if (chatFeed.seedHistory(history, file))broadcastControl({ type: 'chat', chat: chatFeed.snapshot() }); })
+    .catch(() => { /* the history is a fallback: the chat just starts from here */ });
+}
 
 // Provider is fixed at spawn: the pty environment cannot change under a running
 // process, so switching backend means a new session rather than a hot swap.
@@ -664,9 +716,22 @@ const portraitOf = (agent, state, baseState) => portraitFor(agent, state, {
 });
 // `detail` is the card's finer state (BACKLOG #55: reading, waiting, stuck ...); its portrait falls back to the
 // nearest of the four (host/portraits.js NEAREST_STATE). `state` stays what every older consumer reads.
+// BACKLOG #155: a card waiting on background work (bgwait / bgwaitlate) has no picture of its own: it wears its base state's, and carries
+// `wait` ({ on, since }) for the "on: ... · N min" line.
+const BG_WAIT_DETAILS = new Set(['bgwait', 'bgwaitlate']);
+// BACKLOG #162: a stressed card carries `cause`, the one sentence host/stress-cause.js makes from the mood machine's record (the
+// card's hover shows it; #101's card that opens in place reuses the same field). Only while the machine says stressed too.
 const describe = (agent, state, detail) => {
   const d = detail || state;
-  return { agent, state, detail: d, portrait: portraitOf(agent, d, state) };
+  const out = { agent, state, detail: d, portrait: portraitOf(agent, BG_WAIT_DETAILS.has(d) ? state : d, state) };
+  if (BG_WAIT_DETAILS.has(d)) out.wait = mood.waitOf(agent);
+  const cause = state === 'stressed' ? mood.causeOf(agent) : null;
+  if (cause) out.cause = cause;
+  // BACKLOG #142 b: two or more runs of the agent are one card each (host/mood-machine.js instancesOf), each wearing the picture of
+  // its own state, by the same rule as the name's card above.
+  const instances = mood.instancesOf(agent);
+  if (instances) out.instances = instances.map((i) => ({ ...i, portrait: portraitOf(agent, BG_WAIT_DETAILS.has(i.detail) ? i.state : i.detail, i.state) }));
+  return out;
 };
 
 // Generated once per project folder and reused by every context window on it.
@@ -739,10 +804,29 @@ const settingsFile = writeHarnessSettings(HARNESS_DIR, {
 const ARGS_OPTIONS = { settingsFile, helperExists, canvasMcp, side: SIDE };
 // Rebuilt once, at boot, with the claude-custom mod when its switch, the CLI's version and its directory allow it (prepareMod below).
 let ARGS = buildClaudeArgs(ARGS_OPTIONS);
+// The mod's directory ARGS was last rebuilt with (prepareMod), so a spawn-time rebuild keeps the plugin.
+let ARGS_MOD_DIR = null;
+// The main session's id, per folder (host/main-session.js): the next main session resumes ITS OWN conversation with it.
+const MAIN_SESSIONS_FILE = path.join(HARNESS_DIR, 'state', 'main-sessions.json');
+/**
+ * What claude is started with RIGHT NOW (BACKLOG #166; PR #250 Dexter 1): ARGS for a side session and a shell host; for a lane's main
+ * session `--resume <its recorded session id>` when the CLI's own store still has that transcript, else a FRESH session. Never
+ * `--continue` (the folder's newest conversation, which may be a side session's). Asked at each spawn (a session started after the
+ * kill switch, a lock or a click on an ended tab resumes too). The interactive CLI resuming nothing exits 1 (host/continue-flag.js).
+ */
+let RESUME_REFUSED = false;      // the CLI refused a --resume once (host/resume-retry.js): the retry starts fresh
+let LAST_SPAWN_RESUMED = false;  // the arguments of the last claudeArgs() carried --resume
+function claudeArgs() {
+  const resumeId = SIDE || SHELL || RESUME_REFUSED ? null : resumeIdFor({ file: MAIN_SESSIONS_FILE, cwd: CWD, store: { log: (l) => console.log(l) } });
+  const args = argsForSpawn({ side: SIDE, shell: SHELL, args: ARGS, options: ARGS_OPTIONS, modDir: ARGS_MOD_DIR, resumeId });
+  LAST_SPAWN_RESUMED = args.includes('--resume');
+  return args;
+}
 // A shell host runs the person's shell with no arguments (host/launch-target.js pickShell); claude's arguments are for claude.
 const SHELL_TARGET = SHELL ? pickShell(process.env) : null;
 // What every writeIdentity call says about this host's role (host/shell-tab.js identityFields): one place, so a fourth call can't forget it.
-const identityFor = () => identityFields({ side: SIDE, shell: SHELL, sessionId });
+// `probeMark`: set only in a host a verify/ probe started (host/probe-mark.js), so the orphan sweep can prove whose it is (BACKLOG #169).
+const identityFor = () => ({ ...identityFields({ side: SIDE, shell: SHELL, sessionId }), probeMark: markFromEnv(process.env) });
 
 // The project's own look -- colours, darkness and an optional background copy
 // in <CWD>/.claude-custom/ (host/style.js). Resolved fresh on every read, so a
@@ -770,11 +854,18 @@ let lastUsage = null;
 // file, and deleting the real high-water mark left every test green.
 const announcer = createAnnouncer();
 
-// A crossing that happened while nothing was attached. The pty deliberately
-// outlives the window, so a milestone reached during a detached session was
-// broadcast to an empty client set and lost forever.
-let pendingMilestone = null;
-let pendingQuotaWarning = null;
+// A crossing that happened while nothing was attached is held for the next
+// window (host/held-events.js). The pty deliberately outlives the window, so a
+// milestone reached during a detached session was broadcast to an empty client
+// set and lost forever. "Listening" means at least one OPEN client, not merely
+// a non-empty set: a socket that is CLOSING is still in `clients` (it is
+// removed on 'close'), so size alone said "someone is listening" while
+// sendControl skipped it -- dropping the event rather than holding it.
+const heldEvents = createHeldEvents({
+  kinds: ['milestone', 'quotaWarning'],
+  listening: () => [...clients].some(ws => ws.readyState === ws.OPEN),
+  broadcast: (message) => broadcastControl(message),
+});
 // Folders this session has already granted via /add-dir. In memory only: the
 // grant lives in the running `claude` process, so it dies with the process and
 // must not outlive it in a file that would re-grant on the next boot.
@@ -814,23 +905,17 @@ function currentUsage() {
   return lastUsage;
 }
 
-// Miguel, B1: hold the PROMISE, not a boolean. A boolean guard makes a
-// coalesced caller receive `lastUsage`, which is null until the first read
-// lands -- and the interval is installed at module scope alongside the boot
-// read, so the very first tick can arrive while that read is still in flight.
-// The timer then dereferenced null and logged an error naming the wrong cause.
-// Sharing the promise gives every caller the real result instead.
-let usagePending = null;
-function refreshUsage() {
-  if (usagePending) return usagePending;
-  usagePending = readUsage({ cwd: CWD, sessionId })
+// Every caller shares the read in flight and gets its real result, never `lastUsage`: that is null until the first read
+// lands, and the 5 s tick can arrive while the boot read is still in flight. A failed read rejects to every caller (the
+// timer logs it).
+const usageRead = createSharedRead({
+  read: () => readUsage({ cwd: CWD, sessionId })
     .then((u) => {
       lastUsage = decorateUsage(u);
       return lastUsage;
-    })
-    .finally(() => { usagePending = null; });
-  return usagePending;
-}
+    }),
+});
+function refreshUsage() { return usageRead.refresh(); }
 
 // Announce a newly reached milestone once. Deliberately separate from the usage
 // broadcast: the flourish is an EVENT, and folding it into a value that is
@@ -844,18 +929,7 @@ function checkMilestone(usage) {
   if (!hit) return;
 
   console.log('[host] milestone      :', hit.name, hit.icon);
-  const message = { type: 'milestone', milestone: hit, total };
-
-  // At least one OPEN client, not merely a non-empty set: a socket that is
-  // CLOSING is still in `clients` (it is removed on 'close'), so size alone
-  // said "someone is listening" while sendControl skipped it -- dropping the
-  // milestone rather than holding it, which is the loss this guard prevents.
-  const listening = [...clients].some(ws => ws.readyState === ws.OPEN);
-  if (!listening) {
-    pendingMilestone = message;
-    return;
-  }
-  broadcastControl(message);
+  heldEvents.holdOrBroadcast('milestone', { type: 'milestone', milestone: hit, total });
 }
 
 // How much of the Max plan is left. A NETWORK read, unlike everything else on
@@ -883,16 +957,9 @@ function checkQuotaWarning(quota) {
   if (!hit) return;
 
   console.log('[host] quota warning  :', hit.text);
-  const message = { type: 'quotaWarning', warning: hit };
-  // Held when nothing is attached, for the same reason a milestone is: the pty
-  // outlives the window, so the crossing can easily happen with no observer --
-  // and "you are at 95%" is worth more on attach than lost.
-  const listening = [...clients].some(ws => ws.readyState === ws.OPEN);
-  if (!listening) {
-    pendingQuotaWarning = message;
-    return;
-  }
-  broadcastControl(message);
+  // Held when nothing is attached, like a milestone: "you are at 95%" is worth
+  // more on attach than lost.
+  heldEvents.holdOrBroadcast('quotaWarning', { type: 'quotaWarning', warning: hit });
 }
 
 // Files dropped on the window. Types their paths into the prompt and, for a
@@ -911,38 +978,25 @@ function checkQuotaWarning(quota) {
 // first, one per tick, and the paths only after the last one.
 // One writer to the pty, one line at a time.
 //
-// The first version used a per-drop `setTimeout` chain at 350ms intervals, which
-// is an open-loop guess wearing a mechanism's clothes: two drops 100ms apart
-// interleaved, and 25 files from 25 folders put the prompt text 8.75 SECONDS
-// after the first grant, with every user keystroke landing in between. A fixed
-// delay is not a completion signal.
-//
-// This is not a completion signal either -- the honest fix watches the TUI's own
-// acknowledgement through term.onData -- but it is at least ONE ordering for the
-// whole host rather than one per gesture, and it makes the interleaving
-// impossible. The remaining risk is a slow TUI, which is recorded rather than
-// pretended away.
-const PTY_LINE_GAP_MS = 350;
-const CTRL_U = String.fromCharCode(21);      // clear the input line
-const ptyQueue = [];
-let ptyDraining = false;
-
-function enqueuePty(text) {
-  ptyQueue.push(text);
-  if (ptyDraining) return;
-  ptyDraining = true;
-  const step = () => {
-    const next = ptyQueue.shift();
-    if (next === undefined) { ptyDraining = false; return; }
-    // A window the session lock blocked has no pty yet: nothing to type into.
-    if (!term) { console.log('[host] no session yet; dropped a queued pty line'); setTimeout(step, 0); return; }
-    try { writeInput(next); } catch (err) {
-      console.log('[host] pty write failed:', err && err.message);
-    }
-    setTimeout(step, PTY_LINE_GAP_MS);
-  };
-  step();
-}
+// The pty side is host/grant-sequence.js: read-back gated (a fixed delay is not a completion signal), one key per
+// write, one drop at a time (dropChain), and the person's own `input` frames held while a grant is typed (inputGate).
+const ptyWrite = (d) => {
+  if (!term) { console.log('[host] no session yet; dropped a pty write'); return; }
+  try { writeInput(d); } catch (err) { console.log('[host] pty write failed:', err && err.message); }
+};
+const inputGate = createInputGate({ write: ptyWrite });
+let dropChain = Promise.resolve();
+const grantEnv = () => ({
+  lines: () => termState.lines(),
+  // resolves once everything received so far is parsed; a 2 s cap so a callback that never comes cannot hang a drop
+  sync: () => new Promise((resolve) => { const t = setTimeout(resolve, 2000); termState.write('', () => { clearTimeout(t); resolve(); }); }),
+  termRows: () => termState.size().rows,
+  write: ptyWrite,
+  sleep: (ms) => new Promise(r => setTimeout(r, ms)),
+  keyGap: GRANT_KEY_GAP_MS,
+  exclusive: (fn) => inputGate.exclusive(fn),
+  log: (line) => console.log(line),
+});
 
 function handleDrop(msg, ws) {
   const entries = Array.isArray(msg.entries) ? msg.entries : [];
@@ -981,46 +1035,30 @@ function handleDrop(msg, ws) {
 
   for (const r of plan.refused) console.log('[host] drop refused  :', r.dir, '-', r.why);
 
-  // A SINGLE SERIALISED QUEUE, not a setTimeout chain per drop. Two drops
-  // 100ms apart used to interleave -- drop B's grant landing between drop A's
-  // grant and A's path text -- which is exactly the race the delay was meant to
-  // prevent. One writer, one line at a time, in order.
-  const granted = [];
-  for (const dir of plan.dirsToAdd) {
-    // QUOTED. `/add-dir C:\Users\ricar\Documents Backup` unquoted grants
-    // `...\Documents` -- a strict superset of what was dragged, on a path shape
-    // that is entirely ordinary on Windows. The module already had `quote()`
-    // for the prompt text and the grant path never called it. Dexter, 2026-09-17.
-    //
-    // LINE-CLEARED FIRST (Ctrl+U). Typed blind onto a prompt the user has
-    // already started, `/add-dir ...` does not begin with `/` any more -- so the
-    // CR submits their half-written message to the model and grants nothing.
-    enqueuePty(CTRL_U + '/add-dir ' + quote(dir) + '\r');
-    granted.push(dir);
-  }
-  if (plan.text) enqueuePty(plan.text);
-
-  // Recorded only for what we actually tried to write, and described as
-  // REQUESTED rather than granted: nothing here can confirm the CLI accepted
-  // the command, and telling the user their read scope widened when it did not
-  // corrodes trust exactly as fast as the reverse.
-  for (const dir of granted) {
-    grantedDirs.push(dir);
-    console.log('[host] drop requests :', dir);
-  }
-
+  // ONE DROP AT A TIME (dropChain): two drops 100ms apart used to interleave, drop B's grant landing between drop A's grant and
+  // A's path text. Each grant is QUOTED (an unquoted `/add-dir C:\Users\ricar\Documents Backup` grants `...\Documents`, a strict
+  // superset of what was dragged: Dexter, 2026-09-17), typed on a CLEARED prompt and pressed with Enter only after the screen reads
+  // back as exactly that line (host/grant-sequence.js). A folder is recorded as requested only once ITS Enter went out, described as
+  // REQUESTED rather than granted: nothing here can confirm the CLI accepted it, and saying the read scope widened when it did not
+  // corrodes trust as fast as the reverse. BROADCAST, not sent to one socket: two windows can be attached to one host.
   const note = {
-    requested: granted,
+    requested: [],
     refused: plan.refused,
     truncated: plan.truncated + Math.max(0, entries.length - capped.length),
     unusable: plan.unusable,
   };
-  if (granted.length || plan.refused.length || note.truncated || note.unusable) {
-    // BROADCAST, not sent to one socket. Two windows can be attached to one
-    // host; the other one's user watches the session's read scope widen with no
-    // notice at all.
-    broadcastControl({ type: 'dropped', note });
-  }
+  if (plan.refused.length || note.truncated || note.unusable) broadcastControl({ type: 'dropped', note });
+  const tell = (extra) => broadcastControl({ type: 'dropped', note: { requested: [], refused: [], truncated: 0, unusable: 0, ...extra } });
+  dropChain = dropChain.then(() => runDrop({
+    dirs: plan.dirsToAdd.filter(d => !grantedDirs.includes(d)),
+    text: plan.text,
+    env: grantEnv(),
+    onGranted: (dir) => { grantedDirs.push(dir); console.log('[host] drop requests :', dir); tell({ requested: [dir] }); },
+    onFailed: (dir, why) => tell({ refused: [{ dir, why }] }),
+    // A draft the grant cleared that could not be typed back (not even late, when an unanswered dialog is answered: grant-sequence.js
+    // lateRetype) reaches the page as a notice that stays, with its full text and a Copy button (PR #246 D1, R2-2)
+    onDraftLeft: (draftText, why) => tell({ draftLeft: { text: draftText, why } }),
+  })).catch((err) => console.log('[host] drop failed:', err && err.message));
   void ws;
 }
 
@@ -1029,8 +1067,8 @@ function handleDrop(msg, ws) {
 // (extension, size, path safety) and the copy itself both live in
 // host/portrait-upload.js, tested in isolation; this is only the wiring.
 //
-// BROADCAST, like the drop note above and the seat result below it in
-// dispatchControl -- two windows on one project share a roster, and one of
+// BROADCAST, like the drop note above and the `seat` control handler's
+// result -- two windows on one project share a roster, and one of
 // them silently disagreeing about whose upload just landed, or why one was
 // refused, is worse than a redraw.
 // What the Style tab's "Default agent picture" row shows: set or not, never
@@ -1143,22 +1181,20 @@ function handleRosterMessage(msg) {
 // rather than polled -- it reads every transcript in the project, so a timer
 // would put that cost on a clock for a figure that only changes on a finish.
 let lastAgentStats = { ok: false, agents: [], unresolved: 0 };
-let agentStatsPending = null;
 // Remembers each finished transcript's result by (mtime, size), so a SubagentStop re-reads only what changed
 // (BACKLOG #74 D: the full re-read cost ~5 CPU-s and ~600 MB per finish on a 664 MB project).
 const agentStatsMemo = createStatsMemo();
 
-function refreshAgentStats() {
-  if (agentStatsPending) return agentStatsPending;
-  agentStatsPending = readAgentStats({ cwd: CWD, memo: agentStatsMemo })
+// One read in flight, shared (host/shared-read.js). A failure is logged and answers the last stats.
+const agentStatsRead = createSharedRead({
+  read: () => readAgentStats({ cwd: CWD, memo: agentStatsMemo })
     .then((stats) => { lastAgentStats = stats; return stats; })
     .catch((err) => {
       console.error('[host] agent stats failed:', err && err.message);
       return lastAgentStats;
-    })
-    .finally(() => { agentStatsPending = null; });
-  return agentStatsPending;
-}
+    }),
+});
+function refreshAgentStats() { return agentStatsRead.refresh(); }
 
 // The WHOLE roster (BACKLOG D #16): Active/Inactive tabs need every agent
 // definition and history entry ACROSS EVERY PROJECT, not just this one, sorted
@@ -1170,17 +1206,13 @@ function refreshAgentStats() {
 // broadcast when it resolves -- never awaited by anything that could block
 // startup or the control channel.
 //
-// PR #59 review: `scanProjects` is computed ONCE per pass and handed to BOTH
-// `wholeRoster` and `lifetimeAgentTokens` (Dexter F5 perf half / Miguel M1) --
-// before this, each independently walked and identity-resolved every project,
-// reading every top-level session transcript on the machine TWICE per launch,
-// and the two walks could disagree if the tree changed between them (Dexter
-// F10). `wholeRoster` is the one that folds `scan.errors` into its own
-// `unreadable` (see its header); `lifetime.unreadable` never repeats them, so
-// the sum below double-counts nothing (Miguel L2).
+// `scanProjects` runs ONCE per pass and is handed to BOTH `wholeRoster` and
+// `lifetimeAgentTokens`: two walks would read every transcript on the machine
+// twice, and could disagree if the tree changed between them. `wholeRoster`
+// folds `scan.errors` into its own `unreadable` (see its header);
+// `lifetime.unreadable` never repeats them, so the sum below double-counts nothing.
 const ROSTER_LIFETIME_CACHE = path.join(HARNESS_DIR, 'state', 'roster-lifetime.json');
 let lastRosterIndex = { ok: false, agents: [], complete: false, unreadable: 0 };
-let rosterIndexPending = null;
 
 function rosterAgentRow(agent, lifetime, unresolvedNames, infos) {
   const info = infos && infos.get(agent);
@@ -1208,9 +1240,9 @@ function rosterAgentRow(agent, lifetime, unresolvedNames, infos) {
   };
 }
 
-function refreshRosterIndex() {
-  if (rosterIndexPending) return rosterIndexPending;
-  rosterIndexPending = (async () => {
+// One pass in flight, shared (host/shared-read.js). A failure is logged and answers the last index.
+const rosterIndexRead = createSharedRead({
+  read: () => (async () => {
     const scan = await scanProjects();
     const [roster, lifetime] = await Promise.all([
       wholeRoster({ cwd: CWD, scan }),
@@ -1231,35 +1263,23 @@ function refreshRosterIndex() {
     .catch((err) => {
       console.error('[host] roster index failed:', err && err.message);
       return lastRosterIndex;
-    })
-    .finally(() => { rosterIndexPending = null; });
-  return rosterIndexPending;
-}
+    }),
+});
+function refreshRosterIndex() { return rosterIndexRead.refresh(); }
 
-// Dexter F5 (lower-bound half, PR #59 R1): before this, `lastRosterIndex`
-// stayed `{ agents: [] }` for the WHOLE ~14s first pass, so the "≥ until the
-// first full pass completes" state the spec calls for (item 4) was dead code
-// -- there was never a total on screen to prefix with "≥" until the pass had
-// already finished and stopped needing one. This reads a LOWER-BOUND snapshot
-// left by the last successful scan (any previous host run) and publishes it
-// immediately, `complete: false`, so a client attaching during this launch's
-// own (still-running) scan sees last-known totals rather than nothing at all.
-// A cold install with no prior cache simply has nothing to seed, which is the
-// correct starting state, not a failure.
+// The first full pass takes ~14 s cold, so this publishes a LOWER-BOUND
+// snapshot left by the last successful scan (any previous host run) at once,
+// `complete: false` (the "≥" state): a client attaching meanwhile sees
+// last-known totals rather than nothing. A cold install has nothing to seed,
+// which is the correct starting state, not a failure.
 //
-// USES `readCacheSeed`, NOT `readCacheSummary` (Dexter N1, PR #59 R2): the raw
-// summary alone is not a lower bound once a transcript can be DELETED between
-// host launches (Claude Code's own retention cleanup, for instance) --
-// `readCacheSeed` stat-checks the files behind each total and drops any that
-// vanished, so what this publishes can never be larger than the truth.
+// `readCacheSeed`, not `readCacheSummary`: a transcript can be DELETED between
+// launches (Claude Code's own retention cleanup), and the seed stat-checks the
+// files behind each total, so what this publishes is never larger than the truth.
 //
-// NEVER OVERWRITES A COMPLETED PASS (Dexter N3, PR #59 R2): `seedRosterIndex`
-// and `refreshRosterIndex` both run at boot, and on a small install the real
-// pass can resolve BEFORE this cheap disk read does. Without the guard below,
-// this function would then unconditionally replace a `complete:true` result
-// with a stale `complete:false` snapshot, and a client attaching in that
-// window would see totals regress until the boot chain's second
-// `refreshRosterIndex()` call (test/host-roster-index.test.js) finishes.
+// NEVER OVERWRITES A COMPLETED PASS: on a small install the real pass can
+// resolve BEFORE this cheap disk read does, and replacing a `complete:true`
+// result with a stale snapshot would make the totals regress.
 async function seedRosterIndex() {
   const seed = await readCacheSeed(ROSTER_LIFETIME_CACHE).catch(() => ({}));
   const names = Object.keys(seed);
@@ -1409,23 +1429,13 @@ function handleBubblesMessage(msg, ws) {
 // The catalogue endpoint is PUBLIC, so this needs no key and spends nothing --
 // which is why the browser works today and the council does not.
 //
-// BACKLOG E #5, step 2 (Ricardo, 2026-09-27): warmed once at boot below,
-// rather than staying lazy-on-first-request as this comment used to say. A
-// session that opens the Models tab should not sit through a cold network
-// round trip the host had the whole boot sequence to start already. Still
-// exactly ONE request in flight at a time -- host/catalogue-cache.js dedupes
-// the boot warm-up against a tab opened while it is still in the air, and a
-// forced (Refresh) call against any OTHER forced or non-forced call still
-// running -- and still no INTERVAL timer anywhere: this fires once, and every
-// later freshness check is `loadCatalogue`'s own FRESH_MS comparison, driven
-// by a client asking (see the 'models' branch further down) or by a Refresh
-// click's `force`.
-//
-// Pulled into its own module (Dexter/Miguel, PR #60 review, F5/S1): the
-// dedupe bookkeeping had a bug (a settling promise could null the shared slot
-// out from under a still-running one) that shipped untested because host.js
-// itself cannot be `require()`d into a unit test. See
-// host/catalogue-cache.js's header for the bug and the fix.
+// Warmed once at boot below (BACKLOG E #5): a session that opens the Models
+// tab should not sit through a cold network round trip the host could have
+// started already. Exactly ONE request in flight at a time
+// (host/catalogue-cache.js dedupes the warm-up, a tab's ask and a forced
+// Refresh), and no INTERVAL timer: every later freshness check is
+// `loadCatalogue`'s own FRESH_MS comparison, driven by a client asking (the
+// 'models' handler) or by a Refresh click's `force`.
 const CATALOGUE_CACHE = path.join(HARNESS_DIR, 'state', 'openrouter-catalogue.json');
 const catalogueCache = createCatalogueCache({
   loadCatalogue, cacheFile: CATALOGUE_CACHE, normalize: normalizeCatalogue,
@@ -1485,12 +1495,89 @@ watchDir({
     if (frame) broadcastControl(frame);
   },
 });
+// #225 part 2: the Models tab's council. The REAL seats (council-mcp's config/seats.toml) and the /council skill's saved runs
+// (~/.claude/council/runs/*.json), each overridable by env (CLAUDE_CUSTOM_COUNCIL_SEATS / _RUNS). Read only: nothing here calls
+// OpenRouter or spends. Both are re-read on change and sent to every window; the runs folder belongs to the skill, so it is
+// watched without being created (watchDir retries until it appears).
+// PR #279 Miguel F2: everything here is ASYNC (this loop also pumps the pty and the hook pipe); the runs are cached by
+// (name, mtime, size) and only summaries travel, one run's answers when its row opens (`council-run`).
+// F6: the seats file is found in the order the /council skill and the server use; ~/.claude.json is read once, and only its
+// `council` server's env COUNCIL_CONFIG and command are used (never logged).
+const COUNCIL_RUNS_DIR = runsDir(process.env, os.homedir());
+const councilRuns = createRunsCache({ dir: COUNCIL_RUNS_DIR });
+const councilSeatsWhere = fs.promises.readFile(path.join(os.homedir(), '.claude.json'), 'utf8').catch(() => null)
+  .then((claudeJsonText) => resolveSeatsFile({ env: process.env, home: os.homedir(), claudeJsonText }));
+async function councilNow() {
+  const where = await councilSeatsWhere;
+  const [seats, listing] = await Promise.all([readCouncilSeats(where.file), councilRuns.refresh()]);
+  return councilFrame({ dir: COUNCIL_RUNS_DIR, seats: { ...seats, source: where.source }, listing });
+}
+const sendCouncil = (to) => councilNow().then(to).catch((err) => console.log('[council] read failed:', err && err.message));
+watchDir({
+  dir: COUNCIL_RUNS_DIR,
+  match: (f) => f === null || f === undefined || /\.json$/i.test(String(f)),
+  onChange: () => sendCouncil(broadcastControl),
+});
+councilSeatsWhere.then((where) => {
+  if (process.env.CLAUDE_CUSTOM_COUNCIL_RUNS || where.source !== 'default') {
+    console.log(`[council] runs ${COUNCIL_RUNS_DIR}; seats ${where.file} (from ${where.source})`);
+  }
+  watchDir({
+    dir: path.dirname(where.file),
+    match: (f) => f === null || f === undefined || String(f) === path.basename(where.file),
+    onChange: () => sendCouncil(broadcastControl),
+  });
+});
 // ...and a host with rows says it is still alive (a neighbour reads three silent minutes as "session ended"); the clock text moves along.
 setInterval(() => { schedulesControl.beat(); }, 30_000);
+// --- the kill switch and the night budget (documentation/PLAN_SAFETY_NET.md lane 2; host/kill-switch.js) ---------------
+// The stop path that doesn't depend on the agent. ~/.claude/STOP-ALL (every host) or <dev>/.claude-custom/STOP (this project)
+// appearing kills this session's claude tree by the pty's own pid (pty-stop + kill-tree's killChildTree, never by name) and leaves
+// the file; a host that starts while one exists never spawns claude. A /bedtime night is stopped NIGHT_BUDGET_MS after it began.
+// Every closure below reads `term`, `broadcastControl` and `termState` at call time: the first poll is a second after load.
+const KILL_SWITCH_PATHS = sentinelsFor({ claudeHome: stopAllHome({ seam: seams.claudeHome, home: os.homedir() }), stateRoot: STATE_ROOT });
+console.log('[host] kill switch   :', KILL_SWITCH_PATHS.join(' | ') || '(no sentinel path)');
+// The stopper's kill is the same blocking stopPty, so it runs under the same watchdog (PR #217 Dexter F4).
+const ownStartTime = () => (lockOwner && typeof lockOwner.processStartedAt === 'string' ? lockOwner.processStartedAt : null);
+// The session's job holds what the tree kill cannot reach, processes whose parent already exited (BACKLOG #127, host/job-guard.js).
+// The stopper ends it after the tree kill, for the stops kill-switch.js jobEndsFor() names; its later answer comes back here.
+const jobGuard = createJobGuard({
+  log: (line) => console.log(line),
+  onOutcome: (outcome) => { try { killStop.noteJob(outcome); } catch { /* the stopper is not built yet, or no stop has asked */ } },
+});
+const boundedStopPty = (t, opts) => runShutdown({ logFile: path.join(HARNESS_DIR, 'host.log'), start: ownStartTime(), steps: [() => stopPty(t, opts)] });
+const killStop = createStopper({
+  term: () => term,
+  stopPty: boundedStopPty,
+  killChildTree,
+  outcomeOf: killOutcomeOf,
+  endJob: () => jobGuard.kill(),
+  log: (line) => console.log(line),
+  notify: (state) => { sayInTab(state.text); broadcastControl({ type: 'killSwitch', killSwitch: state }); },
+});
+const killSwitch = watchKillSwitch({
+  sentinelPaths: KILL_SWITCH_PATHS,
+  onTrip: ({ sentinel, scope }) => killStop.stop({ kind: term ? 'tripped' : 'refused', sentinel, scope }),
+  // A host that was kept from starting starts once the file is gone, even a dev tab no one can close (Dexter F4 / Miguel Y1, PR #210).
+  onClear: () => { if (killStop.clearRefused()) restartAfterRefusal(); },
+});
+// A kill that did not land (the proof timed out under load) is tried again every few seconds, a handful of times.
+setInterval(() => { try { killStop.retry(); } catch { /* the next tick tries again */ } }, 5000).unref();
+const killLinger = createLinger();
+// The first night's start is kept on disk (one per WORKTREE, #128), so a host replaced mid-night keeps the deadline (Dexter F1, PR #210)
+// and two lanes' /bedtime loops each have their own.
+const NIGHT_ANCHOR_FILE = anchorFileFor({ stateRoot: STATE_ROOT, worktree: CWD });
+const nightBudget = createNightBudget({
+  // A host upgraded mid-night starts from the anchor every lane shared before #128; only the worktree's own file is ever written.
+  load: () => loadAnchorWithLegacy(NIGHT_ANCHOR_FILE, legacyAnchorFile(STATE_ROOT)),
+  save: (anchor) => saveAnchor(NIGHT_ANCHOR_FILE, anchor, { write: (f, data) => writeFileAtomic(f, data) }),
+  nightNow: () => night.payload(),
+  onExpire: ({ startedAt }) => killStop.stop({ kind: 'night-budget', startedAt, budgetMs: NIGHT_BUDGET_MS }),
+});
 const night = createNightStatus({
   bedtime: createBedtime(),
   countPrs: (since) => countNightPrs(CWD, since),
-  onChange: (payload) => { noteNight(payload); broadcastControl({ type: 'bedtime', bedtime: payload }); schedulesControl.touch(); },
+  onChange: (payload) => { noteNight(payload); broadcastControl({ type: 'bedtime', bedtime: payload }); schedulesControl.touch(); nightBudget.update(payload); },
 });
 
 // Worktree occupancy: this host writes a claim file when one of its subagents proves it is working in another
@@ -1547,6 +1634,7 @@ if (helperExists) {
     mapFeed.note(ev);        // the Map panel's event rates (BACKLOG #120): counted for every event, before any early return below
     // The terminal bar (#49 + #52) sees every event too: the main session's own Read keeps a night awake.
     if (promptKeeper.handle(ev)) broadcastControl({ type: 'prompt', prompt: promptKeeper.snapshot() });
+    noteChat(ev);
     night.handle(ev);
     // The Schedules panel (#119 A7) sees every event too: a wake is a UserPromptSubmit, a session's end clears its wakeups.
     schedulesControl.event(ev);
@@ -1582,6 +1670,8 @@ if (helperExists) {
     if (ev.event === 'SessionStart' && ev.payload && ev.payload.session_id) {
       sessionId = ev.payload.session_id;
       console.log('[host] session id     :', sessionId);
+      // a main host keeps its own id, so its next session resumes it (a side host and a shell host never do: they start fresh)
+      if (!SIDE && !SHELL) recordMainSession({ file: MAIN_SESSIONS_FILE, cwd: CWD, sessionId });
       if (SIDE) republishIdentity();     // the identity names it, for the producers that read transcripts
       canvasControl.sessionChanged(sessionId);
       // the roster cards match an agent's worktree claim on it (backlog #57): a /clear starts a new one
@@ -1860,8 +1950,49 @@ function workOutSessionEnv() {
   }
 }
 
+// The lock was released when the switch refused the start (startSession), so a start after the file is gone takes it again, the
+// way the boot and "Open anyway" do.
+async function restartAfterRefusal() {
+  if (term || lockBusy || !lockOwner) return;
+  lockBusy = true;
+  try {
+    console.log('[host] kill switch cleared: starting the session that was held back');
+    const g = gateFromAcquire(await acquireSessionLock(SESSION_LOCK, lockOwner));
+    if (term) return;
+    setLockState(g.lock);
+    if (g.start) startSession();
+  } catch (err) {
+    console.error('[host] could not start after the kill switch cleared:', err && err.message);
+  } finally {
+    lockBusy = false;
+  }
+}
+
+// BACKLOG #217: a spawn that fails because the binary is not usable right now (claude.exe mid-update) is retried (host/boot-retry.js).
+// A monotonic clock, so a wall-clock step can't stretch or cut the bound. No timer is ever cleared: every exit path of the host is a
+// process.exit, which takes a pending retry with it, and startSession itself refuses after a stop, a kill switch or when a pty exists.
+const bootRetry = createBootRetry({
+  now: () => performance.now(),
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  say: sayInTab,
+  end: (reason) => endHost(1, null, { error: reason }, FAILED_START_LINGER_MS),
+  log: (line) => console.error('[host]', line),
+  prepare: prepareMod,
+  unreadable: () => modVersionUnreadable,
+  binExisted: () => CLAUDE_BIN_EXISTED,
+  startSession: () => startSession(),
+});
+
 function startSession() {
   if (term) return;
+  // The kill switch (host/kill-switch.js): asked now, not at the next poll, so a sentinel already there is never raced by the spawn;
+  // and a host it already stopped stays stopped (a fresh tab is a fresh host). The check itself records the refusal and says why.
+  killSwitch.check();
+  if (killStop.state() !== null) {
+    console.log('[host] not starting claude: the kill switch stopped this host');
+    releaseSessionLock(SESSION_LOCK, lockOwner);
+    return;
+  }
   if (sessionEnv === null) {
     sessionEnv = workOutSessionEnv();
     console.log('[host] worktree env  :', JSON.stringify(sessionEnv));
@@ -1870,33 +2001,28 @@ function startSession() {
   // arrived while blocked or booting only reached termState, which starts at
   // 120x30 and follows every validated resize since.
   const { cols, rows } = termState.size();
-  const spawnPty = () => pty.spawn(SHELL ? SHELL_TARGET.bin : CLAUDE_BIN, SHELL ? SHELL_TARGET.args : ARGS, {
+  const spawnPty = () => pty.spawn(SHELL ? SHELL_TARGET.bin : liveClaudeBin(), SHELL ? SHELL_TARGET.args : claudeArgs(), {
     name: 'xterm-256color',
     cols,
     rows,
     cwd: CWD,
     // The bundled ConPTY, so the CLI's OSC 7501 query reaches us and our answer reaches it (host/conpty-choice.js).
     ...PTY_BACKEND.options,
-    env: SHELL
-      // A5: an arbitrary program gets the person's environment and the worktree's, and none of the harness's own (host/launch-target.js shellEnv).
-      ? { ...shellEnv(cleanEnv()), TERM: 'xterm-256color', COLORTERM: 'truecolor', ...sessionEnv }
-      : {
-        ...cleanEnv(),
-        TERM: 'xterm-256color',
-        COLORTERM: 'truecolor',
-        // Marks this session as harness-hosted; the hook bridge keys off it later.
-        CLAUDE_CUSTOM_SESSION: '1',
-        // BACKLOG #119 A2: where the mod (loaded with --plugin-dir) posts, and the per-spawn token that authorises it. Only when the
-        // mod server is up; the window's session token never goes here.
-        ...(modPort === null ? {} : { CLAUDE_CUSTOM_MOD_PORT: String(modPort), CLAUDE_CUSTOM_MOD_TOKEN: MOD_TOKEN }),
-        ...sessionEnv,
-        ...providerEnv,
-      },
+    // host/pty-env.js: a shell tab (A5) gets the person's environment and the worktree's and none of the harness's own; a claude
+    // session is marked and gets the mod's and the provider's. Every kind gets PYTHON_BASIC_REPL=1 (BACKLOG #74 F (2)).
+    env: ptyEnv({ kind: SHELL ? 'shell' : SIDE ? 'side' : 'branch', base: cleanEnv(), shellEnv, sessionEnv, providerEnv,
+      // BACKLOG #119 A2: where the mod (loaded with --plugin-dir) posts, and the per-spawn token that authorises it. Only when the
+      // mod server is up; the window's session token never goes here.
+      modEnv: modPort === null ? {} : { CLAUDE_CUSTOM_MOD_PORT: String(modPort), CLAUDE_CUSTOM_MOD_TOKEN: MOD_TOKEN } }),
   });
+  // The clock just before and just after the spawn: ConPTY creates the process inside pty.spawn, so its creation time falls between
+  // the two, and the job guard can prove it holds our pty without the proc-start read (host/job-guard.js spawnWindowOf).
+  let spawnWindow = null;
+  const spawnTimed = () => { const before = Date.now(); const t = spawnPty(); spawnWindow = { before, after: Date.now() }; return t; };
   if (SHELL) {
     // A shell that can't start (a missing binary, a file Windows can't run) must END the host the way an exited shell does, so the
     // tab says so and offers Restart. Left bound with no pty it would serve a blank tab for ever (Dexter, PR #208 F1).
-    const started = startShellPty(spawnPty);
+    const started = startShellPty(spawnTimed);
     if (!started.term) {
       console.error('[host] could not start the shell:', started.message, '--', SHELL_TARGET.bin);
       endHost(started.frame.exitCode, started.frame.signal, { error: started.frame.error }, FAILED_START_LINGER_MS);
@@ -1904,16 +2030,42 @@ function startSession() {
     }
     term = started.term;
   } else {
-    term = spawnPty();
+    // BACKLOG #217: a claude.exe being rewritten by an update fails the spawn; that is waited out (host/boot-retry.js), not left as an
+    // empty tab. Any other spawn error propagates exactly as before.
+    try {
+      term = spawnTimed();
+    } catch (err) {
+      if (!bootRetry.failed(err)) throw err;
+      return;
+    }
   }
+  bootRetry.started();
   trackExit(term);        // so shutdown can kill its whole process tree by pid, proven by start time (host/pty-stop.js)
+  // And every process it starts joins a job the kill switch can end, parent links or not (BACKLOG #127). Never throws; a session
+  // the guard could not arm is exactly the session it was before.
+  jobGuard.attach({ pid: term.pid, startOf: () => trackedStart(term), spawnWindow })
+    .catch((err) => console.log('[job-guard] attach failed:', err && err.message));
   console.log('[host] pty pid       :', term.pid);
   // Whoever this lock blocks can see which `claude` is holding the worktree.
   if (lockState.state === 'held') updateSessionLock(SESSION_LOCK, lockOwner, { claudePid: term.pid });
   // And the identity names it, so a stop (▾, `--stop`) waits for this claude
   // too, lock or no lock (Dexter, PR #83 F1).
   republishIdentity();
-  wireTerm(term);
+  // PR #250 safety net: a --resume the CLI refuses (measured: "No conversation found", exit 1, at once) must not kill the tab at every
+  // launch. The host starts it ONCE more, fresh, and says why (host/resume-retry.js).
+  const retryFresh = () => {
+    console.log(`[host] the CLI refused --resume (exit 1 within ${RESUME_RETRY_MS / 1000} s, "No conversation found"): starting this session fresh, once`);
+    RESUME_REFUSED = true;
+    term = spawnTimed();
+    trackExit(term);
+    jobGuard.attach({ pid: term.pid, startOf: () => trackedStart(term), spawnWindow })
+      .catch((err) => console.log('[job-guard] attach failed:', err && err.message));
+    console.log('[host] pty pid       :', term.pid);
+    if (lockState.state === 'held') updateSessionLock(SESSION_LOCK, lockOwner, { claudePid: term.pid });
+    republishIdentity();
+    wireTerm(term);
+  };
+  wireTerm(term, !SHELL && LAST_SPAWN_RESUMED ? createResumeWatch() : null, retryFresh);
 }
 
 // --- attach surface ---------------------------------------------------------
@@ -1961,7 +2113,7 @@ const wss = new WebSocketServer({
     const token = new URL(req.url, 'ws://127.0.0.1').searchParams.get('token');
     const verdict = allowConnection({ origin, token }, { expectedToken: SESSION_TOKEN });
     if (!verdict.ok) {
-      console.log('[host] refused a connection:', verdict.reason);
+      console.log(`[host] refused a connection on port ${PORT}:`, verdict.reason);
       return done(false, 403, 'Forbidden');
     }
     done(true);
@@ -2093,7 +2245,7 @@ const broadcastControl = msg => { for (const ws of clients) sendControl(ws, msg)
 // the connection handler above already covers a client that attaches before
 // this lands, and a client already attached gets the broadcast when it does.
 //
-// `seedRosterIndex()` runs FIRST (Dexter F5, PR #59 review): it publishes
+// `seedRosterIndex()` runs FIRST: it publishes
 // whatever the LAST successful scan knew, `complete: false`, so a client
 // attaching in the first seconds of this launch sees last-known totals as a
 // lower bound instead of nothing at all, while `refreshRosterIndex()`'s real
@@ -2105,9 +2257,21 @@ seedRosterIndex()
   .then((rosterIndex) => broadcastControl({ type: 'rosterIndex', rosterIndex }))
   .catch(() => { /* lastRosterIndex already reflects the failure; the next attach retries */ });
 
+// A line from the host itself in the tab (the kill switch's reason): into the headless screen, so a window attaching later gets it in
+// the replay, and to every window open now.
+function sayInTab(text) {
+  const line = `\r\n\x1b[31m[claude-custom] ${text}\x1b[0m\r\n`;
+  termState.write(line);
+  const frame = Buffer.from(line, 'utf8');
+  for (const ws of clients) {
+    if (ws.readyState === ws.OPEN) ws.send(frame, { binary: true });
+  }
+}
+
 // The pty's two event handlers, attached when startSession() spawns it.
-function wireTerm(t) {
+function wireTerm(t, watch = null, retryFresh = null) {
   t.onData((data) => {
+    if (watch) watch.feed(data);
     termState.write(data, programStatusHost.deliver());
     const frame = Buffer.from(data, 'utf8');
     for (const ws of clients) {
@@ -2117,8 +2281,22 @@ function wireTerm(t) {
 
   t.onExit(({ exitCode, signal }) => {
     console.log(`[host] claude exited code=${exitCode} signal=${signal}`);
+    if (watch && retryFresh && watch.shouldRetry({ exitCode })) {
+      try { retryFresh(); return; } catch (err) { console.log('[host] the fresh retry could not start:', err && err.message); }
+    }
     endHost(exitCode, signal);
   });
+}
+
+// #222: a host that bound its port takes its identity file and its token file with it when it ends without shutdown() (claude exited),
+// so the next host on this port finds no leftover token to mistake for its own. A host that never bound leaves the winner's files alone.
+// Best effort, and wrapped whole: it must never keep the host from exiting.
+function removeOwnFiles() {
+  try {
+    if (boundPort !== PORT) return;
+    try { fs.unlinkSync(fileFor(HARNESS_DIR, PORT)); } catch { /* already gone */ }
+    try { fs.unlinkSync(PORT_TOKEN_FILE); } catch { /* already gone */ }
+  } catch { /* boundPort not initialised yet: nothing was bound */ }
 }
 
 // The session is over: tell every client, then end the host. `extra` rides on the exit frame (a failed shell start says why).
@@ -2131,7 +2309,10 @@ function endHost(exitCode, signal, extra = {}, lingerMs = 0) {
     if (ws.readyState === ws.OPEN) ws.send(endedFrame);
   }
   if (lingerMs > 0) { setTimeout(() => process.exit(exitCode ?? 0), lingerMs); return; }
-  process.exit(exitCode ?? 0);
+  // A stop's KILL is answered by the job helper, which dies with this host (libuv's kill-on-close job): a host that exited at once
+  // lost it (measured, PR #235 K4). So the host waits for the answer, at most KILL_ANSWER_MS; with no stop waiting, it exits at once.
+  // A stop still held or unanswered by then is said in host.log and the stop's outcome (K4a).
+  jobGuard.leave(KILL_ANSWER_MS).then(() => process.exit(exitCode ?? 0), () => process.exit(exitCode ?? 0));
 }
 
 // The machine is deliberately passive: it schedules nothing itself, so the host
@@ -2142,6 +2323,12 @@ mood.on('change', ({ agent, state, detail }) => {
   // An agent that woke is un-hidden here too (BACKLOG #14) -- the renderer
   // applies the same rule itself, but the host persists it and is authoritative.
   if (hiddenAgents.reconcile(mood.roster()).cleared.length) broadcastHidden();
+});
+// What a card carries beside its state moved (a stressed card's cause, BACKLOG #162): the same frame, re-described. Its state didn't
+// move, so neither the bubbles nor the hidden set are asked.
+mood.on('cards', ({ agent }) => {
+  const row = mood.roster().find(r => r.agent === agent);
+  if (row) broadcastControl({ type: 'mood', ...describe(row.agent, row.state, row.detail) });
 });
 let installWideTicks = 0;
 const moodTimer = setInterval(() => {
@@ -2208,6 +2395,12 @@ function setLockState(lock) {
 // window attaching resets the clock, so a reopen never races the exit (F2).
 const idleWatch = createIdleWatch();
 function checkIdle() {
+  // A host the kill switch kept from starting has nothing to run and nothing to show once no window is left (host/kill-switch.js).
+  if (killLinger.update(killStop.state() !== null && term === null, clients.size)) {
+    console.log('[host] stopped by the kill switch, no session and no window: exiting');
+    shutdown();
+    process.exit(0);
+  }
   if (!idleWatch.update(lockState, term !== null, clients.size)) return;
   console.log('[host] blocked, no session and no window: exiting');
   shutdown();
@@ -2433,12 +2626,469 @@ refreshAgentStats().then((stats) => {
 // same reasoning as usage/agentStats above -- a Models tab opened moments
 // after launch should find a cache already fresh rather than starting a
 // network round trip itself. NOT broadcast: nothing needs the catalogue until
-// a client asks for it (the 'models' branch), so this only needs to have
+// a client asks for it (the `models` control handler), so this only needs to have
 // WRITTEN the cache by then, which currentCatalogue()'s own writeCache does.
 // Swallowed on failure exactly like its siblings -- offline at launch is not
 // fatal, `loadCatalogue` already reports it as `stale`/`error` to whichever
 // client asks next.
 currentCatalogue().catch(() => {});
+
+// --- control frames (SECURITY BOUNDARY) ---------------------------------------------------------------------------------
+// Every client->host control type and its side effects, registered ONCE (host/control-registry.js). A text frame is
+// control only if its type is registered here; anything else is the person's own input and goes to the pty. The allowed
+// set IS this set of handlers (the hello's `controls` too), so a type can never be allowed with no handler, nor handled
+// but typed into the pty -- which happened twice while they were two lists (#24's `drop`, #29's `bugvault`).
+// A handler gets the frame and its connection: `ws` (who asked) and `agentLog` (that window's open agent log). A throw
+// is caught by handleFrame and logged; it never reaches the pty.
+// Each registration is a top-level `controls.register('<type>', ...)` line with a string literal: test/host-controls.js
+// reads them from this source, and test/control-registry.test.js holds them to the old list (the oracle).
+const controls = createControlRegistry();
+controls.register('resize', (msg) => {
+  // Validated before EITHER target is touched, and applied to both or
+  // neither: node-pty throws on bad dims, @xterm/headless instead
+  // silently clamps to a minimum of 2 columns, so an unvalidated resize
+  // can desync the two permanently -- a serialized 2-column screen would
+  // then be handed to every future attach.
+  if (validResizeDims(msg.cols, msg.rows)) {
+    if (term) term.resize(msg.cols, msg.rows);   // null while blocked
+    termState.resize(msg.cols, msg.rows);
+  } else {
+    // Dexter, 2026-09-15: every other rejection path in this file logs;
+    // a rejected resize previously said nothing, leaving the client's own
+    // (already-resized) xterm silently disagreeing with the host.
+    console.log('[host] rejected resize:', msg.cols, msg.rows);
+  }
+});
+
+controls.register('health', (msg) => {
+  // Caught: an unhandled rejection terminates Node by default.
+  runHealth().catch(() => {});   // broadcasts on start and on finish
+});
+
+controls.register('input', (msg) => {
+  // Miguel, 2026-09-15: unvalidated, `term.write(undefined)` reaches
+  // node-pty's deferred write queue and can throw OUTSIDE this function's
+  // caller's try/catch if the pty is not yet ready -- an uncaught
+  // exception that kills the host and the session with it.
+  if (typeof msg.data === 'string' && term) inputGate.input(msg.data);
+});
+
+controls.register('models', (msg, { ws }) => {
+  // Asynchronous and yielding for the same reason the fog read is: the
+  // loop here also accepts the hook helper's named-pipe connection, and
+  // it gives up after 80ms. `.then(ok).catch(err)`, not
+  // `.then(ok, err)` -- Dexter, 2026-09-15: the two-argument form does
+  // NOT catch a throw from `ok` itself, which would become an unhandled
+  // rejection.
+  // `seq` is echoed back VERBATIM, whatever it is (a number, absent,
+  // garbage) -- Dexter, PR #60 round 2, N1/N2. The client tags every
+  // request with one and uses the echo to tell "the reply to MY click"
+  // apart from an unrelated request's reply; the host has no reason to
+  // interpret it, only to hand it straight back.
+  currentCatalogue({ force: !!msg.force }).then(
+    (c) => ws.send(JSON.stringify({
+      type: 'models', models: c.models, source: c.source,
+      fetchedAt: c.fetchedAt, stale: c.stale, error: c.error, seq: msg.seq,
+      seats: readSeats(), max: MAX_SEATS, warnings: seatWarnings(readSeats()),
+    }))
+  ).catch((err) => {
+    // Tell the CLIENT, not only the log. A silent failure leaves the
+    // panel reading "loading..." forever, which looks like a slow host
+    // rather than a lost answer.
+    console.log('[host] catalogue failed:', err && err.message);
+    try {
+      ws.send(JSON.stringify({
+        type: 'models', models: [], source: 'none', stale: true,
+        error: err && err.message, seq: msg.seq, seats: readSeats(), max: MAX_SEATS, warnings: [],
+      }));
+    } catch { /* the socket went away */ }
+  });
+});
+
+controls.register('seat', (msg) => {
+  // add / remove. The RESULT is broadcast rather than returned to the
+  // asking client alone: two windows on one project share a council, and
+  // one of them silently disagreeing about who is seated is worse than a
+  // redraw.
+  const before = readSeats();
+  let seats = before;
+  let error = null;
+  if (msg.action === 'remove') {
+    seats = removeSeat(before, msg.id);
+  } else {
+    const model = (msg.model && typeof msg.model === 'object') ? msg.model : null;
+    const r = addSeat(before, model);
+    seats = r.seats;
+    error = r.error;
+  }
+  if (seats !== before) store.write('council', { seats });
+  broadcastControl({ ...seatPayload(seats), error });
+});
+
+controls.register('fog', (msg, { ws }) => {
+  // Answered on demand, asynchronously, yielding as it goes -- the read
+  // must never hold the loop past the helper's 80ms connect timeout, or
+  // it drops the hook events this panel is drawn from.
+  currentFog().then(
+    fog => ws.send(JSON.stringify({ type: 'fog', ...fog }))
+  ).catch(err => {
+    // Tell the CLIENT, not just the log. A silent failure left the panel
+    // reading "reading the map..." forever, which looks like a slow host
+    // rather than a lost answer.
+    console.log('[host] fog read failed:', err && err.message);
+    try {
+      ws.send(JSON.stringify({ type: 'fog', files: [], explored: 0, total: 0,
+        status: { failed: true, error: err && err.message } }));
+    } catch { /* the client went away */ }
+  });
+});
+
+controls.register('drop', (msg, { ws }) => {
+  handleDrop(msg, ws);
+});
+
+controls.register('council', (msg, { ws }) => {
+  // #225 part 2: the real seats and the saved runs, answered to the asking window only (a change is broadcast by the watchers).
+  sendCouncil((frame) => sendControl(ws, frame));
+});
+
+controls.register('council-run', (msg, { ws }) => {
+  // PR #279 Miguel F2: one run's answers, when its row opens. The key is a file name the cache listed (host/council-runs.js).
+  councilRuns.readRun(msg.key).then((d) => sendControl(ws, { type: 'council-run', ...d }))
+    .catch((err) => console.log('[council] run read failed:', err && err.message));
+});
+
+controls.register('lean', (msg, { ws }) => {
+  leanGate.set(ws, msg.on === true);
+});
+
+controls.register('bugvault', (msg) => {
+  // Synchronous JSON, unlike fog's git walk -- answered inline, then
+  // broadcast, same as the seat protocol: two windows on one project
+  // share a vault, so one of them silently disagreeing about what is
+  // recorded is worse than a redraw.
+  // Routing lives in host/bugvault.js so it can be tested without a pty: an
+  // unrecognised action is a refusal, never a broadcast success.
+  const result = applyVaultAction(bugVault, msg);
+  broadcastControl({ type: 'bugvault', ...vaultPayload(), error: result.ok ? null : result.error });
+});
+
+controls.register('projects', (msg, { ws }) => {
+  sendProjects(ws);
+});
+
+controls.register('open', (msg, { ws }) => {
+  openProject(msg, ws);
+});
+
+controls.register('style', (msg, { ws }) => {
+  // set-background / reset-background / set-look / reroll-look. A refusal answers ONLY the asking
+  // client -- it is that action failing, not a state change anyone else
+  // needs to hear about, the same distinction host/host.js already draws
+  // for the project picker's 'open' errors. A successful change IS
+  // broadcast: two windows can attach to one host and one of them silently
+  // disagreeing about what is showing is worse than a redraw.
+  //
+  // `ask` names the Style-tab section that asked, echoed on the refusal and
+  // on the broadcast, so the view files a refusal under the request it
+  // ANSWERS rather than whichever was sent last (Dexter F2). Only known
+  // section names are echoed.
+  const ask = msg.ask === 'colours' || msg.ask === 'background' ? msg.ask : undefined;
+  const refuse = (error) => ws.send(JSON.stringify({ type: 'style', ask, error }));
+  const announce = () => broadcastControl({ type: 'style', ask, ...currentStyle() });
+  if (msg.action === 'set-background') {
+    const asked = msg && msg.path;
+    if (typeof asked !== 'string' || !asked.trim()) {
+      refuse('no file was given');
+      return;
+    }
+    // Async (Miguel M1): the copy of a large video must not stall every viewer.
+    setBackground({ source: asked, cwd: STATE_ROOT }).then((r) => {
+      if (!r.ok) {
+        console.log('[host] style refused :', r.reason);
+        refuse(r.reason);
+        return;
+      }
+      announce();
+    }).catch((err) => refuse(`could not set the background: ${err && err.message}`));
+    return;
+  }
+  if (msg.action === 'reset-background') {
+    try {
+      resetBackground({ cwd: STATE_ROOT });
+    } catch (err) {
+      refuse(`could not reset: ${err.message}`);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'reroll-look') {
+    // The Style tab's "Random colours": host/style.js generates and saves,
+    // with the same refusals set-look has.
+    const r = rerollLook({ cwd: STATE_ROOT, terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'set-mode') {
+    // Backlog #25: Dark / Light. host/style.js swaps the project's two looks (rolling a palette the first
+    // time a mode is chosen); the CLI's own theme follows on the next launch (LAUNCH_CLI_THEME).
+    const r = setMode({ cwd: STATE_ROOT, mode: msg.mode, userTheme: USER_CLI_THEME, terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'match-colours') {
+    // "Match colours to this background" (#34): `seeds` are the few dominant colours the
+    // renderer sampled from the picture or the video's current frame. Never the pixels.
+    // `setAt` is the background the renderer sampled: a match for one that has since been reset or
+    // replaced (by another window) is refused in host/style.js (Dexter D5).
+    const r = matchLook({ cwd: STATE_ROOT, seeds: msg.seeds, setAt: msg.setAt,
+      terminalForeground: theme.terminal && theme.terminal.foreground });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+  if (msg.action === 'set-look') {
+    // Colours and darkness only -- host/style.js refuses any other key, so
+    // this cannot point the background at a file it did not copy in.
+    const r = setLook({ cwd: STATE_ROOT, patch: msg.look });
+    if (!r.ok) {
+      refuse(r.reason);
+      return;
+    }
+    announce();
+    return;
+  }
+});
+
+controls.register('portrait', (msg) => {
+  if (msg.action === 'set-global' || msg.action === 'reset-global') handleGlobalPortrait(msg);
+  else handlePortraitUpload(msg);
+});
+
+const loadoutHandler = (msg) => {
+  // Broadcast, refusal included: the frame carries the true state, and two
+  // windows disagreeing about a belt is worse than a redraw. No frame from
+  // host/loadout-control.js is `quiet` (PR #64 N1), so a refusal stays visible.
+  broadcastControl(loadoutControl.handle(msg));
+};
+controls.register('loadout-equip', loadoutHandler);
+controls.register('loadout-unequip', loadoutHandler);
+
+const wandHandler = (msg) => {
+  // Broadcast, refusal included: the frame carries the true state, and two windows disagreeing about
+  // a favourite is worse than a redraw. Answers are never `quiet` (host/wand-control.js).
+  broadcastControl(wandControl.handle(msg));
+};
+controls.register('wand-add', wandHandler);
+controls.register('wand-update', wandHandler);
+controls.register('wand-delete', wandHandler);
+controls.register('wand-move', wandHandler);
+controls.register('wand-skills', wandHandler);
+controls.register('wand-reset', wandHandler);
+
+const canvasHandler = (msg) => {
+  // Answered by a broadcast `canvas` frame (host/canvas-control.js), the refusal included.
+  canvasControl.handle(msg);
+};
+controls.register('canvas-get', canvasHandler);
+controls.register('canvas-hosts', canvasHandler);
+
+controls.register('roster', (msg) => {
+  handleRosterMessage(msg);
+});
+
+controls.register('agent-log', (msg, { agentLog }) => {
+  // Read-only: opens a transcript the CLI already wrote, never touches it.
+  const req = validAgentLogRequest(msg);
+  if (!req) {
+    console.log('[host] rejected agent-log request:', msg.action);
+    return;
+  }
+  if (req.action === 'open') {
+    agentLog.open(req.agent).catch((err) => {
+      console.log('[host] agent-log open failed:', err && err.message);
+    });
+  } else {
+    agentLog.close();
+  }
+});
+
+controls.register('medal', (msg) => {
+  handleMedalMessage(msg);
+});
+
+controls.register('bubbles', (msg, { ws }) => {
+  handleBubblesMessage(msg, ws);
+});
+
+controls.register('usage', (msg) => {
+  usageCounters.bump(msg.key);       // junk keys and a file it can't read are refused inside; never an answer, never an error
+});
+
+controls.register('lock-override', (msg, { ws }) => {
+  // *Open anyway* (Extension X1): only a BLOCKED window with no session
+  // yet can start one past the lock. Not saved -- the next window on this
+  // worktree is blocked again. overrideSession re-checks first.
+  if (!gateOverride(lockState, term !== null)) {
+    console.log('[host] lock-override ignored in state', lockState.state);
+    return;
+  }
+  // A click during a re-check or a stop is answered, not dropped (Dexter, PR #76 F4).
+  if (lockBusy) {
+    sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
+    return;
+  }
+  overrideSession().catch((err) => console.log('[host] lock-override failed:', err && err.message));
+});
+
+controls.register('stop', (msg) => {
+  // A tab closed by hand (worktree tabs). The same teardown SIGTERM runs:
+  // release the lock, end the pty. Authorised like every control frame --
+  // the connection already presented the session token at the handshake.
+  console.log('[host] stop requested');
+  shutdown();
+  process.exit(0);
+});
+
+controls.register('raise', (msg, { ws }) => {
+  // *Go to that session*: every window attached here comes forward, and
+  // the sender learns how many there were (0 means nobody to raise). The
+  // sender is a one-shot client, not a window, so it is not counted.
+  const targets = raiseTargets(clients, ws);
+  for (const w of targets) sendControl(w, { type: 'raise' });
+  sendControl(ws, { type: 'raised', windows: targets.length });
+});
+
+controls.register('lock-stop-holder', (msg, { ws }) => {
+  // *Stop that session*: only a BLOCKED window with no session of its own
+  // asks. Once this host runs claude the holder is none of its business.
+  if (lockState.state !== 'blocked' || term !== null) {
+    console.log('[host] lock-stop-holder ignored in state', lockState.state);
+    return;
+  }
+  if (lockBusy) {
+    sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
+    return;
+  }
+  // The holder the PANE showed (Dexter F6): if a re-check repainted it to
+  // another holder meanwhile, host/stop-holder.js answers 'changed'.
+  stopLockHolder(msg.holder).catch((err) => console.log('[host] lock-stop-holder failed:', err && err.message));
+});
+
+controls.register('stop-if-idle', (msg, { ws }) => {
+  // *Stop that session*, asked of THIS host by a window another one
+  // blocked. Counted and acted on in one step (Dexter, PR #76 F2): a
+  // session with a window -- or one that just left, likely reloading -- is
+  // in use, so its windows come forward instead and nothing ends.
+  const targets = raiseTargets(clients, ws);
+  const v = idleStopVerdict({ windows: targets.length, lastWindowLeftAt, now: Date.now() });
+  if (!v.stop) {
+    console.log(`[host] stop-if-idle refused: ${v.windows} window(s)${v.recent ? ', one just left' : ''}`);
+    for (const w of targets) sendControl(w, { type: 'raise' });
+    sendControl(ws, { type: 'stop-if-idle', stopped: false, windows: v.windows, recent: Boolean(v.recent) });
+    return;
+  }
+  console.log('[host] stop-if-idle: no window, stopping');
+  // The answer is flushed before the host goes; a second later it goes
+  // anyway. Whichever comes first exits, so the other never runs.
+  setTimeout(() => { shutdown(); process.exit(0); }, 1000);
+  ws.send(JSON.stringify({ type: 'stop-if-idle', stopped: true }), () => { shutdown(); process.exit(0); });
+});
+
+controls.register('layout-override', (msg) => {
+  // *Just this tab* / *Reset to global* (layout pass L1). Broadcast, not
+  // just stored: two windows can attach to one host, and the one that
+  // didn't make the change must not keep drawing the old layout.
+  const r = acceptOverride(msg.layout);
+  if (!r.ok) {
+    console.log('[host] rejected layout-override');
+    return;
+  }
+  layoutOverride = r.value;
+  broadcastControl({ type: 'layout-override', layout: layoutOverride });
+});
+
+controls.register('git-tree', (msg, { ws }) => {
+  // The Git panel (documentation/PLAN_GIT_TREE.md). gitTree.get() never rejects: a failure
+  // arrives as { ok: false, error }, so the panel can say so instead of waiting forever.
+  gitTree.get().then(tree => {
+    try { ws.send(JSON.stringify({ type: 'git-tree', ...tree })); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('git-graph', (msg, { ws }) => {
+  // The Graph view. Like git-tree, it never rejects: a failure arrives as { ok: false, error }.
+  gitGraph.get().then(graph => {
+    try { ws.send(JSON.stringify({ type: 'git-graph', ...graph })); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('repo', (msg, { ws }) => {
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a
+  // failure is { ok: false, why | error }, so the page can say so instead of waiting forever.
+  repoService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('docs-drift', (msg, { ws }) => {
+  // Dismiss a note (hidden for good, on every window of the project) or ask for the list again. The host only ever
+  // hides a note: no document is touched.
+  if (msg.action === 'dismiss' && typeof msg.id === 'string') {
+    const r = drift.dismiss(msg.id);
+    // A good dismissal was just broadcast to every window (this one too); a failed one is said, to the window that asked.
+    if (!r.ok) {
+      console.log('[drift] dismiss failed:', r.error);
+      sendControl(ws, { type: 'docs-drift', ...drift.snapshot(), error: `Couldn't hide that note: ${r.error}` });
+    }
+    return;
+  }
+  sendControl(ws, { type: 'docs-drift', ...drift.snapshot() });
+});
+
+controls.register('ask', (msg, { ws }) => {
+  // Which windows have an Ask panel open (per socket, so one window can't cancel another): the explainer is Active while any does.
+  // Not answered: it asks for nothing.
+  if (msg.op === 'panel') { askExplainer.setPanel(ws, msg.open === true); return; }
+  if (msg.op === 'ask') usageCounters.bump('ask:question');
+  else if (msg.op === 'explain') usageCounters.bump('ask:explain');
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, reason, ... }.
+  askService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('changes', (msg, { ws }) => {
+  // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, error | why }.
+  changesService.handle(msg).then(reply => {
+    try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
+  });
+});
+
+controls.register('map', (msg, { ws }) => {
+  // The Map panel (BACKLOG #120) asks, while it is on screen, for the event rates and the tool in hand. Answers ONLY the asker.
+  try { ws.send(JSON.stringify({ type: 'map', ...mapFeed.snapshot() })); } catch { /* the client went away */ }
+});
+
+controls.register('schedules', (msg, { ws }) => {
+  sendControl(ws, schedulesControl.reply(msg));
+});
+
+// OSC 7501 (BACKLOG #116): host -> window only. Registered so the hello tells a window the host sends it (an older host never
+// does) and so a stray frame of this type is never TYPED into the pty as JSON. Nothing to do with one.
+controls.register('program-status', () => {});
 
 wss.on('connection', (ws, req) => {
   clients.add(ws);
@@ -2476,7 +3126,7 @@ wss.on('connection', (ws, req) => {
     // What this host accepts as control. host/host-client.js sends `stop` /
     // `raise` only to a host that lists them: an older one would type them into
     // the session as input (PR #75).
-    controls: [...CONTROL_TYPES],
+    controls: controls.types(),
     cwd: CWD,
     // Whether the claude-custom mod is on, off or could not load, and why (PR #197 Miguel Y9): the diagnostics pane says it.
     modStatus,
@@ -2509,7 +3159,10 @@ wss.on('connection', (ws, req) => {
     turn: turnState.snapshot(),
     // The terminal bar: the latest main-session prompt (null: none yet) and the bedtime night (null: no night).
     prompt: promptKeeper.snapshot(),
+    chat: chatFeed.snapshot(),
     bedtime: night.payload(),
+    // The kill switch's stop (host/kill-switch.js createStopper: kind, sentinel, text), null while it has not stopped this host.
+    killSwitch: killStop.state(),
     // BACKLOG #119 A7: everything scheduled in every session, grouped (host/schedules.js buildView).
     schedules: schedulesControl.payload(),
     // Backlog #39: this session's "where are we" summary (null: none yet) and why there is no fresh one (null: nothing wrong).
@@ -2575,9 +3228,7 @@ wss.on('connection', (ws, req) => {
   // rather than starting another.
   if (!lastUsage) {
     refreshUsage()
-      .then((usage) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'usage', usage });
-      })
+      .then((usage) => sendControl(ws, { type: 'usage', usage }))
       .catch(() => { /* the next tick will carry it */ });
   }
 
@@ -2587,9 +3238,7 @@ wss.on('connection', (ws, req) => {
   // which on a project being read rather than worked is never.
   if (!lastAgentStats.ok) {
     refreshAgentStats()
-      .then((stats) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'agentStats', stats });
-      })
+      .then((stats) => sendControl(ws, { type: 'agentStats', stats }))
       .catch(() => { /* the next finish will carry it */ });
   }
 
@@ -2600,42 +3249,19 @@ wss.on('connection', (ws, req) => {
   // agentStats above.
   if (!lastRosterIndex.complete) {
     refreshRosterIndex()
-      .then((rosterIndex) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'rosterIndex', rosterIndex });
-      })
+      .then((rosterIndex) => sendControl(ws, { type: 'rosterIndex', rosterIndex }))
       .catch(() => { /* the next attach will carry it */ });
   }
 
-  // A milestone reached while nothing was attached is delivered now rather than
-  // lost: the pty outlives the window by design, so the crossing can easily
-  // happen with no observer.
-  if (!oneShot && pendingMilestone && ws.readyState === ws.OPEN) {
-    try {
-      ws.send(JSON.stringify(pendingMilestone));
-      // Cleared only on a SUCCESSFUL send. Clearing outside the try discarded
-      // the held milestone when the send threw -- losing it for the same reason
-      // holding it exists to prevent.
-      pendingMilestone = null;
-    } catch { /* keep it for the next client to attach */ }
-  }
-
-  // A quota threshold crossed while nothing was attached, delivered now for the
-  // same reason: "you are at 95% of your 5-hour window" is worth more late than
-  // never, and the pty runs on whether a window is open or not.
-  if (!oneShot && pendingQuotaWarning && ws.readyState === ws.OPEN) {
-    try {
-      ws.send(JSON.stringify(pendingQuotaWarning));
-      pendingQuotaWarning = null;      // cleared only on a SUCCESSFUL send
-    } catch { /* keep it for the next client to attach */ }
-  }
+  // A milestone or quota warning reached while nothing was attached is
+  // delivered now rather than lost; never to a one-shot control client.
+  heldEvents.deliverTo(ws, { oneShot });
 
   // A client that attached before the first quota read landed would otherwise
   // sit on "reading…" until the next poll a minute later.
   if (!lastQuota && !SHELL) {
     refreshQuota()
-      .then((quota) => {
-        if (ws.readyState === ws.OPEN) sendControl(ws, { type: 'quota', quota });
-      })
+      .then((quota) => sendControl(ws, { type: 'quota', quota }))
       .catch(() => { /* the next poll will carry it */ });
   }
 
@@ -2648,467 +3274,18 @@ wss.on('connection', (ws, req) => {
     watchedEnd: (agentId) => mood.watchedEnd(agentId),
     send: (frame) => sendControl(ws, frame),
   });
+  // What a control handler gets besides the frame (the registry above): who asked, and that window's agent log.
+  const ctx = { ws, agentLog };
 
   const replay = termState.serialize();
   if (replay) ws.send(Buffer.from(replay, 'utf8'), { binary: true });
   if (endedFrame) ws.send(endedFrame);       // a client that arrives while a failed start lingers still hears why
 
-  // The actual side effects for each known control type. Kept as a plain
-  // function (not inline in the message handler) so `handleFrame` -- the
-  // classify/dispatch/fall-through SHAPE -- can be tested in host/control.js
-  // against a fake dispatch, per Miguel and Dexter's 2026-09-15 finding that
-  // the first version of this fix had no test for the property that actually
-  // mattered: a throwing dispatch must never reach literal input.
-  function dispatchControl(msg) {
-    if (msg.type === 'resize') {
-      // Validated before EITHER target is touched, and applied to both or
-      // neither: node-pty throws on bad dims, @xterm/headless instead
-      // silently clamps to a minimum of 2 columns, so an unvalidated resize
-      // can desync the two permanently -- a serialized 2-column screen would
-      // then be handed to every future attach.
-      if (validResizeDims(msg.cols, msg.rows)) {
-        if (term) term.resize(msg.cols, msg.rows);   // null while blocked
-        termState.resize(msg.cols, msg.rows);
-      } else {
-        // Dexter, 2026-09-15: every other rejection path in this file logs;
-        // a rejected resize previously said nothing, leaving the client's own
-        // (already-resized) xterm silently disagreeing with the host.
-        console.log('[host] rejected resize:', msg.cols, msg.rows);
-      }
-      return;
-    }
-    if (msg.type === 'drop') {
-      // Dispatched here rather than from the ws handler, which is where this
-      // branch originally put it: #18 landed in between and moved every
-      // control frame behind parseControlFrame's allow-list. A `drop` frame
-      // that is not on that list is not merely ignored -- it falls through to
-      // `term.write` and is TYPED, verbatim JSON and all, into a session
-      // running --dangerously-skip-permissions. That is the exact hole #18
-      // exists to close, and it would have reopened silently on merge.
-      handleDrop(msg, ws);
-      return;
-    }
-    // RE-HOMED during the develop merge, and this is the second time this
-    // exact conflict has hidden this exact defect. This handler lived in the
-    // ws message handler's inline if-chain, which is the shape #18 replaced
-    // with parseControlFrame + dispatchControl. Taking develop's side of the
-    // conflict wholesale -- the obviously correct resolution, since that side
-    // IS the newer architecture -- silently deletes this branch's only
-    // feature, and a `bugvault` frame then falls through to `term.write` and
-    // is TYPED, verbatim JSON and all, into a session running
-    // --dangerously-skip-permissions. #24's `drop` handler was lost and
-    // recovered the same way.
-    if (msg.type === 'bugvault') {
-      // Synchronous JSON, unlike fog's git walk -- answered inline, then
-      // broadcast, same as the seat protocol: two windows on one project
-      // share a vault, so one of them silently disagreeing about what is
-      // recorded is worse than a redraw.
-      // Routing lives in host/bugvault.js so it can be tested without a pty.
-      // Dexter F4: the if-chain that used to stand here initialised `result`
-      // to `{ ok: true }`, so an unrecognised action was broadcast as a
-      // SUCCESS -- fail-open, in the dispatcher. F5: it also passed
-      // `msg.fixed === true`, collapsing "explicitly false" and "absent" into
-      // the same value before the vault could tell them apart.
-      const result = applyVaultAction(bugVault, msg);
-      broadcastControl({ type: 'bugvault', ...vaultPayload(), error: result.ok ? null : result.error });
-      return;
-    }
-    if (msg.type === 'agent-log') {
-      // Read-only: opens a transcript the CLI already wrote, never touches it.
-      const req = validAgentLogRequest(msg);
-      if (!req) {
-        console.log('[host] rejected agent-log request:', msg.action);
-        return;
-      }
-      if (req.action === 'open') {
-        agentLog.open(req.agent).catch((err) => {
-          console.log('[host] agent-log open failed:', err && err.message);
-        });
-      } else {
-        agentLog.close();
-      }
-      return;
-    }
-    if (msg.type === 'projects') {
-      sendProjects(ws);
-      return;
-    }
-    if (msg.type === 'open') {
-      openProject(msg, ws);
-      return;
-    }
-    if (msg.type === 'health') {
-      // Caught: an unhandled rejection terminates Node by default.
-      runHealth().catch(() => {});   // broadcasts on start and on finish
-      return;
-    }
-    if (msg.type === 'lean') {
-      leanGate.set(ws, msg.on === true);
-      return;
-    }
-    if (msg.type === 'input') {
-      // Miguel, 2026-09-15: unvalidated, `term.write(undefined)` reaches
-      // node-pty's deferred write queue and can throw OUTSIDE this function's
-      // caller's try/catch if the pty is not yet ready -- an uncaught
-      // exception that kills the host and the session with it.
-      if (typeof msg.data === 'string' && term) writeInput(msg.data);
-      return;
-    }
-    if (msg.type === 'layout-override') {
-      // *Just this tab* / *Reset to global* (layout pass L1). Broadcast, not
-      // just stored: two windows can attach to one host, and the one that
-      // didn't make the change must not keep drawing the old layout.
-      const r = acceptOverride(msg.layout);
-      if (!r.ok) {
-        console.log('[host] rejected layout-override');
-        return;
-      }
-      layoutOverride = r.value;
-      broadcastControl({ type: 'layout-override', layout: layoutOverride });
-      return;
-    }
-    if (msg.type === 'lock-override') {
-      // *Open anyway* (Extension X1): only a BLOCKED window with no session
-      // yet can start one past the lock. Not saved -- the next window on this
-      // worktree is blocked again. overrideSession re-checks first.
-      if (!gateOverride(lockState, term !== null)) {
-        console.log('[host] lock-override ignored in state', lockState.state);
-        return;
-      }
-      // A click during a re-check or a stop is answered, not dropped (Dexter, PR #76 F4).
-      if (lockBusy) {
-        sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
-        return;
-      }
-      overrideSession().catch((err) => console.log('[host] lock-override failed:', err && err.message));
-      return;
-    }
-    if (msg.type === 'lock-stop-holder') {
-      // *Stop that session*: only a BLOCKED window with no session of its own
-      // asks. Once this host runs claude the holder is none of its business.
-      if (lockState.state !== 'blocked' || term !== null) {
-        console.log('[host] lock-stop-holder ignored in state', lockState.state);
-        return;
-      }
-      if (lockBusy) {
-        sendControl(ws, { type: 'lock-note', text: LOCK_BUSY_TEXT });
-        return;
-      }
-      // The holder the PANE showed (Dexter F6): if a re-check repainted it to
-      // another holder meanwhile, host/stop-holder.js answers 'changed'.
-      stopLockHolder(msg.holder).catch((err) => console.log('[host] lock-stop-holder failed:', err && err.message));
-      return;
-    }
-    if (msg.type === 'stop-if-idle') {
-      // *Stop that session*, asked of THIS host by a window another one
-      // blocked. Counted and acted on in one step (Dexter, PR #76 F2): a
-      // session with a window -- or one that just left, likely reloading -- is
-      // in use, so its windows come forward instead and nothing ends.
-      const targets = raiseTargets(clients, ws);
-      const v = idleStopVerdict({ windows: targets.length, lastWindowLeftAt, now: Date.now() });
-      if (!v.stop) {
-        console.log(`[host] stop-if-idle refused: ${v.windows} window(s)${v.recent ? ', one just left' : ''}`);
-        for (const w of targets) sendControl(w, { type: 'raise' });
-        sendControl(ws, { type: 'stop-if-idle', stopped: false, windows: v.windows, recent: Boolean(v.recent) });
-        return;
-      }
-      console.log('[host] stop-if-idle: no window, stopping');
-      // The answer is flushed before the host goes; a second later it goes
-      // anyway. Whichever comes first exits, so the other never runs.
-      setTimeout(() => { shutdown(); process.exit(0); }, 1000);
-      ws.send(JSON.stringify({ type: 'stop-if-idle', stopped: true }), () => { shutdown(); process.exit(0); });
-      return;
-    }
-    if (msg.type === 'stop') {
-      // A tab closed by hand (worktree tabs). The same teardown SIGTERM runs:
-      // release the lock, end the pty. Authorised like every control frame --
-      // the connection already presented the session token at the handshake.
-      console.log('[host] stop requested');
-      shutdown();
-      process.exit(0);
-    }
-    if (msg.type === 'raise') {
-      // *Go to that session*: every window attached here comes forward, and
-      // the sender learns how many there were (0 means nobody to raise). The
-      // sender is a one-shot client, not a window, so it is not counted.
-      const targets = raiseTargets(clients, ws);
-      for (const w of targets) sendControl(w, { type: 'raise' });
-      sendControl(ws, { type: 'raised', windows: targets.length });
-      return;
-    }
-    if (msg.type === 'models') {
-      // Asynchronous and yielding for the same reason the fog read is: the
-      // loop here also accepts the hook helper's named-pipe connection, and
-      // it gives up after 80ms. `.then(ok).catch(err)`, not
-      // `.then(ok, err)` -- Dexter, 2026-09-15: the two-argument form does
-      // NOT catch a throw from `ok` itself, which would become an unhandled
-      // rejection.
-      // `seq` is echoed back VERBATIM, whatever it is (a number, absent,
-      // garbage) -- Dexter, PR #60 round 2, N1/N2. The client tags every
-      // request with one and uses the echo to tell "the reply to MY click"
-      // apart from an unrelated request's reply; the host has no reason to
-      // interpret it, only to hand it straight back.
-      currentCatalogue({ force: !!msg.force }).then(
-        (c) => ws.send(JSON.stringify({
-          type: 'models', models: c.models, source: c.source,
-          fetchedAt: c.fetchedAt, stale: c.stale, error: c.error, seq: msg.seq,
-          seats: readSeats(), max: MAX_SEATS, warnings: seatWarnings(readSeats()),
-        }))
-      ).catch((err) => {
-        // Tell the CLIENT, not only the log. A silent failure leaves the
-        // panel reading "loading..." forever, which looks like a slow host
-        // rather than a lost answer.
-        console.log('[host] catalogue failed:', err && err.message);
-        try {
-          ws.send(JSON.stringify({
-            type: 'models', models: [], source: 'none', stale: true,
-            error: err && err.message, seq: msg.seq, seats: readSeats(), max: MAX_SEATS, warnings: [],
-          }));
-        } catch { /* the socket went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'seat') {
-      // add / remove. The RESULT is broadcast rather than returned to the
-      // asking client alone: two windows on one project share a council, and
-      // one of them silently disagreeing about who is seated is worse than a
-      // redraw.
-      const before = readSeats();
-      let seats = before;
-      let error = null;
-      if (msg.action === 'remove') {
-        seats = removeSeat(before, msg.id);
-      } else {
-        const model = (msg.model && typeof msg.model === 'object') ? msg.model : null;
-        const r = addSeat(before, model);
-        seats = r.seats;
-        error = r.error;
-      }
-      if (seats !== before) store.write('council', { seats });
-      broadcastControl({ ...seatPayload(seats), error });
-      return;
-    }
-    if (msg.type === 'portrait') {
-      if (msg.action === 'set-global' || msg.action === 'reset-global') handleGlobalPortrait(msg);
-      else handlePortraitUpload(msg);
-      return;
-    }
-    if (msg.type === 'roster') {
-      handleRosterMessage(msg);
-      return;
-    }
-    if (msg.type === 'medal') {
-      handleMedalMessage(msg);
-      return;
-    }
-    if (msg.type === 'usage') {
-      usageCounters.bump(msg.key);       // junk keys and a file it can't read are refused inside; never an answer, never an error
-      return;
-    }
-    if (msg.type === 'bubbles') {
-      handleBubblesMessage(msg, ws);
-      return;
-    }
-    if (canvasControl.handles(msg.type)) {
-      // Answered by a broadcast `canvas` frame (host/canvas-control.js), the refusal included.
-      canvasControl.handle(msg);
-      return;
-    }
-    if (schedulesControl.handles(msg.type)) {
-      sendControl(ws, schedulesControl.reply(msg));
-      return;
-    }
-    if (wandControl.handles(msg.type)) {
-      // Broadcast, refusal included: the frame carries the true state, and two windows disagreeing about
-      // a favourite is worse than a redraw. Answers are never `quiet` (host/wand-control.js).
-      broadcastControl(wandControl.handle(msg));
-      return;
-    }
-    if (msg.type === 'loadout-equip' || msg.type === 'loadout-unequip') {
-      // Broadcast, refusal included: the frame carries the true state, and two
-      // windows disagreeing about a belt is worse than a redraw. No frame from
-      // host/loadout-control.js is `quiet` (PR #64 N1), so a refusal stays visible.
-      broadcastControl(loadoutControl.handle(msg));
-      return;
-    }
-    if (msg.type === 'fog') {
-      // Answered on demand, asynchronously, yielding as it goes -- the read
-      // must never hold the loop past the helper's 80ms connect timeout, or
-      // it drops the hook events this panel is drawn from.
-      currentFog().then(
-        fog => ws.send(JSON.stringify({ type: 'fog', ...fog }))
-      ).catch(err => {
-        // Tell the CLIENT, not just the log. A silent failure left the panel
-        // reading "reading the map..." forever, which looks like a slow host
-        // rather than a lost answer.
-        console.log('[host] fog read failed:', err && err.message);
-        try {
-          ws.send(JSON.stringify({ type: 'fog', files: [], explored: 0, total: 0,
-            status: { failed: true, error: err && err.message } }));
-        } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'repo') {
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a
-      // failure is { ok: false, why | error }, so the page can say so instead of waiting forever.
-      repoService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'changes') {
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, error | why }.
-      changesService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'ask') {
-      // Which windows have an Ask panel open (per socket, so one window can't cancel another): the explainer is Active while any does.
-      // Not answered: it asks for nothing.
-      if (msg.op === 'panel') { askExplainer.setPanel(ws, msg.open === true); return; }
-      if (msg.op === 'ask') usageCounters.bump('ask:question');
-      else if (msg.op === 'explain') usageCounters.bump('ask:explain');
-      // Answered asynchronously, and the reply names the asking `seq`. The service never rejects: a failure is { ok: false, reason, ... }.
-      askService.handle(msg).then(reply => {
-        try { ws.send(JSON.stringify(reply)); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'docs-drift') {
-      // Dismiss a note (hidden for good, on every window of the project) or ask for the list again. The host only ever
-      // hides a note: no document is touched.
-      if (msg.action === 'dismiss' && typeof msg.id === 'string') {
-        const r = drift.dismiss(msg.id);
-        // A good dismissal was just broadcast to every window (this one too); a failed one is said, to the window that asked.
-        if (!r.ok) {
-          console.log('[drift] dismiss failed:', r.error);
-          sendControl(ws, { type: 'docs-drift', ...drift.snapshot(), error: `Couldn't hide that note: ${r.error}` });
-        }
-        return;
-      }
-      sendControl(ws, { type: 'docs-drift', ...drift.snapshot() });
-      return;
-    }
-    if (msg.type === 'git-tree') {
-      // The Git panel (documentation/PLAN_GIT_TREE.md). gitTree.get() never rejects: a failure
-      // arrives as { ok: false, error }, so the panel can say so instead of waiting forever.
-      gitTree.get().then(tree => {
-        try { ws.send(JSON.stringify({ type: 'git-tree', ...tree })); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'git-graph') {
-      // The Graph view. Like git-tree, it never rejects: a failure arrives as { ok: false, error }.
-      gitGraph.get().then(graph => {
-        try { ws.send(JSON.stringify({ type: 'git-graph', ...graph })); } catch { /* the client went away */ }
-      });
-      return;
-    }
-    if (msg.type === 'map') {
-      // The Map panel (BACKLOG #120) asks, while it is on screen, for the event rates and the tool in hand. Answers ONLY the asker.
-      try { ws.send(JSON.stringify({ type: 'map', ...mapFeed.snapshot() })); } catch { /* the client went away */ }
-      return;
-    }
-    if (msg.type === 'style') {
-      // set-background / reset-background / set-look / reroll-look. A refusal answers ONLY the asking
-      // client -- it is that action failing, not a state change anyone else
-      // needs to hear about, the same distinction host/host.js already draws
-      // for the project picker's 'open' errors. A successful change IS
-      // broadcast: two windows can attach to one host and one of them silently
-      // disagreeing about what is showing is worse than a redraw.
-      //
-      // `ask` names the Style-tab section that asked, echoed on the refusal and
-      // on the broadcast, so the view files a refusal under the request it
-      // ANSWERS rather than whichever was sent last (Dexter F2). Only known
-      // section names are echoed.
-      const ask = msg.ask === 'colours' || msg.ask === 'background' ? msg.ask : undefined;
-      const refuse = (error) => ws.send(JSON.stringify({ type: 'style', ask, error }));
-      const announce = () => broadcastControl({ type: 'style', ask, ...currentStyle() });
-      if (msg.action === 'set-background') {
-        const asked = msg && msg.path;
-        if (typeof asked !== 'string' || !asked.trim()) {
-          refuse('no file was given');
-          return;
-        }
-        // Async (Miguel M1): the copy of a large video must not stall every viewer.
-        setBackground({ source: asked, cwd: STATE_ROOT }).then((r) => {
-          if (!r.ok) {
-            console.log('[host] style refused :', r.reason);
-            refuse(r.reason);
-            return;
-          }
-          announce();
-        }).catch((err) => refuse(`could not set the background: ${err && err.message}`));
-        return;
-      }
-      if (msg.action === 'reset-background') {
-        try {
-          resetBackground({ cwd: STATE_ROOT });
-        } catch (err) {
-          refuse(`could not reset: ${err.message}`);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'reroll-look') {
-        // The Style tab's "Random colours": host/style.js generates and saves,
-        // with the same refusals set-look has.
-        const r = rerollLook({ cwd: STATE_ROOT, terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'set-mode') {
-        // Backlog #25: Dark / Light. host/style.js swaps the project's two looks (rolling a palette the first
-        // time a mode is chosen); the CLI's own theme follows on the next launch (LAUNCH_CLI_THEME).
-        const r = setMode({ cwd: STATE_ROOT, mode: msg.mode, userTheme: USER_CLI_THEME, terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'match-colours') {
-        // "Match colours to this background" (#34): `seeds` are the few dominant colours the
-        // renderer sampled from the picture or the video's current frame. Never the pixels.
-        // `setAt` is the background the renderer sampled: a match for one that has since been reset or
-        // replaced (by another window) is refused in host/style.js (Dexter D5).
-        const r = matchLook({ cwd: STATE_ROOT, seeds: msg.seeds, setAt: msg.setAt,
-          terminalForeground: theme.terminal && theme.terminal.foreground });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      if (msg.action === 'set-look') {
-        // Colours and darkness only -- host/style.js refuses any other key, so
-        // this cannot point the background at a file it did not copy in.
-        const r = setLook({ cwd: STATE_ROOT, patch: msg.look });
-        if (!r.ok) {
-          refuse(r.reason);
-          return;
-        }
-        announce();
-        return;
-      }
-      return;
-    }
-  }
-
   ws.on('message', (raw, isBinary) => {
     // Control frames arrive as JSON; everything else is raw keystrokes.
     if (!isBinary) {
       const text = raw.toString();
-      const { error, msg } = handleFrame(text, dispatchControl, (t) => { if (term) writeInput(t); });
+      const { error, msg } = handleFrame(text, (msg) => controls.dispatch(msg, ctx), (t) => { if (term) inputGate.input(t); }, controls.isControlType);
       if (error) {
         // A handler that threw is not "not control JSON" -- `handleFrame`
         // guarantees this text was never passed to `term.write`. Log and
@@ -3117,7 +3294,7 @@ wss.on('connection', (ws, req) => {
       }
       return;
     }
-    if (term) writeInput(raw.toString('utf8'));   // keystrokes into a blocked window go nowhere
+    if (term) inputGate.input(raw.toString('utf8'));   // keystrokes into a blocked window go nowhere
   });
 
   ws.on('close', () => {
@@ -3138,35 +3315,24 @@ wss.on('connection', (ws, req) => {
 });
 
 /**
- * The identity file is published from the 'listening' EVENT, and that ordering
- * is the whole fix for Dexter's Finding 1 (Critical).
+ * The identity file is published from the 'listening' EVENT, never earlier:
+ * `new WebSocketServer({port})` binds ASYNCHRONOUSLY and does not throw.
  *
- * `new WebSocketServer({port})` binds ASYNCHRONOUSLY and does not throw. The
- * previous version published in the same synchronous tick as the constructor,
- * under a comment claiming it happened "after the socket is actually
- * accepting" -- which was simply false, and was the reassurance that would
- * have stopped the next reader checking.
- *
- * What that cost: two windows opening one project at once (a double-click on a
- * picker row is enough) both saw the port free and both spawned. The LOSER
- * wrote its token files over the winner's, spawned a real claude, published
- * its own pid as the identity for that port -- and only then died on
- * EADDRINUSE. `shutdown()` runs on SIGINT/SIGTERM only, so nothing repaired
- * it. The port was then held by the live winner while the identity named a
- * dead pid, so every later launch read it, decided 'unidentified', and STEPPED
- * PAST the live host to spawn an empty session. Silently, and forever: a
- * Remote Control session in that host could never be reached from the GUI
- * again. The recovery path reintroduced the exact failure class this feature
- * exists to remove.
+ * Published any sooner, two windows opening one project at once (a
+ * double-click on a picker row is enough) both spawn, and the LOSER writes its
+ * token files and its own pid over the winner's before it dies on EADDRINUSE.
+ * The identity then names a dead pid while the live winner holds the port, so
+ * every later launch steps past the live host to an empty session, and a
+ * Remote Control session in it can never be reached from the GUI again.
  */
 let boundPort = null;                 // set only once the bind has succeeded
 
 wss.on('listening', () => {
   boundPort = PORT;
-  startFirstRun();
-  schedulesControl.start();                   // BACKLOG #119 A7: only a host that owns its port keeps an entry in the shared schedules file
-  console.log(`[host] listening on ws://127.0.0.1:${PORT}`);
+  // #222: the token files, then the identity (the window's proof of who bound), BEFORE schedulesControl.start(), which can wait up to 3 s
+  // on a shared file lock. A window reads them the moment the port answers.
   writeTokenFiles();
+  console.log(`[host] listening on ws://127.0.0.1:${PORT}`);
   try {
     console.log('[host] identity     :', writeIdentity({ dir: HARNESS_DIR, port: PORT, cwd: CWD, ...identityFor(),
       processStartedAt: lockOwner ? lockOwner.processStartedAt : undefined, claudePid: term ? term.pid : undefined }));
@@ -3177,6 +3343,9 @@ wss.on('listening', () => {
     // because "why did it open a second host" is otherwise unanswerable.
     console.error('[host] could not publish identity:', err.message);
   }
+  // First-run checks (host/first-run.js): asynchronous child processes, so they never hold up the identity above.
+  startFirstRun();
+  schedulesControl.start();                   // BACKLOG #119 A7: only a host that owns its port keeps an entry in the shared schedules file
 });
 
 // Once claude starts (or restarts): the identity again, now naming it. Only by
@@ -3222,23 +3391,36 @@ wss.on('error', (err) => {
 // SIGTERM) are this host tidying up after itself. It is false in exactly one
 // case: a bind that failed, where this process never owned the port and the
 // file belongs to whoever did. Deleting it there would make the LIVE host
-// unidentifiable -- Finding 1 from the other direction.
+// unidentifiable.
+//
+// The WHOLE shutdown runs under a watchdog process that ends this host after SHUTDOWN_BOUND_MS whatever a step is doing
+// (host/bounded-shutdown.js). The pty is ended FIRST and the session lock and the identity file are released AFTER it,
+// because both mean "a live claude is in this worktree"; the watchdog's kill makes them stale within the bound.
 function shutdown({ removeIdentity = true } = {}) {
-  stopPty(term, { killChildTree });
-  try { modServer.close(); } catch {}
-  try { repoService.close(); } catch {}
-  try { changesNotifier.close(); } catch {}
-  try { canvasControl.close(); } catch {}
-  try { schedulesControl.end(); } catch {}
-  releaseSessionLock(SESSION_LOCK, lockOwner);
-  killTree(healthChild);
-  if (hookBridge) { hookBridge.close().catch(() => {}); }
-  // Best effort. The reader already treats a leftover file as absent once the
-  // pid is gone, so this is tidiness rather than correctness -- which is why it
-  // is safe to swallow, and why the pid check exists instead of relying on it.
-  if (removeIdentity) {
-    try { fs.unlinkSync(fileFor(HARNESS_DIR, PORT)); } catch {}
-  }
+  removeIdentity = removeIdentity && boundPort === PORT;     // #222: a process that never bound the port never deletes the winner's files (a bare SIGTERM of a loser)
+  runShutdown({
+    logFile: path.join(HARNESS_DIR, 'host.log'),
+    start: ownStartTime(),
+    steps: [
+      () => stopPty(term, { killChildTree }),
+      () => killSwitch.stop(),   // a plain cancel
+      () => nightBudget.stop(),   // one stop's throw never skips the other (Miguel S1)
+      () => modServer.close(),
+      () => repoService.close(),
+      () => changesNotifier.close(),
+      () => canvasControl.close(),
+      () => schedulesControl.end(),
+      () => releaseSessionLock(SESSION_LOCK, lockOwner),
+      () => killTree(healthChild),
+      () => { if (hookBridge) hookBridge.close().catch(() => {}); },
+      // Best effort. The reader already treats a leftover file as absent once the
+      // pid is gone, so this is tidiness rather than correctness -- which is why it
+      // is safe to swallow, and why the pid check exists instead of relying on it.
+      () => { if (removeIdentity) fs.unlinkSync(fileFor(HARNESS_DIR, PORT)); },
+      // #222: and its token file, so the next host on this port finds none to mistake for its own (a killed host still leaves one).
+      () => { if (removeIdentity) fs.unlinkSync(PORT_TOKEN_FILE); },
+    ],
+  });
 }
 
 // SIGINT is not how this host usually dies: main.js spawns it DETACHED so it
@@ -3250,11 +3432,17 @@ process.on('SIGTERM', () => { shutdown(); process.exit(0); });
 // outright leaves it behind with a dead pid, which the next window takes over
 // silently -- release() only ever removes our own lock, so running it twice
 // (here and in shutdown) is harmless.
-process.on('exit', () => { killTree(healthChild); releaseSessionLock(SESSION_LOCK, lockOwner); });
 // The quota poller's lease goes too, so another host polls on its next tick, not after the bound.
-process.on('exit', () => { hostQuota.release(); });
 // This session's scheduled work is over with it: neighbours see "session ended" at once (and a durable cron job stays on the list).
-process.on('exit', () => { schedulesControl.end(); });
+// #222: ... and so are its identity and token files, on EVERY exit path that runs JS, endHost's (claude exited) included; a host that never bound leaves the winner's.
+// One handler, in this order: a throw stops the later steps exactly as it stopped the later listeners when they were four.
+process.on('exit', () => {
+  killTree(healthChild);
+  releaseSessionLock(SESSION_LOCK, lockOwner);
+  hostQuota.release();
+  schedulesControl.end();
+  removeOwnFiles();
+});
 
 // --- the claude-custom mod (BACKLOG #119 A2) ------------------------------------------------------------------------
 // mods/claude-custom is loaded into `claude` with --plugin-dir. It reads the CLI's own usage, subagent states and permission asks and
@@ -3270,6 +3458,7 @@ let modPort = null;
 // Why the mod is not loaded, if it is not: said once in the log and kept for the diagnostics pane (hello + `modStatus`), so a quiet feed
 // is never a mystery (PR #197 Miguel Y9). null while it is on or before it has been decided.
 let modStatus = null;
+let modVersionUnreadable = false;      // the last prepareMod found `claude --version` unreadable (the boot and the retry read it again)
 function setModStatus(status) {
   modStatus = status;
   broadcastControl({ type: 'modStatus', modStatus });
@@ -3282,7 +3471,9 @@ async function prepareMod() {
     const enabled = modEnabled({ env: process.env, stateDir: path.join(HARNESS_DIR, 'state') });
     // A stand-in binary asked for with CLAUDE_CUSTOM_MOD=1 has no version worth reading.
     const forced = !!process.env.CLAUDE_CUSTOM_BIN;
-    const version = enabled && !forced ? await readCliVersion(CLAUDE_BIN) : null;
+    const version = enabled && !forced ? await readCliVersion(liveClaudeBin()) : null;
+    // Only a read that GAVE NOTHING (an exe half-written by an update) can change on a second look; an old CLI or a mod switched off can't.
+    modVersionUnreadable = enabled && !forced && !Array.isArray(version);
     const why = modOffReason({ enabled, version, dir: MOD_DIR, forced });
     if (why !== null) {
       console.log('[host] claude-custom mod: not loaded --', why);
@@ -3290,7 +3481,9 @@ async function prepareMod() {
       return;
     }
     modPort = await modServer.listen();
-    ARGS = buildClaudeArgs({ ...ARGS_OPTIONS, modDir: modPluginDirFor({ enabled, version, dir: MOD_DIR, forced }) });
+    const modDir = modPluginDirFor({ enabled, version, dir: MOD_DIR, forced });
+    ARGS = buildClaudeArgs({ ...ARGS_OPTIONS, modDir });
+    ARGS_MOD_DIR = modDir;
     console.log('[host] claude-custom mod: on, posts to 127.0.0.1:' + modPort + ' (CLI', version ? version.join('.') : 'stand-in', ')');
     setModStatus({ state: 'on', reason: null });
   } catch (err) {
@@ -3324,6 +3517,8 @@ const handleModRecord = createModRecordHandler({
 (async () => {
   const [processStartedAt, excluded] = await Promise.all([createSelfStartTime()(), excludedRanges(), prepareMod()]);
   excludedPorts = excluded;
+  // A version that read nothing (claude.exe mid-update) is read again before the session starts, so a spawn that then works loads the mod.
+  await settleVersion({ prepare: prepareMod, unreadable: () => modVersionUnreadable, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) });
   lockOwner = { pid: process.pid, processStartedAt, startedAt: Date.now(), port: PORT, claudePid: null, install: path.join(__dirname, '..') };
   // The identity again, now with the OS start time: the exact proof the ▾
   // list needs before it may stop this pid (Dexter, PR 2 F1). Only by the host

@@ -7,13 +7,14 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const APP = path.join(__dirname, '..', 'app');
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
-const RAW = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8');
+const RAW = rendererSource();
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
 const PRELOAD = strip(fs.readFileSync(path.join(APP, 'preload.js'), 'utf8'));
 const MAIN = strip(fs.readFileSync(path.join(APP, 'main.js'), 'utf8'));

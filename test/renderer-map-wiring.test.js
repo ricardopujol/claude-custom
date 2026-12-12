@@ -10,6 +10,7 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -17,13 +18,13 @@ const path = require('path');
 const APP = path.join(__dirname, '..', 'app');
 const HOST = path.join(__dirname, '..', 'host');
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
-const RAW = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+const RAW = rendererSource();
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8').replace(/\r\n/g, '\n');
 const HOST_SRC = strip(fs.readFileSync(path.join(HOST, 'host.js'), 'utf8').replace(/\r\n/g, '\n'));
 const SHELL = strip(fs.readFileSync(path.join(APP, 'tab-shell.js'), 'utf8').replace(/\r\n/g, '\n'));
 const DOCK = fs.readFileSync(path.join(APP, 'dock-tree.js'), 'utf8');
 const { TABS } = require('../app/side-tabs');
-const { CONTROL_TYPES, parseControlFrame } = require('../host/control');
+const { CONTROL_TYPES, parseControlFrame } = require('./host-controls');
 const icons = require('../app/rail-icons');
 
 const START = RAW.indexOf('// MAP-BEGIN');
@@ -73,11 +74,11 @@ test('the animation runs at 20 frames a second by default (the probe measured th
   assert.match(BLOCK, /frameMs: MAP_FRAME_MS,/);
   assert.match(BLOCK, /const mapMountPanel = \(extra\) => window\.mapDisplay\.mount\(\{ \.\.\.mapMountOptions, \.\.\.extra \}\);/);
   assert.match(BLOCK, /let mapPanel = mapRoot \? mapMountPanel\(\{\}\) : null;/);
-  assert.match(RENDERER, /a\.op === 'remount'\) \{ mapPanel\.destroy\(\);/, 'the old panel is stopped before the new one is built');
+  assert.match(strip(dockProbeSource()), /a\.op === 'remount'\) \{ mapPanel\.destroy\(\);/, 'the old panel is stopped before the new one is built');
 });
 
 test('the host is asked only if it lists the control (an older host would type the frame into the session)', () => {
-  assert.match(BLOCK, /if \(!hostControls \|\| !hostControls\.includes\('map'\) \|\| !ws \|\| ws\.readyState !== WebSocket\.OPEN\) return;/);
+  assert.match(BLOCK, /if \(!hostControls \|\| !hostControls\.includes\('map'\)\) return;\s*sendJson\(\{ type: 'map' \}\);/);
 });
 
 test('the page reads nothing until the first hello (the consts it reads are not yet initialised before it)', () => {
@@ -109,8 +110,8 @@ test('opening the panel, or the window coming back to the front, asks at once', 
 });
 
 test('the probe can read and drive the panel (and the shell lets those two controls through)', () => {
-  assert.match(RENDERER, /case 'mapState': \{/);
-  assert.match(RENDERER, /case 'mapDo': \{/);
+  assert.match(strip(dockProbeSource()), /case 'mapState': \{/);
+  assert.match(strip(dockProbeSource()), /case 'mapDo': \{/);
   assert.match(SHELL, /'mapState', 'mapDo'/);
 });
 
@@ -124,7 +125,7 @@ test('HOST: every hook event is counted, before the early returns that would hid
   const note = HOST_SRC.indexOf('mapFeed.note(ev)');
   const firstReturn = HOST_SRC.indexOf('if (isOccupancyOnly(ev)) { mood.handle(ev); return; }');
   assert.ok(note !== -1 && firstReturn !== -1 && note < firstReturn);
-  assert.match(HOST_SRC, /if \(msg\.type === 'map'\) \{[^}]*ws\.send\(JSON\.stringify\(\{ type: 'map', \.\.\.mapFeed\.snapshot\(\) \}\)\)/);
+  assert.match(HOST_SRC, /controls\.register\('map', \(msg, \{ ws \}\) => \{[^}]*ws\.send\(JSON\.stringify\(\{ type: 'map', \.\.\.mapFeed\.snapshot\(\) \}\)\)/);
   assert.match(HOST_SRC, /const mapFeed = createMapFeed\(\{ startedAt: Date\.now\(\) \}\)/);
 });
 

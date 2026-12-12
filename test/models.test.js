@@ -18,9 +18,15 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const {
-  normalizeModel, normalizeCatalogue, filterModels, sortModels,
-  TARGETS, perMillion,
+  normalizeModel, normalizeCatalogue, sortModels, perMillion,
 } = require('../host/models');
+
+// BACKLOG #93 (Ricardo 2026-11-06): filterModels was used only by its own tests; the Models panel filters the rows itself
+// (app/models-favourites.js filterCatalogue, tested in models-favourites.test.js). TARGETS went with it (PR #246 Miguel Y4).
+test('#93: filterModels and its TARGETS are no longer exported (only their own tests used them)', () => {
+  assert.strictEqual(require('../host/models').filterModels, undefined);
+  assert.strictEqual(require('../host/models').TARGETS, undefined);
+});
 
 // A row shaped like the real endpoint returns. Prices are STRINGS, per token.
 const raw = (over = {}) => ({
@@ -90,61 +96,6 @@ test('a missing supported_parameters is NOT taken as tool support', () => {
   assert.strictEqual(normalizeModel(raw({ supported_parameters: null })).tools, false);
 });
 
-// --- the two targets, which want different things ----------------------------
-
-test('the main session only offers models that can call tools', () => {
-  const list = normalizeCatalogue([
-    raw({ id: 'a/tools' }),
-    raw({ id: 'b/chat-only', supported_parameters: ['max_tokens'] }),
-  ]);
-  const got = filterModels(list, { target: TARGETS.SESSION }).map(m => m.id);
-  assert.deepStrictEqual(got, ['a/tools']);
-});
-
-test('the council accepts a chat-only model, because an opinion needs no tools', () => {
-  const list = normalizeCatalogue([
-    raw({ id: 'a/tools' }),
-    raw({ id: 'b/chat-only', supported_parameters: ['max_tokens'] }),
-  ]);
-  const got = filterModels(list, { target: TARGETS.COUNCIL }).map(m => m.id).sort();
-  assert.deepStrictEqual(got, ['a/tools', 'b/chat-only']);
-});
-
-test('a search matches the id and the display name', () => {
-  const list = normalizeCatalogue([
-    raw({ id: 'openai/gpt-5.1', name: 'OpenAI: GPT-5.1' }),
-    raw({ id: 'google/gemini-2.5-pro', name: 'Google: Gemini 2.5 Pro' }),
-  ]);
-  assert.deepStrictEqual(filterModels(list, { search: 'gemini' }).map(m => m.id), ['google/gemini-2.5-pro']);
-  assert.deepStrictEqual(filterModels(list, { search: 'OPENAI' }).map(m => m.id), ['openai/gpt-5.1']);
-});
-
-test('a search with no matches returns nothing, rather than everything', () => {
-  // The failure mode that looks like success: an unmatched filter falling
-  // through to the full list reads as "no filter applied".
-  const list = normalizeCatalogue([raw()]);
-  assert.deepStrictEqual(filterModels(list, { search: 'zzzz' }), []);
-});
-
-test('a minimum context window can be required', () => {
-  const list = normalizeCatalogue([
-    raw({ id: 'small', context_length: 8000 }),
-    raw({ id: 'big', context_length: 400000 }),
-  ]);
-  assert.deepStrictEqual(filterModels(list, { minContext: 100000 }).map(m => m.id), ['big']);
-});
-
-test('free-only filtering excludes the UNPRICED, not just the paid', () => {
-  // "Free" must mean known-to-be-free. An unpriced model is not free, it is
-  // unknown, and including it here is how someone picks a model that bills.
-  const list = normalizeCatalogue([
-    raw({ id: 'free', pricing: { prompt: '0', completion: '0' } }),
-    raw({ id: 'paid', pricing: { prompt: '0.000001', completion: '0.000002' } }),
-    raw({ id: 'unpriced', pricing: undefined }),
-  ]);
-  assert.deepStrictEqual(filterModels(list, { freeOnly: true }).map(m => m.id), ['free']);
-});
-
 // --- ordering -----------------------------------------------------------------
 
 test('sorting by price puts the cheapest first and the UNPRICED last', () => {
@@ -200,4 +151,85 @@ test('normalising never mutates the row it was given', () => {
   const before = JSON.stringify(row);
   normalizeModel(row);
   assert.strictEqual(JSON.stringify(row), before);
+});
+
+// ---- BACKLOG #231 (Mortimer 2026-11-27: host/models.js 62.60%, the sort entirely unasserted) -----------------------------------------
+
+const row = (id, context, prompt, completion) => ({ id, context, promptPerM: prompt, completionPerM: completion,
+  priced: prompt !== null && completion !== null });
+const ids = (list) => list.map((m) => m.id);
+// Three priced rows whose order differs by every key, plus a free row and an unpriced row.
+const TABLE = [
+  row('b/mid', 200000, 3, 15),
+  row('a/big', 1000000, 10, 30),
+  row('c/small', 8000, 0.5, 1.5),
+  row('d/free', 32000, 0, 0),
+  row('e/unpriced', 64000, null, null),
+];
+
+test('#231: sortModels by context is widest first, tie-broken by id', () => {
+  assert.deepStrictEqual(ids(sortModels(TABLE, 'context')), ['a/big', 'b/mid', 'e/unpriced', 'd/free', 'c/small']);
+  assert.deepStrictEqual(ids(sortModels([row('z', 5, 1, 1), row('y', 5, 1, 1)], 'context')), ['y', 'z']);
+});
+
+test('#231: sortModels by price is cheapest first, free at the top, unpriced LAST', () => {
+  assert.deepStrictEqual(ids(sortModels(TABLE, 'price')), ['d/free', 'c/small', 'b/mid', 'a/big', 'e/unpriced']);
+  // the same prompt price is broken by the completion price, then by id
+  assert.deepStrictEqual(ids(sortModels([row('q', 1, 2, 9), row('p', 1, 2, 3), row('o', 1, 2, 9)], 'price')), ['p', 'o', 'q']);
+  // two unpriced rows are ordered by id, after every priced one
+  assert.deepStrictEqual(ids(sortModels([row('u2', 1, null, null), row('x', 1, 99, 99), row('u1', 1, null, null)], 'price')), ['x', 'u1', 'u2']);
+});
+
+test('#231: sortModels by anything else is by id; it never sorts the caller\'s array; a non-array is []', () => {
+  const input = TABLE.slice();
+  assert.deepStrictEqual(ids(sortModels(input, 'name')), ['a/big', 'b/mid', 'c/small', 'd/free', 'e/unpriced']);
+  assert.deepStrictEqual(ids(sortModels(input)), ['a/big', 'b/mid', 'c/small', 'd/free', 'e/unpriced']);
+  assert.deepStrictEqual(ids(input), ids(TABLE), 'the input is not reordered');
+  assert.deepStrictEqual(sortModels(null, 'price'), []);
+});
+
+test('#231: perMillion turns a per-token string into dollars per million; absent, blank, negative and junk are null', () => {
+  assert.strictEqual(perMillion('0.00000125'), 1.25);
+  assert.strictEqual(perMillion(0), 0);
+  assert.strictEqual(perMillion('0'), 0);
+  for (const bad of [null, undefined, '', 'abc', '-0.000001', -1, 'Infinity', NaN]) assert.strictEqual(perMillion(bad), null, String(bad));
+});
+
+test('#231: normalizeModel refuses a row with no usable id, and treats a missing pricing block as unpriced', () => {
+  for (const bad of [null, 'x', 42, {}, { id: '' }, { id: 7 }]) assert.strictEqual(normalizeModel(bad), null, JSON.stringify(bad));
+  const m = normalizeModel({ id: 'acme/m', pricing: 'cheap' });
+  assert.deepStrictEqual([m.promptPerM, m.completionPerM, m.priced, m.free], [null, null, false, false]);
+});
+
+test('#231: priced needs BOTH prices; free needs both to be zero', () => {
+  const half = normalizeModel({ id: 'a/h', pricing: { prompt: '0.000001' } });
+  assert.deepStrictEqual([half.priced, half.free], [false, false]);
+  const halfFree = normalizeModel({ id: 'a/hf', pricing: { completion: '0' } });
+  assert.deepStrictEqual([halfFree.priced, halfFree.free], [false, false], 'one zero price and one missing is not free');
+  const free = normalizeModel({ id: 'a/f', pricing: { prompt: '0', completion: '0' } });
+  assert.deepStrictEqual([free.priced, free.free], [true, true]);
+  const paidOut = normalizeModel({ id: 'a/p', pricing: { prompt: '0', completion: '0.000002' } });
+  assert.deepStrictEqual([paidOut.priced, paidOut.free], [true, false]);
+  const paidIn = normalizeModel({ id: 'a/q', pricing: { prompt: '0.000002', completion: '0' } });
+  assert.deepStrictEqual([paidIn.priced, paidIn.free], [true, false]);
+});
+
+test('#231: the name falls back to the id when it is missing, empty or not a string; the provider is the id before the slash', () => {
+  assert.strictEqual(normalizeModel({ id: 'a/x', name: 'X' }).name, 'X');
+  for (const name of [undefined, '', 42]) assert.strictEqual(normalizeModel({ id: 'a/x', name }).name, 'a/x', String(name));
+  assert.strictEqual(normalizeModel({ id: 'google/gemini' }).provider, 'google');
+  assert.strictEqual(normalizeModel({ id: 'noslash' }).provider, '');
+  assert.strictEqual(normalizeModel({ id: '/lead' }).provider, '');
+  assert.strictEqual(normalizeModel({ id: 'a/x', context_length: '4096' }).context, 4096);
+  assert.strictEqual(normalizeModel({ id: 'a/x', context_length: 'lots' }).context, 0);
+});
+
+test('#231: two half-priced rows (unpriced) are ordered by id, not by the one price they have', () => {
+  assert.deepStrictEqual(ids(sortModels([row('h1', 1, 9, null), row('h2', 1, 1, null)], 'price')), ['h1', 'h2']);
+});
+
+test('#231: a row or a pricing block that is a function, not an object, is not read', () => {
+  assert.strictEqual(normalizeModel(Object.assign(() => {}, { id: 'a/fn' })), null);
+  const m = normalizeModel({ id: 'a/x', pricing: Object.assign(() => {}, { prompt: '0.000001', completion: '0.000001' }) });
+  assert.strictEqual(m.priced, false);
 });

@@ -90,7 +90,11 @@ test('the page has the banner (not a modal) and the Diagnostics list', () => {
 test('the host runs the checks at listen, skips a side session, and sends them in the handshake and as a frame', () => {
   assert.match(HOST, /const firstRun = require\('\.\/first-run'\);/);
   assert.match(HOST, /function startFirstRun\(\) \{\s*if \(SIDE\) \{/);
-  assert.match(HOST, /boundPort = PORT;\s*startFirstRun\(\);/);
+  // at listen, but after the identity is published (#222: a window reads it the moment the port answers)
+  const listen = HOST.slice(HOST.indexOf("wss.on('listening'"));
+  const body = listen.slice(0, listen.indexOf('\n});'));
+  assert.match(body, /startFirstRun\(\);/);
+  assert.ok(body.indexOf('writeIdentity(') < body.indexOf('startFirstRun();'), 'the checks start after the identity is written');
   assert.match(HOST, /firstRun: firstRunState,/);
   assert.match(HOST, /broadcastControl\(\{ type: 'first-run', firstRun: firstRunState \}\)/);
 });

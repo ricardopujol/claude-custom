@@ -401,7 +401,7 @@ test('the control messages are exactly what host/control.js and loadout-control.
   assert.deepStrictEqual(D.controlMessage({ kind: 'unequip', agent: 'a', itemId: 'pace-haiku' }),
     { type: 'loadout-unequip', agentType: 'a', itemId: 'pace-haiku' });
   assert.strictEqual(D.controlMessage({ kind: 'toggle', agent: 'a' }), null);
-  const { CONTROL_TYPES } = require('../host/control');
+  const { CONTROL_TYPES } = require('./host-controls');
   assert.ok(CONTROL_TYPES.has(D.controlMessage({ kind: 'equip', agent: 'a', itemId: 'x' }).type));
 });
 

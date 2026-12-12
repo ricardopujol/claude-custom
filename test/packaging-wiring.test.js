@@ -14,21 +14,13 @@ const HOST = read('host', 'host.js');
 const MAIN = read('app', 'main.js');
 const BIN = read('bin', 'claude-custom.js');
 
-test('withoutNodeMode drops ELECTRON_RUN_AS_NODE in any spelling and touches nothing else, and leaves its input alone', () => {
-  const { withoutNodeMode } = require('../host/pty-env');
-  const env = { ELECTRON_RUN_AS_NODE: '1', PATH: 'p', CLAUDE_CODE_X: 'y' };
-  assert.deepEqual(withoutNodeMode(env), { PATH: 'p', CLAUDE_CODE_X: 'y' });
-  assert.equal(env.ELECTRON_RUN_AS_NODE, '1');
-  assert.deepEqual(withoutNodeMode({}), {});
-  assert.deepEqual(withoutNodeMode({ electron_run_as_node: '1', A: 'b' }), { A: 'b' });
-});
-
+// withoutNodeMode / forPty themselves: test/pty-env.test.js.
 test('the host starts as Node (tab-env sets the variable) and its pty gets the environment WITHOUT it', () => {
   assert.match(read('host', 'tab-env.js'), /out\.ELECTRON_RUN_AS_NODE = '1';/);
   assert.match(HOST, /function cleanEnv\(\) \{\s*[^}]*forPty\(process\.env\)/);
   const { withoutNodeMode } = require('../host/pty-env');
   assert.equal('ELECTRON_RUN_AS_NODE' in withoutNodeMode({ ELECTRON_RUN_AS_NODE: '1' }), false);
-  assert.ok(HOST.includes("env: {\n      ...cleanEnv(),"), 'the pty is spawned with cleanEnv()');
+  assert.match(HOST, /env: ptyEnv\(\{ kind: [^\n]*base: cleanEnv\(\),/, 'the pty is spawned on cleanEnv()');
 });
 
 test('the first-run checks read the session environment (cleanEnv plus the provider), not the host process env', () => {
@@ -62,9 +54,13 @@ test('the launcher starts the checkout electron, or this exe when none is shippe
   assert.match(BIN, /process\.exit\(wrote \? 0 : 1\)/);
 });
 
-test('the strip\'s Open starts the exe through appLaunchArgs, never with the app folder as a bare argument', () => {
-  assert.match(MAIN, /spawn\(process\.execPath, require\('\.\.\/host\/exe-entry'\)\.appLaunchArgs\(\{ packaged: app\.isPackaged, installDir: INSTALL_DIR \}\)/);
-  assert.ok(!/spawn\(process\.execPath, \[INSTALL_DIR\]/.test(MAIN));
+test('Jiandu Home comes from the entry decision (the launcher\'s --home and the installed exe\'s Start-menu start alike)', () => {
+  assert.match(MAIN, /const HOME_LAUNCH = ENTRY\.home === true;/);
+  assert.ok(!/process\.env\.CLAUDE_CUSTOM_HOME === '1'/.test(MAIN), 'main reads the flag only through decideEntry');
+});
+
+test('no window process is spawned on the app folder: Open is in-process (app/project-window.js openProject)', () => {
+  for (const src of [MAIN, read('app', 'project-window.js')]) assert.ok(!/spawn\(process\.execPath, \[INSTALL_DIR\]/.test(src));
 });
 
 test('the launcher turns a missing electron into an error line and exit 1', () => {

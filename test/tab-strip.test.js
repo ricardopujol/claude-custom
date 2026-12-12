@@ -38,7 +38,7 @@ const entry = (o) => ({
 });
 const bridgeSpy = () => {
   const calls = [];
-  return { calls, select: (k) => calls.push(['select', k]), close: (k, ifSafe) => calls.push(ifSafe === undefined ? ['close', k] : ['close', k, ifSafe]), contextMenu: (k) => calls.push(['menu', k]) };
+  return { calls, select: (k) => calls.push(['select', k]), close: (k, ifSafe) => calls.push(ifSafe === undefined ? ['close', k] : ['close', k, ifSafe]), contextMenu: (k) => calls.push(['menu', k]), stop: (k) => calls.push(['stop', k]) };
 };
 const child = (tab, cls) => tab.children.find(c => c.className.split(' ').includes(cls));
 
@@ -70,6 +70,14 @@ test('paint: one .tab per entry, in order, selected and dim classes from the mod
   assert.doesNotMatch(tabs[0].className, /\bdim\b/);
   assert.match(tabs[1].className, /\bdim\b/, 'not started: dimmed');
   assert.deepStrictEqual(tabs.map(t => child(t, 'label').textContent), ['develop', 'feat/b']);
+});
+
+test('#129 (PR #231 Dexter 4): a tab whose host is being ended is greyed like one that is not started, and says why on hover', () => {
+  const doc = fakeDoc();
+  paint(doc, { model: [entry({ key: 'a', label: 'feat/a', ending: true, phaseText: 'Ending its session…' }), entry({ key: 'b', label: 'feat/b', ending: false })] }, bridgeSpy());
+  const tabs = doc.byId.tabs.children;
+  assert.match(tabs[0].className, /\bdim\b/);
+  assert.doesNotMatch(tabs[1].className, /\bdim\b/);
 });
 
 test('paint: dots, glyph and health appear only when the model says so', () => {
@@ -273,29 +281,36 @@ test('paintAccent: sets the strip\'s --accent from a hex, and refuses anything e
   assert.strictEqual(paintAccent(null, '#00ff88'), false);
 });
 
-test('the strip bridge exposes its twenty-five members -- and nothing else', () => {
+test('the strip bridge exposes its twenty-nine members -- and nothing else', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'preload-strip.js'), 'utf8')
     .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
   const block = src.slice(src.indexOf("exposeInMainWorld('strip', {"));
   const members = [...block.matchAll(/^  ([A-Za-z]+):/gm)].map(m => m[1]);
   assert.deepStrictEqual(members,
-    ['select', 'close', 'contextMenu', 'plus', 'create', 'cancelCreate',
+    ['select', 'close', 'stop', 'contextMenu', 'plus',
+      // #139 + #141, the Lanes menu and drag to reorder (main answers them; app/tab-shell.js lanesMenu / reorder)
+      'lanes', 'reorder',
+      'create', 'cancelCreate',
       // #119 A6, the form's "From an issue" list (main answers them; host/issues.js has the rules)
       'issues', 'pickerOpen', 'pickerClose',
       'background', 'onModel', 'onAccent', 'winMinimize', 'winClose',
       // #66, the indexing field (app/indexing-bridge.js answers them)
       'indexSubmit', 'indexFocus', 'indexLeave', 'indexChip', 'indexList', 'onIndex', 'onIndexFocus',
       // #62, lean mode (app/lean-bridge.js answers them)
-      'leanGet', 'leanSet', 'onLeanFaces', 'onLean']);
+      'leanGet', 'leanSet', 'onLeanFaces', 'onLean',
+      // the kill switch's STOP ALL (host/kill-switch.js requestStopAll; main asks once, then writes ~/.claude/STOP-ALL)
+      'stopAll']);
   assert.match(src, /'strip:winMinimize'/);
   assert.match(src, /'strip:winClose'/);
   assert.match(src, /'strip:select'/);
   assert.match(src, /'strip:close'/);
+  assert.match(src, /'strip:stop'/);
   assert.match(src, /'strip:contextMenu'/);
   assert.match(src, /'strip:plus'/);
   assert.match(src, /'strip:create'/);
   assert.match(src, /'strip:cancelCreate'/);
   assert.match(src, /invoke\('strip:background'\)/);
+  assert.match(src, /stopAll: \(\) => ipcRenderer\.invoke\('strip:stopAll'\)/);
   assert.match(src, /removeAllListeners\('strip-model'\)/);
 });
 
@@ -357,6 +372,39 @@ test('F3 (Dexter, PR #75): a failed stop is drawn IN the strip, as text, and cle
   paint(doc, { model, closeNotice: null }, bridgeSpy());
   assert.strictEqual(doc.byId['strip-alert'].hidden, true);
   assert.strictEqual(doc.byId['strip-alert'].textContent, '');
+});
+
+test('#129: a tab kept because its host would not end shows its notice with a Stop button that closes it again, and loses both when gone', () => {
+  const doc = fakeDoc();
+  doc.byId['strip-alert'] = node('div');
+  const model = [entry({ selected: true })];
+  const stuck = { key: 'k', text: "Couldn't end the session in feat/a: no answer. It may still be running." };
+  const bridge = bridgeSpy();
+  // The notice itself is cleared by a selection, the offer is not: closeStuck alone still draws.
+  paint(doc, { model, closeNotice: null, closeStuck: stuck }, bridge);
+  const alertEl = doc.byId['strip-alert'];
+  assert.strictEqual(alertEl.hidden, false);
+  assert.match(alertEl.textContent, /feat\/a.*no answer.*may still be running/);
+  const label = alertEl.children.find(c => c.tag === 'span');
+  assert.ok(label && /feat\/a.*no answer/.test(label.textContent), 'the text in its own element, so it can shrink while the button keeps its room');
+  const stop = alertEl.children.find(c => c.tag === 'button');
+  assert.ok(stop, 'a Stop button');
+  assert.strictEqual(stop.textContent, 'Stop');
+  stop.listeners.click({ stopPropagation() {} });
+  assert.deepStrictEqual(bridge.calls, [['stop', 'k']], 'its own channel: a plain close asks, this one was asked already (PR #231 Dexter 3)');
+  // A repaint does not stack a second button.
+  paint(doc, { model, closeNotice: null, closeStuck: stuck }, bridge);
+  assert.strictEqual(alertEl.children.filter(c => c.tag === 'button').length, 1);
+  paint(doc, { model, closeNotice: null, closeStuck: null }, bridge);
+  assert.strictEqual(alertEl.hidden, true);
+  assert.strictEqual(alertEl.children.length, 0);
+});
+
+test('#129: alertFor puts a kept tab ahead of the creation and the selected tab, and names the key to stop', () => {
+  const sel = entry({ selected: true, phaseText: 'x', badge: 'merged' });
+  assert.deepStrictEqual(alertFor({ model: [sel], closeStuck: { key: 'k', text: 'stuck' }, create: { phase: 'failed', error: 'bad' } }),
+    { text: 'stuck', kind: 'bad', stop: 'k' });
+  assert.deepStrictEqual(alertFor({ model: [sel], closeStuck: { key: '', text: 'stuck' } }), { text: 'x', kind: 'info' }, 'a malformed offer is ignored');
 });
 
 // --- PR 3: the + button, the branch form, phase badges and the alert line -----------
@@ -841,4 +889,53 @@ test('OSC 7501 (BACKLOG #116): the dots read the program state, with the kind an
   assert.ok(child(dn, 'done'));
   assert.match(child(wk, 'working').title, /30%/);
   assert.strictEqual(child(dn, 'working'), undefined);
+});
+
+
+// --- the kill switch's STOP ALL (documentation/PLAN_SAFETY_NET.md lane 2) -----------------------------------------
+
+const { paintStopAll } = require('../app/tab-strip');
+
+test('paintStopAll: the button asks main (which confirms and writes), and is busy until main answers', async () => {
+  const btn = node('button');
+  const doc = { getElementById: (id) => (id === 'stop-all' ? btn : null) };
+  let answer;
+  let asked = 0;
+  paintStopAll(doc, { stopAll: () => { asked++; return new Promise((res) => { answer = res; }); } });
+  btn.onclick();
+  assert.strictEqual(asked, 1);
+  assert.strictEqual(btn.disabled, true);
+  btn.onclick();
+  assert.strictEqual(asked, 1, 'a second press while the confirm is up asks nothing');
+  answer('cancelled');
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(btn.disabled, false);
+});
+
+test('paintStopAll: a bridge that throws or rejects frees the button too', async () => {
+  for (const stopAll of [() => { throw new Error('x'); }, () => Promise.reject(new Error('y'))]) {
+    const btn = node('button');
+    paintStopAll({ getElementById: () => btn }, { stopAll });
+    btn.onclick();
+    await new Promise((r) => setImmediate(r));
+    assert.strictEqual(btn.disabled, false);
+  }
+});
+
+test('paintStopAll: no button, or no bridge member, is a no-op', () => {
+  assert.doesNotThrow(() => paintStopAll({ getElementById: () => null }, {}));
+  assert.doesNotThrow(() => paintStopAll({}, { stopAll: () => {} }), 'a document with no getElementById (a vm page load)');
+  assert.doesNotThrow(() => paintStopAll(null, { stopAll: () => {} }));
+  const btn = node('button');
+  paintStopAll({ getElementById: () => btn }, {});
+  assert.strictEqual(btn.onclick, null);
+});
+
+test('the strip page draws the STOP ALL button, before the running-sessions menu', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'tab-strip.html'), 'utf8');
+  const at = html.indexOf('id="stop-all"');
+  assert.ok(at !== -1);
+  assert.ok(at < html.indexOf('id="bg"'));
+  assert.match(html, /#stop-all \{[^}]*var\(--bad\)/, 'red');
+  assert.ok(at > html.indexOf('<div id="strip">'), 'inside #strip, so `body.frameless #strip button` keeps it clickable');
 });

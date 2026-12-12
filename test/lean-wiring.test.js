@@ -5,21 +5,26 @@
  * only a real window proves (verify/probe-lean.js does).
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { mainProcessSource, bodyAt } = require('./main-source');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
 const strip = (s) => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
-const MAIN = strip(read('app/main.js'));
+const MAIN = strip(mainProcessSource());
 const PRELOAD = strip(read('app/preload.js'));
-const RENDERER = strip(read('app/renderer.js'));
+const RENDERER = strip(rendererSource());
 const HTML = read('app/renderer.html');
 
 test('main registers the lean handlers for tab views and the strip, and pushes to both', () => {
-  assert.match(MAIN, /registerLeanHandlers\(\{[\s\S]*?isView: isTabView[\s\S]*?isStrip: \(sender\) => fromStrip\(\{ sender \}\)/);
-  assert.match(MAIN, /pushToViews\(LEAN_PUSH, state\)/);
-  assert.match(MAIN, /win\.webContents\.send\(LEAN_PUSH, state\)/);
+  // single-instance PR 2: registered once, over each window's own unit; the sender says which window and whether it is a tab view or the strip
+  assert.match(MAIN, /registerLeanHandlers\(\{\s*ipcMain,\s*unitOf: \(sender\) => \{[\s\S]*?viewOwner\(sender\)[\s\S]*?isView: true[\s\S]*?registry\.stripOwner\(\{ sender \}\)[\s\S]*?isView: false/);
+  // Ricardo, 2026-11-11 ("All of Jiandu"): one lean state, every window's views and strip hear a change
+  assert.match(MAIN, /lean: appLean\(\),\s*push: pushLeanToAll,/);
+  assert.match(MAIN, /function pushLeanToAll\(state\) \{\s*registry\.forEach\(\(p\) => \{\s*pushToProject\(p\)\(LEAN_PUSH, state\);/);
+  assert.match(MAIN, /w\.webContents\.send\(channel, value\)/);   // the strip: main reads the window live (pw.win) into `w`
 });
 
 test('main re-sends a lean state to a page that loads (or reloads) while the window is lean', () => {
@@ -30,7 +35,9 @@ test('main re-sends a lean state to a page that loads (or reloads) while the win
 test('a tab view going away drops its night by the id taken when it was made, even if the webContents is already destroyed (Miguel M2)', () => {
   assert.match(MAIN, /view\.leanOwnerId = leanOwnerId/);
   assert.match(MAIN, /wc\.once\('destroyed', \(\) => \{ if \(leanBridge\) leanBridge\.dropOwner\(leanOwnerId\); \}\)/);
-  const drop = MAIN.slice(MAIN.indexOf('function destroyTabView'), MAIN.indexOf('// --- pushing the model out'));
+  const dropAt = MAIN.indexOf('function destroyTabView');
+  assert.ok(dropAt !== -1, 'destroyTabView exists');
+  const drop = bodyAt(MAIN, dropAt);   // the old end anchor was a comment the strip removes (-1: the slice ran to EOF)
   assert.match(drop, /leanBridge\.dropOwner\(view\.leanOwnerId\)/);
   assert.doesNotMatch(drop, /isDestroyed\(\)\) leanBridge/, 'the drop is not behind an isDestroyed guard');
 });
@@ -68,7 +75,7 @@ test('the cooldown countdown runs on resume, through the shared step (Dexter F7)
 
 test('the host is told when the window is lean, and again after a reattach, so its summary job can wait (Dexter F5)', () => {
   assert.match(RENDERER, /leanSuspender\.register\('summary-job', \{ suspend: tellHostLean, resume: tellHostLean \}\)/);
-  assert.match(RENDERER, /JSON\.stringify\(\{ type: 'lean', on: leanOn \}\)/);
+  assert.match(RENDERER, /sendJson\(\{ type: 'lean', on: leanOn \}\)/);
   assert.match(RENDERER, /applyBedtime\(msg\.bedtime\);\s*if \(leanOn\) tellHostLean\(\);/);
 });
 
@@ -135,7 +142,8 @@ test('Dexter N1: the host is told about lean ONLY when its hello lists the type 
   assert.match(RENDERER, /hostControls = Array\.isArray\(msg\.controls\) \? msg\.controls : \[\]/);
   const lf = RENDERER.replace(/\r\n/g, '\n');
   const at = lf.indexOf('function tellHostLean()');
-  const fn = lf.slice(at, lf.indexOf('\n}\n', at) + 2);
+  const fnOf = (from) => lf.slice(from, lf.indexOf('\n}\n', from) + 2);
+  const fn = fnOf(at) + fnOf(lf.indexOf('function sendJson(obj) {'));   // it sends through the page's one sendJson
   const send = (hostControls, open) => {
     const sent = [];
     const ws = { readyState: 1, send: (d) => sent.push(d) };

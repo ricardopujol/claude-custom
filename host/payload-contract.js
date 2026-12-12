@@ -133,6 +133,9 @@ const CONTRACT = {
     //     "completed", agentId } at the end. Absent on older CLIs and on
     //     truncated captures, so the machine falls back to binding a new
     //     agent_id to the oldest unbound invocation of its type;
+    //   tool_input.to of a FAILED SendMessage -- whom the message was for, in
+    //     a stressed card's cause (BACKLOG #162, host/stress-cause.js); absent,
+    //     the cause just says "a message failed to send";
     //   a NAMED TEAMMATE's spawn result (Agent with `name`, in an
     //     interactive session; measured 2026-10-03 from a transcript's
     //     toolUseResult, the hook's tool_response is assumed equal):
@@ -192,6 +195,8 @@ const CONTRACT = {
     // Stop fires while a background agent is still running
     // (test/hooks-real-subagent-failure.fixture.jsonl). attention.js holds
     // "finished" back while one of them runs.
+    // Also read, optional: last_assistant_message, the turn's closing text. host/chat-feed.js makes Claude's chat
+    // bubble of it (BACKLOG #157); absent or blank, the turn adds no bubble.
   },
   UserPromptSubmit: {
     // The event itself opens the MAIN session's turn (host/turn-state.js, which the Git drawer's Type /merged

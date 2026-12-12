@@ -37,14 +37,24 @@ const APP = path.join(__dirname, '..', 'app');
 const ALLOWED_GLOBALS = new Set([
   // app/resources-history-display.js (#63 follow-up): one namespace, reached through `window.`.
   'resourcesHistoryDisplay',
+  // app/chat-blocks.js, app/chat-view-state.js, app/chat-display.js (BACKLOG #157, the chat view): one namespace each, reached through `window.`.
+  'chatBlocks', 'chatViewState', 'chatDisplay',
+  // app/preview-display.js (BACKLOG #119 A4): the Preview panel and the Dev servers chip, one namespace.
+  'previewDisplay',
   // app/agent-pause-display.js (#19): an agent card's Pause / Resume, one namespace, reached through `window.`.
   'agentPauseDisplay',
   // app/side-tabs.js. isPanelToggle is deliberate and load-bearing:
   // renderer.js calls it as a bare global inside the xterm key handler,
   // which is the only place that can stop the terminal eating Ctrl+B.
   'nextTab', 'TABS', 'DEFAULT_TAB', 'isKnownTab', 'isPanelToggle',
+  // app/council-display.js (#225 part 2): the Models tab's council section, one namespace, reached through `window.`.
+  'councilDisplay',
   // app/rail-icons.js (#85 follow-up): the rail tabs' vendored line icons, one namespace.
   'railIcons',
+  // app/rail-groups.js (chrome grammar): the rail's Work / Repo / Me grouping, one namespace.
+  'railGroups',
+  // app/chip-icons.js, app/chip-model.js (chrome grammar A): the header chips' icons and decisions, one namespace each.
+  'chipIcons', 'chipModel',
   // app/dock-migrate.js, app/dock-effects.js (L1's survivors, dockable panels D4): one
   // namespace each, reached through `window.`.
   'dockMigrate', 'dockEffects',
@@ -90,10 +100,16 @@ const ALLOWED_GLOBALS = new Set([
   'projectsDisplay',
   // app/style-display.js
   'styleDisplay', 'STYLE_SECTIONS', 'formatSetAt', 'describeSource', 'backgroundSectionView', 'coloursSectionView', 'toPercent', 'reduceStyle', 'emptyStyleState',
+  // app/model-name.js (BACKLOG #214): ONE name leaves its IIFE.
+  'modelName',
   // app/agent-card-display.js
   'instanceCounts', 'modelLine', 'modelEntry',
   // app/agent-state-display.js (BACKLOG #55): ONE name leaves its IIFE.
   'agentStateDisplay',
+  // app/roster-morph.js (BACKLOG #184): a changed card patched in place. ONE name leaves its IIFE.
+  'rosterMorph',
+  // app/peer-cue.js (BACKLOG #156): the held-message cue. ONE name leaves its IIFE.
+  'peerCue',
   // app/loadout-display.js (BACKLOG #17): the tool belt. ONE name leaves its IIFE.
   'loadoutDisplay',
   // app/wand-display.js (BACKLOG #51): the wand. ONE name leaves its IIFE.
@@ -132,7 +148,7 @@ const ALLOWED_GLOBALS = new Set([
   // app/style-display.js, Window section (layout pass L2, #27/#28)
   'windowSectionView', 'reduceChromeSettings', 'reduceVideoError', 'traySectionView', 'reduceTraySettings', 'panelSectionView', 'reduceCanvasMcp', 'reduceCcMod', 'canvasMcpRetryDelay', 'CANVAS_MCP_MAX_TRIES',
   // app/status-fields-display.js (BACKLOG #27)
-  'statusFieldsText', 'statusFieldsView',
+  'statusFieldsText', 'statusFieldsChips', 'statusFieldsView',
   // app/agent-log-display.js (BACKLOG #10): one namespaced object, no leaks.
   'agentLogDisplay',
   // app/medals-display.js, app/bubble-display.js (BACKLOG #80): one namespace each, reached through `window.`.
@@ -144,6 +160,8 @@ const ALLOWED_GLOBALS = new Set([
   'planSwitch', 'switchNotice', 'vimInsertShown', 'commandTyped', 'boxHoldsLine', 'scrollCapRows', 'menuPlacement',
   // PR #93 Dexter F3: the typing plan the top bar and the Git drawer's Type /merged share
   'planTyping', 'SHELL_TAB_REFUSAL', 'shellExitText', 'typingKeys', 'boxText',
+  'liveBox',                               // PR #233 F2: the chat's clear reads the box's rows
+
   // app/context-fill-display.js (BACKLOG #6)
   'contextFill', 'applyContextFill', 'CONTEXT_STEP_CLASSES', 'CONTEXT_UNKNOWN_CLASS',
   // app/worktree-status-display.js (PR 1b, Extension X1/X4): one namespace object.
@@ -155,6 +173,8 @@ const ALLOWED_GLOBALS = new Set([
   'occupancyDisplay', 'occupancyConfirm',
   // app/terminal-bar.js (backlog #49 + #52): the bar's pure decisions
   'terminalBar',
+  // app/term-fit.js (#177, the terminal refit that settles): one namespace object, IIFE-wrapped.
+  'termFit',
   'summaryDisplay',
   // app/docs-drift-display.js (backlog #39 job 2): one namespace object, IIFE-wrapped.
   'docsDriftDisplay',
@@ -175,13 +195,23 @@ const ALLOWED_GLOBALS = new Set([
   // app/paste-action.js (BACKLOG #12, #8). Both called as bare globals from
   // renderer.js's key handler, like isPanelToggle.
   'pasteAction', 'isPasteKey', 'pasteFrame', 'pasteFailureNote', 'copyKeyAction', 'selectionVisible',
+  // app/right-click-guard.js (#194): called bare from renderer.js right after term.open
+  'createRightClickFilter',
+  // fileEntries: the drop's and the pasted file list's entries (#136 (1)), called bare from renderer.js's sendDropFiles
+  'fileEntries',
+  // pasteEventDecision, noUsablePathNote: what the capture-phase paste listener does with an event (PR #246 Y2, D6)
+  'pasteEventDecision', 'noUsablePathNote',
   // app/models-favourites.js (BACKLOG E #5, #3)
   'emptyFavourites', 'normalizeFavourites', 'isFavourite', 'toggleFavourite', 'setFavourite',
-  'partitionFavourites', 'pinFavouritesFirst',
+  'partitionFavourites', 'pinFavouritesFirst', 'filterCatalogue',
   // app/models-refresh.js (BACKLOG E #5, #2)
   'refreshButtonState',
   // app/models-catalogue.js (BACKLOG E #5, PR #60 review: Dexter F1/F4)
   'mergeCatalogueReply', 'shouldClearPending',
+  // app/dock-probe.js: the ?probe=1 dock driver, installed by renderer.js. ONE name leaves its IIFE.
+  'dockProbe',
+  // app/setting-reader.js: "ask main until it answers" for the Style tab's install-wide settings. ONE name leaves its IIFE.
+  'settingReader',
 ]);
 
 // The scripts renderer.html loads from ./, in document order. node_modules
@@ -291,10 +321,10 @@ test('the display modules the renderer needs are actually defined after loading'
   // module that has already been caught once.
   for (const fn of ['usageDisplay', 'careerDisplay', 'quotaDisplay', 'projectsDisplay',
                     'rosterWidth', 'faceSize', 'bugVaultDisplay',
-                    'vaultLockDisplay', 'styleDisplay', 'instanceCounts', 'modelLine', 'modelEntry',
-                    'pasteAction', 'isPasteKey', 'pasteFrame', 'pasteFailureNote',
+                    'vaultLockDisplay', 'styleDisplay', 'modelName', 'instanceCounts', 'modelLine', 'modelEntry',
+                    'pasteAction', 'isPasteKey', 'pasteFrame', 'pasteFailureNote', 'fileEntries', 'pasteEventDecision', 'noUsablePathNote',
                     'emptyFavourites', 'normalizeFavourites', 'isFavourite', 'setFavourite',
-                    'partitionFavourites', 'pinFavouritesFirst', 'refreshButtonState',
+                    'partitionFavourites', 'pinFavouritesFirst', 'filterCatalogue', 'refreshButtonState',
                     'mergeCatalogueReply', 'shouldClearPending',
                     'splitActiveInactive', 'rosterTokenState', 'sortRosterRows']) {
     assert.strictEqual(typeof ctx[fn], 'function', `${fn} must be reachable from renderer.js`);

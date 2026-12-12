@@ -158,18 +158,18 @@ test('a repo with no develop, main or master is ok:false', async () => {
 });
 
 // ---------- one graph instead of a spawn per branch ----------
-const { parseGraph, mergeCounts, laneFacts: laneFactsOf } = require('../host/git-history');
-// "hash parents time subject" rows, newest first like git log
-const graph = rows => rows.map(([h, p, t, s]) => [h, p, String(t), s].join('\x1f')).join('\n') + '\n';
+const { mergeCounts, laneFacts: laneFactsOf } = require('../host/git-history');
+// "hash parents time subject" rows -> the Map readHistory builds from `git log --all` (hash -> { parents, time, subject }). The
+// synchronous parseGraph that tests used to build it was exported for them alone and is removed (BACKLOG #93); the parse itself is
+// readHistory's (parseGraphYielding), exercised through fakeRun above.
+const graphOf = rows => new Map(rows.map(([h, p, t, s]) => [h, { parents: p.split(/\s+/).filter(Boolean), time: Number(t), subject: s }]));
 
-test('parseGraph: hash -> { parents, time, subject }', () => {
-  const g = parseGraph(graph([['b', 'a', 2, 'two'], ['a', '', 1, 'one']]));
-  assert.deepStrictEqual(g.get('b'), { parents: ['a'], time: 2, subject: 'two' });
-  assert.deepStrictEqual(g.get('a'), { parents: [], time: 1, subject: 'one' });
+test('#93: parseGraph is no longer exported (only this test used it)', () => {
+  assert.strictEqual(require('../host/git-history').parseGraph, undefined);
 });
 
 // develop: a - m1 - c - m2     feature x: a - x1 - x2 (merged at m1)     feature y: m1 - y1 (merged at m2)
-const G = parseGraph(graph([
+const G = graphOf(([
   ['m2', 'c y1', 6, 'Merge y'], ['y1', 'm1', 5, 'y one'], ['c', 'm1', 4, 'c'],
   ['m1', 'a x2', 3, 'Merge x'], ['x2', 'x1', 2.5, 'x two'], ['x1', 'a', 2, 'x one'], ['a', '', 1, 'root'],
 ]));
@@ -183,7 +183,7 @@ test('mergeCounts of an unknown tip is empty', () => {
 });
 
 test('laneFacts: ahead of the integration tip, and the oldest non-merge commit it adds', () => {
-  const g = parseGraph(graph([
+  const g = graphOf(([
     ['l3', 'l2 c', 9, 'Merge develop into lane'], ['l2', 'l1', 8, 'lane two'], ['l1', 'm1', 7, 'lane one'],
     ['m2', 'c y1', 6, 'Merge y'], ['y1', 'm1', 5, 'y one'], ['c', 'm1', 4, 'c'],
     ['m1', 'a x2', 3, 'Merge x'], ['x2', 'x1', 2.5, 'x two'], ['x1', 'a', 2, 'x one'], ['a', '', 1, 'root'],
@@ -196,21 +196,21 @@ test('laneFacts: ahead of the integration tip, and the oldest non-merge commit i
 // ---------- PR #84 review (Dexter, Miguel) ----------
 
 test('Dexter F3: a rebased lane whose commits share one commit time still gives its FIRST commit', () => {
-  const g = parseGraph(rowsToGraph([
+  const g = graphOf(([
     ['c', 'b', 1000, 'third'], ['b', 'a', 1000, 'second'], ['a', 'd1', 1000, 'first'], ['d1', '', 1, 'root'],
   ]));
   assert.deepStrictEqual(laneFactsOf(g, 'd1', 'c'), { ahead: 3, first: 'first' });
 });
 
 test('Dexter F3: clock skew (a child older than its parent) still gives the first commit', () => {
-  const g = parseGraph(rowsToGraph([
+  const g = graphOf(([
     ['c', 'b', 5, 'third'], ['b', 'a', 3, 'second'], ['a', 'd1', 9, 'first'], ['d1', '', 1, 'root'],
   ]));
   assert.strictEqual(laneFactsOf(g, 'd1', 'c').first, 'first');
 });
 
 test('a lane that merged another lane in: the older of its two starts', () => {
-  const g = parseGraph(rowsToGraph([
+  const g = graphOf(([
     ['m', 'b2 o1', 9, 'Merge other'], ['o1', 'd1', 2, 'other start'], ['b2', 'b1', 8, 'b two'], ['b1', 'd1', 5, 'b start'], ['d1', '', 1, 'root'],
   ]));
   assert.deepStrictEqual(laneFactsOf(g, 'd1', 'm'), { ahead: 4, first: 'other start' });
@@ -234,6 +234,32 @@ test('Dexter F2: a merged name whose ref moved on again is listed as a lane, wit
   const h = await readHistory('C:/p/dev', { run: fakeRun(t) });
   assert.deepStrictEqual(h.merges.map(m => m.branch), ['feat/a']);
   assert.deepStrictEqual(h.lanes.map(u => [u.name, u.ahead, u.first]), [['feat/a', 1, 'feat(a): round two']]);
+});
+
+// ---------- newWork: real commits past a lane's own merged head (PR #230 Dexter 2 and 4) ----------
+const withLane = (tip, rows) => ({ ...base,
+  [`for-each-ref ${REF_FORMAT} refs/heads refs/remotes`]: `refs/heads/develop\x1f2026-10-01\x1fd2\nrefs/heads/feat/a\x1f2026-10-02\x1f${tip}\n`,
+  [`log --all ${GRAPH_FORMAT}`]: rowsToGraph([...rows, ['d2', 'm1', 5, 'd two'],
+    ['m1', 'a x1', 3, 'Merge pull request #3 from o/feat/a'], ['x1', 'a', 2, 'x one'], ['a', '', 1, 'root']]) });
+const newWorkOf = async t => (await readHistory('C:/p/dev', { run: fakeRun(t) })).lanes.find(u => u.name === 'feat/a').newWork;
+
+test('PR #230 Dexter 2: a reused name cut from develop does not descend from the old merge\'s second parent: newWork null', async () => {
+  assert.strictEqual(await newWorkOf(withLane('a2', [['a2', 'd2', 8, 'feat(a): fresh']])), null);
+});
+
+test('PR #230 Dexter 4: the old head plus a merge of develop is no new work (0); a fast-forward to it (0 ahead) is not new work either', async () => {
+  assert.strictEqual(await newWorkOf(withLane('l1', [['l1', 'x1 d2', 8, "Merge branch 'develop' into feat/a"]])), 0);
+  assert.ok(!((await newWorkOf(withLane('x1', []))) > 0));
+});
+
+test('PR #230 Dexter 4: the old head plus one real commit is 1 new commit; the develop merge on top still adds none', async () => {
+  assert.strictEqual(await newWorkOf(withLane('l2', [['l2', 'x1', 8, 'fix(a): again']])), 1);
+  assert.strictEqual(await newWorkOf(withLane('l3', [['l3', 'l2 d2', 9, 'Merge develop'], ['l2', 'x1', 8, 'fix(a): again']])), 1);
+});
+
+test('PR #230: a lane that never merged has newWork null', async () => {
+  const h = await readHistory('C:/p/dev', { run: fakeRun(base) });
+  assert.strictEqual(h.lanes.find(u => u.name === 'feat/open').newWork, null);
 });
 
 // ---------- origin's URL (Enhancement #46: Open PR) ----------

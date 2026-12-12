@@ -41,7 +41,7 @@ function harness({ mode = 'tabs', running = {}, listShellHosts = true } = {}) {
   const h = {
     running: { ...running }, spawns: [], controls: [], viewsMade: [], viewsGone: [], sent: [], changes: [],
     confirms: [], confirm: true, tokens: 0, markers: {}, clock: 1_000_000_000, listText: porcelain(THREE),
-    order: [], holdShell: null, shellWalks: 0, shellHostReads: 0, controlOk: true, removeHold: null,
+    order: [], holdShell: null, shellWalks: 0, shellHostReads: 0, controlOk: true, removeHold: null, pidStops: [], pidWho: [], pidOutcome: 'killed', controlError: null,
   };
   const base = 7700;
   const tokenOf = (port) => (h.running[port] === undefined ? null : `tok-${port}`);
@@ -78,13 +78,14 @@ function harness({ mode = 'tabs', running = {}, listShellHosts = true } = {}) {
       control: async (c) => {
         h.controls.push(c);
         if (c.msg.type === 'stop') { h.order.push(`stop:${c.port}`); if (h.controlOk) delete h.running[c.port]; }
-        return h.controlOk ? { ok: true, reply: null } : { ok: false, error: 'no answer' };
+        return h.controlOk ? { ok: true, reply: null } : { ok: false, error: h.controlError || 'no answer' };
       },
       sideHosts: () => Object.entries(h.running).filter(([, o]) => o.side === true).map(([p, o]) => ({ port: Number(p), cwd: o.cwd })),
       shellHosts: () => {
         h.shellHostReads++;
         return Object.entries(h.running).filter(([, o]) => o.shell === true).map(([p, o]) => ({ port: Number(p), cwd: o.cwd }));
       },
+      stopByPid: async (port, who) => { h.pidStops.push(port); h.pidWho.push(who); if (h.pidOutcome === 'killed') delete h.running[port]; return h.pidOutcome; },
       identity: () => null,
       readToken: () => null,
     },
@@ -218,8 +219,10 @@ test('Ctrl+Tab walks through the shell tab in strip order', async () => {
   await h.shell.select(key('feat-a'));
   await h.shell.next();
   assert.strictEqual(h.shell.model().find(e => e.selected).key, skey('feat-a'));
+  // 1B (BACKLOG #139): feat-b has no running session, so it is a Lanes row, not a tab to land on: the strip wraps to develop.
   await h.shell.next();
-  assert.strictEqual(h.shell.model().find(e => e.selected).key, key('feat-b'));
+  assert.strictEqual(h.shell.model().find(e => e.selected).key, key('dev'));
+  assert.ok(!h.spawns.some(s => s.key === key('feat-b')), 'Ctrl+Tab did not start feat-b');
 });
 
 // --- closing it by hand (Ricardo's look, 2026-10-26: "a shell tab can't be closed") ------------------------------
@@ -260,25 +263,49 @@ test('closing a shell tab that was NOT showing leaves the selection where it was
   assert.deepStrictEqual(labels(h), ['develop', 'feat/a', 'feat/b']);
 });
 
-test('the tab menu offers the close on a shell tab, and still not on a side tab', async () => {
+test('the tab menu offers the close on a shell tab and on a side tab', async () => {
   const h = await opened();
   await h.shell.openShell(key('feat-a'));
   await h.shell.openSide(key('feat-a'));
   assert.strictEqual(h.shell.menuState(skey('feat-a')).close, true);
-  assert.strictEqual(h.shell.menuState(sidekey('feat-a')).close, false, 'a side tab still ends with its branch tab (#81)');
-  assert.strictEqual(h.shell.model().find(e => e.key === sidekey('feat-a')).closable, false);
-  assert.strictEqual((await h.shell.closeTab(sidekey('feat-a'))).ok, false);
+  assert.strictEqual(h.shell.menuState(sidekey('feat-a')).close, true, 'a side tab closes by hand too');
+  assert.strictEqual(h.shell.model().find(e => e.key === sidekey('feat-a')).closable, true);
+  assert.strictEqual((await h.shell.closeTab(sidekey('feat-a'))).ok, true);
 });
 
-test('a shell host that does not answer its stop: the tab still goes, and the strip says it may still be running', async () => {
+test('a shell host that does not answer its stop nor the pid retry: the tab is kept, and the strip says it may still be running (#129)', async () => {
+  const h = await opened();
+  await h.shell.openShell(key('feat-a'));
+  h.controlOk = false;
+  h.pidOutcome = 'failed';
+  const r = await h.shell.closeTab(skey('feat-a'));
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.kept, true);
+  assert.strictEqual(r.stopError, 'no answer');
+  assert.deepStrictEqual(h.pidStops, [7702]);
+  assert.ok(h.shell.tabByKey(skey('feat-a')), 'the shell tab stays');
+  assert.ok(!h.viewsGone.includes(skey('feat-a')), 'its page is not destroyed');
+  assert.match(h.changes[h.changes.length - 1].closeNotice, /Couldn't end the shell in feat\/a · shell: no answer\. It may still be running\./);
+  assert.strictEqual(h.changes[h.changes.length - 1].closeStuck.key, skey('feat-a'));
+  // Stop: the host answers now.
+  h.controlOk = true;
+  const again = await h.shell.closeTab(skey('feat-a'));
+  assert.strictEqual(again.ok, true);
+  assert.strictEqual(h.shell.tabByKey(skey('feat-a')), null);
+  assert.strictEqual(h.shell.snapshot().closeStuck, null);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null, 'the notice goes with the tab it was about');
+});
+
+test('a shell host that does not answer its stop but dies to the pid retry: the tab goes with no notice (#129)', async () => {
   const h = await opened();
   await h.shell.openShell(key('feat-a'));
   h.controlOk = false;
   const r = await h.shell.closeTab(skey('feat-a'));
   assert.strictEqual(r.ok, true);
-  assert.strictEqual(r.stopError, 'no answer');
-  assert.deepStrictEqual(labels(h), ['develop', 'feat/a', 'feat/b']);
-  assert.match(h.changes[h.changes.length - 1].closeNotice, /Couldn't end the shell in feat\/a · shell: no answer\. It may still be running\./);
+  assert.strictEqual(r.stopError, undefined);
+  assert.deepStrictEqual(h.pidStops, [7702]);
+  assert.strictEqual(h.shell.tabByKey(skey('feat-a')), null);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
 });
 
 test('an exited shell closes with no stop sent: its port may be another host\'s by now', async () => {
@@ -391,6 +418,36 @@ test('the menu offers Open shell here, then Go to shell, then Restart shell once
   await h.shell.poll();
   assert.deepStrictEqual(h.shell.shellMenu(key('feat-a')), { enabled: true, label: 'Restart shell', target: key('feat-a') });
   assert.deepStrictEqual(h.shell.shellMenu(skey('feat-a')), { enabled: true, label: 'Restart shell', target: key('feat-a') });
+});
+
+test('BACKLOG #140: selecting an exited shell tab restarts nothing (its own menu restarts it)', async () => {
+  const h = await opened();
+  await h.shell.openShell(key('feat-a'));
+  delete h.running[7702];
+  await h.shell.poll();
+  const before = h.spawns.length;
+  await h.shell.select(skey('feat-a'));
+  await flush();
+  assert.strictEqual(h.spawns.length, before);
+  assert.ok(!h.viewsGone.includes(skey('feat-a')));
+});
+
+test('BACKLOG #140: closing a showing shell tab whose branch tab’s claude ended does not restart that claude', async () => {
+  const h = await opened();
+  await h.shell.select(key('feat-a'));
+  await flush();
+  await h.shell.openShell(key('feat-a'));
+  await h.shell.select(skey('feat-a'));
+  delete h.running[7701];                             // the branch tab’s claude exits
+  await h.shell.poll();
+  await flush();
+  const own = () => h.spawns.filter(s => s.key === key('feat-a')).length;
+  const before = own();
+  await h.shell.closeTab(skey('feat-a'));
+  await flush();
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-a'), 'its branch tab shows');
+  assert.strictEqual(own(), before, 'and stays dead');
+  assert.ok(!h.viewsGone.includes(key('feat-a')));
 });
 
 test('an exited shell says so on its tab', async () => {
@@ -593,6 +650,16 @@ test('the probe driver can open a shell by label, and refuses it without one', a
   assert.strictEqual(seen.length, 1);
 });
 
+test('the probe driver can click the strip alert\'s Stop button (#129), takes no argument, and stays shut without a token', async () => {
+  const seen = [];
+  const api = { stopClick: async () => { seen.push('stop'); return { ok: true }; } };
+  assert.deepStrictEqual(await probe({ cmd: 'stopClick' }, api), { ok: true });
+  assert.deepStrictEqual(seen, ['stop']);
+  const noToken = await handleProbeCommand(JSON.stringify({ cmd: 'stopClick' }), api, 'x'.repeat(16));
+  assert.strictEqual(noToken.ok, false);
+  assert.strictEqual(seen.length, 1);
+});
+
 test('the probe driver can click a tab\'s x and its menu\'s items by label (Ricardo\'s look, 2026-10-26), and refuses them without one', async () => {
   const seen = [];
   const api = {
@@ -609,4 +676,50 @@ test('the probe driver can click a tab\'s x and its menu\'s items by label (Rica
   }
   assert.strictEqual((await probe({ cmd: 'tabMenu', label: SHELL_A, item: 5 }, api)).ok, false, 'an item is a label');
   assert.strictEqual(seen.length, 3);
+});
+
+// --- PR #231 review: the same proof for a shell tab's host ---------------------------------------------------------------------
+
+test('Dexter 1: a shell host that refuses this tab token: a stranger host, no retry by pid, and the tab goes', async () => {
+  const h = await opened();
+  await h.shell.openShell(key('feat-a'));
+  h.controlOk = false;
+  h.controlError = 'handshake refused (HTTP 403)';
+  const r = await h.shell.closeTab(skey('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.pidStops, []);
+  assert.strictEqual(h.shell.tabByKey(skey('feat-a')), null);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
+});
+
+test('Dexter 1: the pid retry for a shell tab asks for ITS kind of host in its folder, and a stranger answer drops the tab', async () => {
+  const h = await opened();
+  await h.shell.openShell(key('feat-a'));
+  h.controlOk = false;
+  h.pidOutcome = 'stranger';
+  const r = await h.shell.closeTab(skey('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.pidStops, [7702]);
+  assert.deepStrictEqual(h.pidWho, [{ cwd: h.shell.tabByKey(key('feat-a')).cwd, side: false, shell: true }]);
+  assert.strictEqual(h.shell.tabByKey(skey('feat-a')), null);
+});
+
+test('Dexter 6: a shell host whose file is stale (a mismatch) is dead: the tab goes with no notice', async () => {
+  const h = await opened();
+  await h.shell.openShell(key('feat-a'));
+  h.controlOk = false;
+  h.pidOutcome = 'mismatch';
+  assert.strictEqual((await h.shell.closeTab(skey('feat-a'))).ok, true);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
+});
+
+test('Dexter 7: a shell host whose stop timed out is given its shutdown bound, and is never killed if it goes quiet', async () => {
+  const h = await opened();
+  await h.shell.openShell(key('feat-a'));
+  h.controlOk = false;
+  h.controlError = 'timed out after 3000ms';
+  delete h.running[7702];                      // it goes quiet while the shell waits
+  const r = await h.shell.closeTab(skey('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.pidStops, []);
 });

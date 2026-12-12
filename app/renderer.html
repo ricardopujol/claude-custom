@@ -22,8 +22,9 @@
       /* Backlog #88: the interface font and the monospace UI (code reader, Files tree, ...) follow the Style tab's Fonts
          section; renderer.js sets both. These are the stacks an install that never picked a font has always had, and
          every pick keeps them behind it, so a missing font falls back instead of leaving blank text. */
-      --font-ui: "Segoe UI", system-ui, sans-serif;
+      --font-ui: "IBM Plex Sans", "Segoe UI", system-ui, sans-serif;
       --font-mono: ui-monospace, "Cascadia Mono", Consolas, monospace;
+      --font-figures: "JetBrains Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
       --bg: #11131a;
       --chrome: #171a23;
       --border: #262b38;
@@ -570,31 +571,6 @@
     #bugvault-add { display: flex; flex-direction: column; gap: 6px;
       border-top: 1px solid var(--border); padding-top: 10px; }
 
-    /* --- project HP -------------------------------------------------------
-       One bar, one meaning: pass rate. Clicking it runs the suite. */
-    #hp {
-      display: none; align-items: center; gap: 6px; flex: 0 0 auto; white-space: nowrap;
-      font-size: 10.5px; color: var(--dim); cursor: pointer;
-      -webkit-app-region: no-drag;
-    }
-    #hp.show { display: flex; }
-    #hp .track {
-      width: 64px; height: 7px; border-radius: 4px;
-      background: var(--border); overflow: hidden; border: 1px solid var(--border);
-    }
-    #hp .fill { height: 100%; width: 0; transition: width .4s ease, background .4s ease; }
-    #hp.healthy  .fill { background: var(--ok); }
-    #hp.hurt     .fill { background: var(--accent); }
-    #hp.critical .fill { background: var(--bad); }
-    /* Unknown is NOT an empty bar -- an empty bar reads as "everything is
-       broken", which is a false accusation against a project with no tests. */
-    #hp.unknown .track { background: repeating-linear-gradient(
-      45deg, var(--border), var(--border) 3px, color-mix(in srgb, var(--border) 85%, var(--text)) 3px, color-mix(in srgb, var(--border) 85%, var(--text)) 6px); }
-    #hp.unknown .fill { width: 0; }
-    #hp.running .track { animation: hp-pulse 1.1s ease-in-out infinite; }
-    @keyframes hp-pulse { 0%,100% { opacity: .45; } 50% { opacity: 1; } }
-    #hp .num { font-variant-numeric: tabular-nums; color: var(--text); }
-
     /* --- cooldowns --------------------------------------------------------
        Advisory, never blocking: the harness does not refuse to run an agent,
        it makes a cost visible. So this is a note, not a barrier. */
@@ -732,6 +708,21 @@
       font-size: 12px; font-weight: 600; color: var(--accent);
       letter-spacing: .03em; white-space: nowrap;
     }
+
+    /* A draft the drop's grant cleared and could not put back (PR #246 R2-2): stays until dismissed, selectable, wrapped, with Copy. */
+    .draft-notice {
+      position: fixed; right: 18px; bottom: 22px; z-index: 41;
+      width: min(560px, calc(100vw - 36px)); max-height: 60vh;
+      display: flex; flex-direction: column; gap: 8px;
+      padding: 12px 14px; border-radius: 9px;
+      background: color-mix(in srgb, var(--chrome) 96%, transparent);
+      border: 1px solid var(--accent);
+      box-shadow: 0 6px 24px rgba(0,0,0,.45);
+      user-select: text; -webkit-user-select: text;
+    }
+    .draft-notice .dn-head { font-size: 12px; font-weight: 600; color: var(--accent); }
+    .draft-notice .dn-body { font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; user-select: text; -webkit-user-select: text; }
+    .draft-notice .dn-row { display: flex; gap: 8px; justify-content: flex-end; }
 
     header {
       display: flex; align-items: center; gap: 8px;
@@ -891,6 +882,76 @@
     #first-run .mark { display: inline-block; width: 16px; }
     #first-run .detail { display: block; padding-left: 16px; font-size: 11px; color: var(--dim); }
 
+    /* The chat view (BACKLOG #157, documentation/DESIGN_CHAT_VIEW.md): a second display of the same session, laid OVER the terminal
+       (the terminal keeps its size and keeps running underneath, so no resize is ever sent). Below the banners and the lock overlay. */
+    #chat-view {
+      position: absolute; inset: 0; z-index: 14; display: flex; flex-direction: column;
+      background: var(--bg); color: var(--text); font-size: 14px; line-height: 1.5;
+    }
+    #chat-view[hidden], #chat-working[hidden], #chat-sendnote[hidden], #chat-flip[hidden], #chat-btn[hidden] { display: none; }
+    /* BACKLOG #171: the chat shows the background the person chose (a picture, a video, a plain colour) with the same darkness veil, because
+       it is see-through exactly where the terminal is (body.has-bg #termwrap). The live terminal under it would then show through, so its
+       pixels go while the chat is the one shown: opacity only, so it keeps its size (no resize is sent), its focus path and its buffer, which
+       is all the send's read-back reads. With no background the chat keeps the terminal's own fill, above. */
+    body.has-bg #chat-view { background: transparent; }
+    body.chat-on #term { opacity: 0; }
+    #chat-sendnote { flex: 0 0 auto; padding: 4px 14px; font-size: 12px; color: var(--text); background: color-mix(in srgb, var(--accent) 16%, var(--chrome)); }
+    body.chat-on #terminal-bar { display: none; }
+    #chat-head { flex: 0 0 auto; display: flex; justify-content: flex-end; padding: 6px 10px 0; }
+    #chat-show-tools {
+      cursor: pointer; background: transparent; color: var(--dim); border: 1px solid var(--border); border-radius: 4px; font: inherit; font-size: 12px; padding: 3px 8px;
+    }
+    #chat-show-tools:hover { color: var(--text); border-color: var(--accent); }
+    /* BACKLOG #172: --chat-zoom is Ctrl+wheel's text size (renderer.js applyChatZoom, 0.7 to 2): the conversation only, never the page or the terminal. */
+    #chat-log { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 8px 14px 14px; display: flex; flex-direction: column; gap: 12px; zoom: var(--chat-zoom, 1); }
+    .chat-empty, .chat-note, .chat-cut { color: var(--dim); font-size: 12px; }
+    .chat-note { text-align: center; }
+    .chat-msg { max-width: min(860px, 100%); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border); overflow-wrap: anywhere; }
+    .chat-msg.chat-note { align-self: center; border: 0; padding: 0; }
+    .chat-user { align-self: flex-end; background: color-mix(in srgb, var(--accent) 14%, var(--chrome)); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+    .chat-claude { align-self: flex-start; background: var(--chrome); }
+    .chat-who { font-size: 11px; font-weight: 600; letter-spacing: .03em; text-transform: uppercase; color: var(--dim); margin-bottom: 2px; }
+    .chat-text, .chat-p { white-space: pre-wrap; margin: 0 0 8px; }
+    .chat-body > :last-child { margin-bottom: 0; }
+    .chat-h { font-weight: 600; margin: 10px 0 4px; }
+    .chat-h1 { font-size: 1.25em; } .chat-h2 { font-size: 1.12em; }
+    .chat-code { font-family: var(--font-mono); font-size: .92em; background: var(--panel); border: 1px solid var(--border); border-radius: 3px; padding: 0 4px; }
+    .chat-inline { white-space: normal; }
+    .chat-code { overflow-wrap: anywhere; }
+    .chat-copy-inline { white-space: nowrap; }
+    .chat-codeblock { margin: 6px 0 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); overflow: hidden; }
+    .chat-codebar { display: flex; justify-content: space-between; align-items: center; padding: 3px 8px; border-bottom: 1px solid var(--border); font-size: 11px; color: var(--dim); }
+    .chat-pre { margin: 0; padding: 8px 10px; overflow-x: auto; font-family: var(--font-mono); font-size: 13px; line-height: 1.45; white-space: pre; }
+    .chat-pre code { font-family: inherit; }
+    .chat-quotebox, .chat-draft { position: relative; margin: 6px 0 10px; padding-right: 64px; }
+    .chat-draft { border-left: 3px solid var(--accent); padding-left: 10px; }
+    .chat-quote { margin: 0; padding-left: 10px; border-left: 3px solid var(--border); color: var(--dim); }
+    .chat-quotebox > .chat-copy, .chat-draft > .chat-copy { position: absolute; top: 0; right: 0; }
+    .chat-list { margin: 0 0 8px; padding-left: 22px; }
+    .chat-table { border-collapse: collapse; margin: 6px 0 10px; font-size: 13px; }
+    .chat-table th, .chat-table td { border: 1px solid var(--border); padding: 3px 8px; text-align: left; }
+    .chat-link { color: var(--accent); cursor: pointer; text-decoration: underline; }
+    .chat-actions { margin-top: 6px; display: flex; justify-content: flex-end; }
+    .chat-copy {
+      cursor: pointer; background: transparent; color: var(--dim); border: 1px solid var(--border); border-radius: 4px; font: inherit; font-size: 11px; line-height: 1.3; padding: 1px 7px;
+    }
+    .chat-copy:hover, .chat-copy:focus-visible { color: var(--text); border-color: var(--accent); }
+    .chat-copy-ok { color: var(--accent); border-color: var(--accent); }
+    .chat-copy-inline { margin-left: 4px; padding: 0 5px; font-size: 10px; vertical-align: baseline; }
+    #chat-working { flex: 0 0 auto; padding: 0 14px 6px; font-size: 12px; color: var(--dim); }
+    #chat-form { flex: 0 0 auto; display: flex; gap: 8px; align-items: flex-end; padding: 8px 12px 10px; border-top: 1px solid var(--border); background: var(--chrome); }
+    #chat-input {
+      flex: 1 1 auto; min-width: 0; box-sizing: border-box; resize: none; min-height: 36px; max-height: 40vh; padding: 7px 10px; border-radius: 6px;
+      border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit;
+    }
+    #chat-input:focus { outline: none; border-color: var(--accent); }
+    #chat-send { cursor: pointer; padding: 7px 14px; border-radius: 6px; border: 1px solid var(--accent); background: var(--accent); color: var(--bg); font: inherit; }
+    #chat-flip {
+      position: absolute; top: 6px; left: 10px; right: 10px; z-index: 17; padding: 5px 10px; border-radius: 5px; font-size: 12px; line-height: 1.4; color: var(--text);
+      background: color-mix(in srgb, var(--accent) 16%, var(--chrome)); border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--border));
+    }
+    #chat-btn[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
+
     /* The terminal bar (#49 last prompt + #52 bedtime, with #47's occupancy banner folded in as a chip;
        documentation/DESIGN_TERMINAL_BAR.md): ONE row over the terminal, the prompt on the left once it has scrolled
        away, the status chips on the right. Absent when there is nothing to say. It never animates (movement means
@@ -982,7 +1043,25 @@
     }
     .agent .agent-where:hover { text-decoration: underline; }
     .agent .agent-where-plus { margin-left: 4px; color: var(--dim); }
-
+    /* #205: another session's agent working in this lane: a card after this session's own, with the occupancy edge's colour */
+    .agent-visitor {
+      display: flex; align-items: center; gap: 9px; padding: 6px; border-radius: 6px; margin-bottom: 4px;
+      border-left: 3px solid var(--agent);
+      background: color-mix(in srgb, var(--agent) 8%, transparent);
+    }
+    .agent-visitor .agent-visitor-face {
+      width: var(--face, 34px); height: var(--face, 34px); flex: 0 0 var(--face, 34px); border-radius: 7px;
+      display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700; letter-spacing: .04em;
+      color: var(--agent); border: 1px dashed color-mix(in srgb, var(--agent) 60%, var(--border));
+    }
+    .agent-visitor .meta { min-width: 0; flex: 1 1 0; }
+    .agent-visitor .name { font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .agent-visitor .state { font-size: 10px; color: var(--dim); }
+    .agent-visitor .agent-visitor-jump {
+      display: block; margin-top: 2px; padding: 0; border: 0; background: none; cursor: pointer;
+      font: inherit; font-size: 10px; text-align: left; color: var(--agent);
+    }
+    .agent-visitor .agent-visitor-jump:hover { text-decoration: underline; }
     #diag {
       width: 340px; flex: 0 0 340px;
       background: var(--chrome);
@@ -1081,7 +1160,7 @@
       #dock.settling > .dgroup, #dock.settling > .drail, #dock.settling > .dgutter { transition: none; }
     }
     #dock-announce, #quota-announce { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
-    /* A folded cell: a rail of its modules' line icons with their names, the icon over the name beside the terminal (52 px wide) and in front of it above or below (34 tall). The icon is currentColor: dim at rest, bright on hover, the accent on the open tab. */
+    /* A folded cell: a rail of its modules' line icons with their names, the icon over the name beside the terminal (52 px wide) and in front of it above or below (34 tall). The icon is currentColor: dim at rest, bright on hover (the click affordance, as a hover opens nothing), the accent on the open tab. */
     .drail { position: absolute; box-sizing: border-box; overflow: hidden; display: flex; background: var(--chrome); -webkit-app-region: no-drag; }
     .drail[data-dir="v"] { flex-direction: column; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
     .drail[data-dir="h"] { flex-direction: row; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
@@ -1105,6 +1184,10 @@
     /* 16 px of icon with the 24 px design's 1 px line would be 0.67 px: the weight scales up so it still reads as 1 px. */
     .drail[data-dir="h"] .rail-icon { width: 16px; height: 16px; stroke-width: 1.5; }
     .drail button:hover { color: var(--text); }
+    /* Chrome grammar: a hairline between the Work, Repo and Me groups (app/rail-groups.js). 1 px + 5 px each side = RAIL_SEP_PX. */
+    .drail .rail-sep { flex: none; background: var(--border); }
+    .drail[data-dir="v"] .rail-sep { height: 1px; margin: 5px 10px; }
+    .drail[data-dir="h"] .rail-sep { width: 1px; margin: 8px 5px; }
     /* Dragging a tab: every zone of the cell under the pointer is lit, the one under it filled. */
     #dock-overlay { position: absolute; inset: 0; z-index: 40; pointer-events: none; }
     #dock-overlay .dz {
@@ -1112,6 +1195,8 @@
       border: 1.5px dashed var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent);
     }
     #dock-overlay .dz.hot { border-style: solid; background: color-mix(in srgb, var(--accent) 40%, transparent); }
+    /* A place in the dock's rail (BACKLOG #109): a thin solid line across the rail at the gap the tab drops into. */
+    #dock-overlay .dz.line { border: 0; border-radius: 1px; background: var(--accent); }
     #dock-ghost {
       position: fixed; z-index: 70; pointer-events: none; padding: 5px 9px; font-size: 11px; white-space: nowrap;
       background: var(--panel); color: var(--text); border: 1px solid var(--accent); border-radius: 3px;
@@ -1205,7 +1290,7 @@
     .zone[data-shape="wide"] .panel.on > #agents,
     .zone[data-shape="wide"] .panel.on > #vault-list,
     .zone[data-shape="wide"] .panel.on > #bugvault-list,
-    .zone[data-shape="wide"] .panel.on > #model-list,
+    .zone[data-shape="wide"] .panel.on > #model-catalogue,
     .zone[data-shape="wide"] .panel.on > #files-tree,
     .zone[data-shape="wide"] .panel.on > #projects-list,
     /* the Git dial takes the whole wide zone, so its drawer can sit beside it (#46) */
@@ -1400,6 +1485,8 @@
     /* BACKLOG #80 / #55: speech bubbles. A joke over the card, never a status: italic, in quotes, clicks pass through. */
     #bubbles-toggle { cursor: pointer; }
     #bubbles-toggle.off { opacity: .45; }
+    #cue-sound-toggle { cursor: pointer; }
+    #cue-sound-toggle.off { opacity: .45; }
     .agent-bubble {
       position: absolute; bottom: 4px; right: 8px; z-index: 5; max-width: 72%; pointer-events: none;
       padding: 2px 9px; border-radius: 11px; font-size: 11px; font-style: italic; line-height: 1.35;
@@ -1419,8 +1506,6 @@
     }
     #roster-show-hidden[hidden] { display: none; }
     #roster-show-hidden:hover { color: var(--accent); }
-    .agent .agent-count { font-size: 10px; font-weight: 700; color: var(--accent);
-      opacity: .85; margin-left: 4px; }
 
     /* The tool belt (BACKLOG #17; app/loadout-display.js): what an agent carries
        into its NEXT spawn. Every control is a <button>. */
@@ -1449,7 +1534,7 @@
 
     /* --- model browser ---------------------------------------------------- */
     #models-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
-    #council h3, #procs h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+    #council h3, #council-proposed h3, #procs h3 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
       color: var(--dim); margin: 0 0 4px; font-weight: 600; }
     #seat-list { display: flex; flex-direction: column; gap: 3px; }
     .seat { display: flex; align-items: center; gap: 6px; padding: 4px 6px;
@@ -1464,6 +1549,44 @@
     #seat-warnings { margin-top: 4px; display: flex; flex-direction: column; gap: 3px; }
     .seat-warn { font-size: 10px; line-height: 1.35; color: var(--accent);
       border-left: 2px solid var(--accent); padding-left: 6px; opacity: .9; }
+    /* #225 part 2 (option A): the real council, its ask box and its saved runs. */
+    #council-month { font-size: 10px; color: var(--dim); }
+    #council-seats { display: flex; flex-direction: column; gap: 3px; }
+    #council-ask { display: flex; flex-direction: column; gap: 4px; margin-top: 6px; }
+    #council-prompt { width: 100%; box-sizing: border-box; min-height: 48px; resize: vertical; background: var(--panel);
+      color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 4px 6px; font: inherit; font-size: 11px; }
+    #council-ask .row { display: flex; align-items: center; gap: 6px; }
+    #council-send { font-size: 11px; }
+    #council-worst { font-size: 10px; color: var(--dim); }
+    #council-status { font-size: 10px; color: var(--dim); }
+    #council-status.bad { color: var(--bad); }
+    #council-runs { display: flex; flex-direction: column; gap: 3px; }
+    .c-run { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; }
+    .c-run > summary { display: flex; align-items: center; gap: 6px; padding: 4px 6px; cursor: pointer; list-style: none; }
+    .c-run > summary::-webkit-details-marker { display: none; }
+    .c-run[open] > summary { border-bottom: 1px solid var(--border); }
+    .c-run > :not(summary) { margin: 4px 6px; }
+    .c-dots { display: inline-flex; gap: 2px; }
+    .c-dot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }
+    .c-dot.ok { background: var(--ok); }
+    .c-dot.cut { background: var(--warn); }
+    .c-dot.bad { background: var(--bad); }
+    .c-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .c-when, .c-cost { color: var(--dim); font-size: 10px; white-space: nowrap; }
+    .c-cost.unknown { font-style: italic; }
+    .c-prompt { color: var(--dim); font-size: 10px; white-space: pre-wrap; }
+    .c-verdict { white-space: pre-wrap; line-height: 1.4; }
+    .c-seat > summary { display: flex; align-items: center; gap: 6px; cursor: pointer; font-size: 10px; }
+    .c-seat-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .c-pick { color: var(--accent); font-size: 10px; }
+    .c-gist { font-size: 10px; color: var(--dim); margin: 2px 0 2px 13px; }
+    .c-err { font-size: 10px; color: var(--bad); margin-left: 13px; }
+    .c-answer { white-space: pre-wrap; font: inherit; font-size: 10px; max-height: 240px; overflow: auto; margin: 2px 0 4px 13px; }
+    .c-path { font-size: 10px; word-break: break-all; }
+    #model-catalogue > summary { cursor: pointer; font-size: 11px; text-transform: uppercase; letter-spacing: .06em;
+      color: var(--dim); font-weight: 600; margin-bottom: 4px; }
+    #model-catalogue .cat-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+    #council-proposed h3 { margin-top: 2px; }
     #model-controls { display: flex; flex-direction: column; gap: 4px; }
     #model-controls .row { display: flex; gap: 4px; }
     #model-controls select, #model-search { background: var(--panel); color: var(--text);
@@ -1669,6 +1792,41 @@
     .games-cover-note { margin: 0 0 8px; max-width: 36ch; font-size: 12px; color: var(--dim); }
     .games-cover-note:empty { display: none; }
     .games-cover-btn { font: inherit; font-size: 12px; padding: 3px 12px; cursor: pointer; color: var(--text); background: var(--panel); border: 1px solid var(--accent); border-radius: 4px; }
+    /* The Preview panel and the Dev servers chip (BACKLOG #119 A4). Markup from app/preview-display.js. The dev server's page is NOT in this
+       document: it is a native view main lays over #preview-slot (app/preview-views.js), so the slot takes all the room it can get. */
+    #preview-body { padding: 0; }
+    #preview-root { flex: 1; min-height: 0; display: flex; flex-direction: column; outline: none; }
+    .zone[data-shape="wide"] .panel.on > #preview-root { flex: 1 1 auto; min-width: 280px; max-width: none; }
+    .pv-head { flex: 0 0 auto; display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; }
+    .pv-row { display: flex; align-items: center; gap: 4px; min-width: 0; }
+    .pv-url, .pv-port { flex: 1; min-width: 0; font: inherit; font-size: 12px; padding: 3px 6px; color: var(--text); background: var(--panel);
+      border: 1px solid var(--border); border-radius: 4px; }
+    .pv-url:focus, .pv-port:focus { outline: none; border-color: var(--accent); }
+    .pv-btn { flex: 0 0 auto; font: inherit; font-size: 12px; padding: 3px 8px; cursor: pointer; color: var(--text); background: var(--panel);
+      border: 1px solid var(--border); border-radius: 4px; }
+    .pv-btn:hover:not(:disabled) { border-color: var(--accent); }
+    .pv-btn:disabled { opacity: .45; cursor: default; }
+    .pv-note { flex: 0 0 auto; margin: 0 8px 4px; font-size: 11px; line-height: 1.4; color: var(--dim); }
+    .pv-note.pv-note-bad { color: var(--bad); }
+    .pv-body { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+    .pv-slot { flex: 1; min-height: 0; }
+    .pv-empty { padding: 8px 12px; font-size: 12px; line-height: 1.5; color: var(--dim); overflow-y: auto; }
+    #tb-devservers { display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+    #tb-devservers[hidden] { display: none; }
+    #tb-devservers.dv-idle { opacity: .6; }
+    #tb-devservers.dv-unknown { border-style: dashed; }
+    #tb-devservers svg { width: 12px; height: 12px; flex: none; }
+    #dv-popover { position: fixed; z-index: 60; box-sizing: border-box; min-width: 240px; max-width: 420px; padding: 8px 10px; background: var(--chrome); color: var(--text);
+      border: 1px solid var(--border); border-radius: 8px; box-shadow: 0 6px 24px rgba(0,0,0,.45); font-size: 11px; }
+    #dv-popover[hidden] { display: none; }
+    .dv-title { font-size: 11px; text-transform: uppercase; letter-spacing: .08em; color: var(--dim); margin-bottom: 6px; }
+    .dv-row { display: flex; align-items: center; gap: 6px; padding: 3px 0; flex-wrap: wrap; }
+    .dv-label { flex: 1 1 auto; min-width: 0; word-break: break-all; }
+    .dv-outside { opacity: .6; }
+    .dv-note { flex: 1 0 100%; font-size: 10.5px; color: var(--dim); }
+    .dv-btn { font: inherit; font-size: 11px; padding: 1px 8px; cursor: pointer; color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 4px; }
+    .dv-btn:hover { border-color: var(--accent); }
+    .dv-none { color: var(--dim); line-height: 1.5; }
     /* The Map panel (BACKLOG #120). Markup from app/map-display.js; colours are the project's tokens, so the accent follows each
        project's look. The canvas fills the stage and is drawn in device pixels (the script sizes it), so it stays crisp. */
     #map-body { padding: 0; }
@@ -1789,8 +1947,11 @@
     .res-lstop-gap { flex: none; width: 36px; }
     .res-footer { font-size: 10px; color: var(--dim); margin-top: 6px; }
     #tb-resources { font-variant-numeric: tabular-nums; border-color: var(--border); }
-    #tb-resources.res-amber { border-color: #e6c34a; color: #e6c34a; }
-    #tb-resources.res-red { border-color: var(--bad); color: var(--bad); }
+    /* Only the NUMBER takes the level's colour (amber from 75 %, red from 90 %); the label stays grey and the chip keeps its border. */
+    #tb-resources .tbr-l { color: var(--dim); }
+    #tb-resources .tbr-sep { color: var(--dim); margin: 0 1px; }
+    #tb-resources .tbr-v.lv-amber { color: var(--warn); }
+    #tb-resources .tbr-v.lv-red { color: var(--bad); }
     #tb-resources.res-dim { opacity: .55; }
     /* The one-hour history (#63 follow-up, design option B): a sparkline after each figure, and a popover with two larger graphs.
        The accent is claude-custom's share, the neutral colour is everything else (the same two colours as the panel's bars). */
@@ -2004,6 +2165,12 @@
     .agent[data-detail="stuck"] .state { color: var(--bad); }
     .agent[data-detail="stuck"] .state-badge { border-color: var(--bad); }
     .agent[data-detail="helper"] .state { color: var(--accent); }
+    /* BACKLOG #155: waiting on background work it launched: amber, red from 30 minutes (the host's bgwaitlate) */
+    .agent[data-detail="bgwait"] .state { color: var(--warn); }
+    .agent[data-detail="bgwait"] .state-badge { border-color: var(--warn); }
+    .agent[data-detail="bgwaitlate"] .state, .agent[data-detail="bgwaitlate"] .wait-note[data-late="true"] { color: var(--bad); }
+    .agent[data-detail="bgwaitlate"] .state-badge { border-color: var(--bad); }
+    .agent .wait-note { font-size: 11px; color: var(--warn); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     @keyframes badge-pulse { 50% { box-shadow: 0 0 0 3px rgba(230,195,74,.35); } }
     @media (prefers-reduced-motion: reduce) { .agent[data-detail="waiting"] .state-badge { animation: none; } }
 
@@ -2183,6 +2350,114 @@
     .xterm-viewport::-webkit-scrollbar-thumb:hover,
     #agents::-webkit-scrollbar-thumb:hover,
     #log::-webkit-scrollbar-thumb:hover { background: var(--dim); background-clip: content-box; }
+
+    /* === Chrome grammar A: instruments (Ricardo's pick, 2026-10-26) ====================================================
+       Every header item is ONE chip shape: icon, value, and a 28 px micro-bar when there is a fill. Warnings are one chip
+       with a count (detail on hover). Loading is a shimmer in a dashed chip, never a sentence. Secondary text is 12 px or
+       more. The fonts are bundled under app/ (SIL OFL, app/THIRD-PARTY-NOTICES-fonts.md): the page's CSP is default-src
+       'self', which already allows them, so no font-src was added. Late in the sheet on purpose: it restyles the rules above. */
+    @font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 400; font-display: swap; src: url("./ibm-plex-sans-latin-400-normal.woff2") format("woff2"); }
+    @font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 500; font-display: swap; src: url("./ibm-plex-sans-latin-500-normal.woff2") format("woff2"); }
+    @font-face { font-family: "IBM Plex Sans"; font-style: normal; font-weight: 600; font-display: swap; src: url("./ibm-plex-sans-latin-600-normal.woff2") format("woff2"); }
+    @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("./jetbrains-mono-latin-400-normal.woff2") format("woff2"); }
+    @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("./jetbrains-mono-latin-500-normal.woff2") format("woff2"); }
+    @font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 600; font-display: swap; src: url("./jetbrains-mono-latin-600-normal.woff2") format("woff2"); }
+
+    .chip, #top-bar > .tb-chip, #usage, #quota, #mode, #status-fields .sf-chip {
+      display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; box-sizing: border-box; height: 24px; padding: 0 7px;
+      border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--text) 4%, var(--chrome));
+      color: var(--text); font-size: 12px; line-height: 1; white-space: nowrap; -webkit-app-region: no-drag;
+    }
+    /* Usage and quota are ONE chip each; their groups and meters are the values inside it, not boxes of their own. */
+    #usage, #quota { flex: 0 .001 auto; min-width: 0; overflow: hidden; gap: 10px; }
+    #usage:empty, #quota:empty, #top-bar > .tb-chip[hidden], .chip[hidden] { display: none; }
+    /* A tighter header row for the chips: they carry more than the bare text did. */
+    header { gap: 6px; padding: 8px 10px; }
+    #usage .grp, #usage .milestone, #quota .meter { align-items: center; }
+    .chip-ic { display: inline-flex; color: var(--dim); }
+    .chip-icon { width: 14px; height: 14px; flex: none; }
+    /* Figures are JetBrains Mono, tabular. */
+    .chip-v, .chip .num, #quota .meter .pct, #usage .val, #status-fields .sf-chip .chip-v, #top-bar > .tb-chip .tbr-n {
+      font-family: var(--font-figures); font-variant-numeric: tabular-nums; font-weight: 500; font-size: 12px; }
+    .chip > .tb-chip { font-weight: 500; font-size: 12px; font-variant-numeric: tabular-nums; }
+    #usage .lbl, #quota .meter .lbl { font-size: 12px; text-transform: none; letter-spacing: 0; opacity: .75; }
+    /* A button inside a chip is the chip's value, not a second box. */
+    .chip > .tb-chip { background: transparent; border: 0; border-radius: 0; padding: 0; height: auto; color: inherit; cursor: pointer; line-height: 1; }
+    .chip > .tb-chip:hover { background: transparent; }
+    .chip:has(> .tb-chip:hover), #top-bar > .tb-chip:hover { border-color: var(--model-accent); }
+    .chip-model, .chip-effort { border-color: var(--model-accent); }
+    .chip-model > .tb-chip, .chip-effort > .tb-chip { color: var(--text); }
+    .chip-ctx { padding: 0 7px; }
+    .chip-ctx .tb-ctx { margin-left: 0; width: 12px; height: 12px; }
+    /* The micro-bar: 28 px wide, whatever the meter is called. */
+    #quota .meter .track, #usage .milestone .track { width: 28px; height: 4px; border: 0; border-radius: 2px; flex: none; }
+    /* Loading is a shimmer in a dashed chip. Only LOADING and PENDING states shimmer; a note is the dashed border and nothing moves. */
+    @keyframes chip-shimmer { from { background-position: -64px 0; } to { background-position: 64px 0; } }
+    #usage.has-note, #quota.is-note { border-style: dashed; }
+    #quota.is-loading, .chip:has(> .tb-chip.pending) {
+      border-style: dashed;
+      background-image: linear-gradient(90deg, transparent, color-mix(in srgb, var(--text) 14%, transparent), transparent);
+      background-size: 64px 100%; background-repeat: no-repeat; animation: chip-shimmer 1.3s linear infinite;
+    }
+    .chip > .tb-chip.pending { animation: none; opacity: .75; }
+    .chip:has(> .tb-chip.notice) { border-style: dashed; }
+    @media (prefers-reduced-motion: reduce) {
+      #quota.is-loading, .chip:has(> .tb-chip.pending) { animation: none; }
+    }
+    /* Warnings: one chip with a count. */
+    .chip-warn { border-color: var(--accent); color: var(--accent); cursor: default; }
+    .chip-warn .chip-ic { color: inherit; }
+    .chip-warn[hidden] { display: none; }
+    .wt-health, .wt-lock { display: none !important; }       /* data for #hdr-warn, never drawn */
+    /* The session chips (lines, time, ctx>200k), cost-free. */
+    #status-fields { display: inline-flex; gap: 6px; margin: 0; color: var(--text); font-size: 12px; overflow: hidden; }
+    #status-fields[hidden] { display: none; }
+    #status-fields .sf-chip .chip-ic { color: var(--dim); }
+    /* Permission mode and the quota meters keep their own contents, in the chip shape. */
+    #mode .nm { font-size: 12px; }
+    #quota .meter .pct, #quota .none, #quota .back-toast { font-size: 12px; }
+    /* The chips carry more than the bare text did, so a narrower window sheds the least decisive part first (measured at 1280, 1600 and
+       1920 by verify/probe-chrome-grammar.js, and at 1200 by verify/probe-header-fit.js). Under 1500 px the usage chip keeps the session
+       figure (the project total is in its hover text) and the quota meters that are not the binding window lose their bars; under
+       1280 px those meters go too. The numbers are all still in the hover text and the Resources panel. */
+    @media (max-width: 1499px) {
+      #usage .grp + .grp { display: none; }
+      #quota .meter:not(.active):not(.back) .track { display: none; }
+    }
+    @media (max-width: 1279px) {
+      #quota .meter:not(.active):not(.back) { display: none; }
+    }
+    /* Compaction, round 2 (Ricardo, 2026-10-27: in a smaller window every icon and part of the header stays visible). As the window
+       narrows the chips COMPACT instead of disappearing; the full detail is each chip's hover title. Only the CLI's session chips
+       (#status-fields) may hide, and the title and folder, which ellipsize. The same widths are in verify/probe-chrome-grammar.js (COMPACT_BELOW is the first step); the
+       window's own floor is 640 px (app/main.js minWidth).
+         step 1, up to 1399 px: no micro-bars, no labels;
+         step 2, up to 1000 px: icon and a short value (the resources chip as `23 · 52 · 8`, the first characters of the model, the skulls without the mode's name);
+         step 3, up to 759 px: tighter chips, and the model is its icon alone. */
+    @media (max-width: 1399px) {
+      #quota .meter .track, #usage .milestone .track, #usage .lbl, #quota .meter .lbl, #usage .milestone .lbl { display: none; }
+      #usage, #quota { gap: 6px; }
+      header .title { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    }
+    /* The resources chip as `23 · 52 · 8` (the labelled text is its title). Ricardo asked for this at 1000 px; the labelled chip is 192 px
+       wide and at 1024 it pushed the usage and quota chips out of the header (probe), so it starts at 1100 px (a design default he confirms). */
+    @media (max-width: 1100px) {
+      #tb-resources .tbr-l, #tb-resources .tbr-pc { display: none; }
+    }
+    @media (max-width: 1000px) {
+      #top-bar > #tb-resources { gap: 2px; }
+      #mode .nm { display: none; }
+      .chip-model > .tb-chip { max-width: 7ch; overflow: hidden; text-overflow: ellipsis; }
+      #quota .meter .pct { max-width: 4.4ch; overflow: hidden; text-overflow: clip; }
+      #usage .grp + .grp, #usage .milestone { display: none; }
+    }
+    @media (max-width: 759px) {
+      header { gap: 4px; padding: 6px 8px; }
+      .chip, #top-bar > .tb-chip, #usage, #quota, #mode { padding: 0 5px; gap: 4px; }
+      #top-bar { gap: 4px; }
+      .chip-model > .tb-chip { display: none; }
+      .hdr-btn { padding-left: 6px; padding-right: 6px; }
+    }
   </style>
 </head>
 <body>
@@ -2240,7 +2515,9 @@
       <span id="wt-lock" class="wt-lock" hidden></span>
       <span class="cwd" id="cwd"></span>
       <span class="spacer"></span>
-      <span id="hp" title="Project HP — click to run the test suite"></span>
+      <!-- Chrome grammar A: every warning is ONE chip with a count; the detail is its hover text (app/chip-model.js warningsChip),
+           never a sentence in the header. #wt-health and #wt-lock above stay as the data the chip is made from, and are never drawn. -->
+      <span id="hdr-warn" class="chip chip-warn" hidden role="img" aria-label="warnings"><span class="chip-ic" data-chip-icon="triangle-alert"></span><span class="chip-v" id="hdr-warn-n"></span></span>
       <!-- FF12: model + effort, the two things that change how the NEXT turn
            behaves. Working directory is FF3 (window title); spend/quota are
            status, not controls, and stay in #usage/#quota below. -->
@@ -2248,9 +2525,11 @@
         <!-- BACKLOG #63: the machine total (app/resources-display.js chipView) with a one-hour sparkline after each figure
              (app/resources-history-display.js). A click opens the popover with the larger graphs. -->
         <button type="button" id="tb-resources" class="tb-chip" aria-controls="res-popover" aria-expanded="false" title="Machine total and the last hour. Click for the graphs.">CPU —  — / —</button>
-        <button type="button" id="tb-model" class="tb-chip" title="model: —"></button>
-        <button type="button" id="tb-effort" class="tb-chip" title="effort: —"></button>
-        <span id="tb-context" class="tb-ctx ctx-unknown" role="img" aria-label="context: unknown" title="context: unknown"></span>
+        <!-- BACKLOG #119 A4: how many dev servers listen in this worktree's block of ports (app/preview-display.js chipView). A click opens the list. -->
+        <button type="button" id="tb-devservers" class="tb-chip" aria-controls="dv-popover" aria-expanded="false" hidden title="Dev servers in this worktree"></button>
+        <span class="chip chip-model"><span class="chip-ic" data-chip-icon="brain"></span><button type="button" id="tb-model" class="tb-chip" title="model: —"></button></span>
+        <span class="chip chip-effort"><span class="chip-ic" data-chip-icon="zap"></span><button type="button" id="tb-effort" class="tb-chip" title="effort: —"></button></span>
+        <span class="chip chip-ctx"><span id="tb-context" class="tb-ctx ctx-unknown" role="img" aria-label="context: unknown" title="context: unknown"></span></span>
       </span>
       <!-- Layout pass L2 (#27): the CLI's status row, moved here when the Window
            setting says so: cost, lines, time, ctx>200k. -->
@@ -2258,6 +2537,8 @@
       <span id="mode" title="Hazard level — how much runs unsupervised. Shift+Tab cycles."></span>
       <span id="usage" title="Tokens read from Claude Code's own transcripts"></span>
       <span id="quota" title="How much of the Max plan is left, and when it resets"></span>
+      <!-- BACKLOG #157: swaps this tab's terminal for a clean chat (your prompts and Claude's replies, no tool lines); pressed again, the terminal. -->
+      <button type="button" id="chat-btn" class="hdr-btn" aria-pressed="false" title="Hide tool lines (Ctrl+Shift+H)" aria-label="Hide tool lines">💬</button>
       <button type="button" id="layout-btn" class="hdr-btn" title="Layout: where each panel sits">▦</button>
       <button type="button" id="focus-btn" class="hdr-btn" title="Focus: only the terminal (Ctrl+Shift+F)">⛶</button>
       <!-- #42: the two keyboard hints became this one button; it opens the shortcuts sheet (#43), as F1 does. -->
@@ -2272,6 +2553,19 @@
         <!-- fix/terminal-links: where the link under the pointer really goes,
              or that a clicked one wasn't opened. Text only (app/link-click.js). -->
         <div id="link-target" role="status" hidden></div>
+        <!-- BACKLOG #157: the chat view, over the terminal (app/chat-display.js builds the bubbles; model text is never parsed as HTML).
+             #chat-flip is the one-line note over the terminal when the CLI needs you and the chat steps aside. -->
+        <div id="chat-view" role="region" aria-label="Chat view" hidden>
+          <div id="chat-head"><button type="button" id="chat-show-tools" title="Show tool lines (Ctrl+Shift+H)">Show tool lines</button></div>
+          <div id="chat-log" role="log" aria-live="polite"></div>
+          <div id="chat-working" role="status" hidden>Claude is working…</div>
+          <div id="chat-sendnote" role="status" hidden></div>
+          <form id="chat-form" autocomplete="off">
+            <textarea id="chat-input" rows="1" placeholder="Message Claude (Enter sends, Shift+Enter is a new line)" aria-label="Message Claude"></textarea>
+            <button type="submit" id="chat-send">Send</button>
+          </form>
+        </div>
+        <div id="chat-flip" role="status" hidden></div>
         <!-- Extension X1 (PR 1b). Other live claude sessions in this worktree:
              a warning, never a block. Dismissed until the set of sessions changes. -->
         <div id="terminal-banner" role="status" hidden>
@@ -2377,6 +2671,7 @@
             <button type="button" id="roster-search-btn" aria-pressed="false" aria-label="Search the agents in this tab" title="Search the agents in this tab">🔍</button>
             <button type="button" id="images-toggle" aria-label="Show agent images" title="Agent images: reading the setting">🖼</button>
             <button type="button" id="bubbles-toggle" aria-label="Speech bubbles" title="Speech bubbles: reading the setting">💬</button>
+            <button type="button" id="cue-sound-toggle" aria-label="Knock for a held message" aria-pressed="true" title="A held message from another session knocks once. Click to mute.">🔔</button>
           </nav>
           <div id="roster-search-row" hidden>
             <input type="search" id="roster-search" autocomplete="off" spellcheck="false"
@@ -2446,8 +2741,28 @@
         </div>
         <!-- Fog of war. The DARK rows are the point: files nobody has opened. -->
         <div class="panel" data-panel="models" id="models-body">
+          <!-- #225 part 2 (option A): the REAL council (council-mcp's seats.toml), an ask box that types /council into this tab's
+               session, and the /council skill's saved runs. Jiandu itself never calls OpenRouter or spends. -->
           <div id="council">
-            <h3>Council seats <span class="dim" id="seat-count"></span></h3>
+            <div id="council-month"></div>
+            <h3>Council seats <span class="dim" id="council-seat-count"></span></h3>
+            <div id="council-seats"><div class="none">reading the council seats…</div></div>
+            <div id="council-ask">
+              <textarea id="council-prompt" placeholder="Ask the council… (typed into this session as /council)" autocomplete="off"></textarea>
+              <div class="row">
+                <button type="button" id="council-send" disabled>Ask all</button>
+                <span id="council-worst"></span>
+              </div>
+              <div id="council-status" role="status"></div>
+            </div>
+            <h3>Runs · newest first</h3>
+            <div id="council-runs"><div class="none">loading the council runs…</div></div>
+          </div>
+          <details id="model-catalogue">
+          <summary id="model-catalogue-title">OpenRouter catalogue</summary>
+          <div class="cat-body">
+          <div id="council-proposed">
+            <h3>Seats picked here <span class="dim" id="seat-count"></span></h3>
             <div id="seat-list"><div class="none">no seats — the council needs models that fail differently</div></div>
             <div id="seat-warnings"></div>
           </div>
@@ -2471,6 +2786,8 @@
             <button type="button" id="model-refresh" title="force a fresh fetch from OpenRouter">Refresh</button>
           </div>
           <div id="model-list"><div class="none">loading the catalogue…</div></div>
+          </div>
+          </details>
         </div>
         <!-- The Files tab (#45). Module id stays `fog`: saved layouts and the dock tests name it. Drawn by
              app/repo-files-panel.js; every name in the tree is set with textContent. -->
@@ -2511,6 +2828,11 @@
         <div class="panel" data-panel="canvas" id="canvas-body">
           <div id="canvas-root" tabindex="-1"></div>
         </div>
+        <!-- BACKLOG #119 A4: the Preview panel. app/preview-display.js draws its frame; the dev server's page is a native view main lays
+             over #preview-slot (app/preview-views.js), never part of this document. -->
+        <div class="panel" data-panel="preview" id="preview-body">
+          <div id="preview-root" tabindex="-1"></div>
+        </div>
         <!-- BACKLOG #63: the Resources panel. app/resources-display.js draws it from main's payload. -->
         <div class="panel" data-panel="resources" id="resources-body">
           <div id="resources-root" tabindex="-1"><div class="res-note">measuring…</div></div>
@@ -2548,6 +2870,9 @@
   <script src="../node_modules/@xterm/addon-webgl/lib/addon-webgl.js"></script>
   <script src="./side-tabs.js"></script>
   <script src="./rail-icons.js"></script>
+  <script src="./rail-groups.js"></script>
+  <script src="./chip-icons.js"></script>
+  <script src="./chip-model.js"></script>
   <script src="./dock-migrate.js"></script>
   <script src="./dock-effects.js"></script>
   <script src="./dock-tree.js"></script>
@@ -2570,9 +2895,12 @@
   <script src="./bugvault-display.js"></script>
   <script src="./projects-display.js"></script>
   <script src="./style-display.js"></script>
+  <script src="./model-name.js"></script>
   <script src="./agent-card-display.js"></script>
   <script src="./agent-pause-display.js"></script>
   <script src="./agent-state-display.js"></script>
+  <script src="./roster-morph.js"></script>
+  <script src="./peer-cue.js"></script>
   <script src="./portrait-media-display.js"></script>
   <script src="./bg-media-display.js"></script>
   <script src="./fonts-display.js"></script>
@@ -2600,6 +2928,8 @@
   <script src="./map-layout.js"></script>
   <script src="./map-display.js"></script>
   <!-- BACKLOG #63 follow-up: the chip's popover (CPU and memory over the last hour), drawn by app/resources-history-display.js -->
+  <!-- BACKLOG #119 A4: the Dev servers chip's list, drawn by app/preview-display.js menuHtml -->
+  <div id="dv-popover" hidden role="region" aria-label="Dev servers in this worktree"></div>
   <div id="res-popover" hidden role="region" aria-label="CPU, memory and GPU over the last hour"></div>
   <!-- BACKLOG #43: the shortcuts sheet, a centred card over the window below the header (so the header's "?" stays clickable). Rows come
        from app/shortcut-table.js, drawn by app/shortcuts-display.js; app/renderer.js opens and closes it. -->
@@ -2615,6 +2945,7 @@
     </div>
   </div>
   <script src="./canvas-display.js"></script>
+  <script src="./preview-display.js"></script>
   <script src="./resources-display.js"></script>
   <script src="./resources-history-display.js"></script>
   <script src="./top-bar-display.js"></script>
@@ -2624,7 +2955,12 @@
   <script src="./models-favourites.js"></script>
   <script src="./models-refresh.js"></script>
   <script src="./models-catalogue.js"></script>
+  <script src="./council-display.js"></script>
   <script src="./paste-action.js"></script>
+  <script src="./right-click-guard.js"></script>
+  <script src="./chat-blocks.js"></script>
+  <script src="./chat-view-state.js"></script>
+  <script src="./chat-display.js"></script>
   <script src="./worktree-status-display.js"></script>
   <script src="./program-status-display.js"></script>
   <script src="./tab-status.js"></script>
@@ -2649,9 +2985,12 @@
   <script src="./repo-files-panel.js"></script>
   <script src="./repo-linediff.js"></script>
   <script src="./changes-compare.js"></script>
+  <script src="./term-fit.js"></script>
   <script src="./repo-reader.js"></script>
   <script src="./repo-browser.js"></script>
   <script src="./changes-display.js"></script>
+  <script src="./setting-reader.js"></script>
+  <script src="./dock-probe.js"></script>
   <script src="./renderer.js"></script>
 </body>
 </html>

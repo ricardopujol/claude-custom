@@ -73,13 +73,19 @@ const REPO_SCANNING = new Set([
   // which shortcut-table.test.js pins itself.
   'shortcut-table-wiring.test.js',
   'shortcuts-display-script.test.js',   // runs the two files as plain <script>s in a vm (reads their text)
+  'plain-script-exports.test.js',       // #231 R1: right-click-guard, chat-find, paste-action run as plain <script>s in a vm (reads their text)
   'drift-git-process.test.js',    // docs drift (PR #153 Miguel I1): the real git on a throwaway repo and a real child that outlives a timeout; its pure tests (drift-git.test.js) are in the command
   // #55 wiring: renderer.html / renderer.js / host.js source text. It requires nothing from a mutated module.
   'renderer-agent-state-wiring.test.js',
   // #119 A3 Changes panel wiring: renderer.js / renderer.html / repo-browser.js source text. It requires usage-counters only for isValidKey, which
   // usage-counters.test.js pins itself. (changes-service.test.js runs the real git on throwaway repos and requires only host/changes-service.js, which is not mutated.)
   'renderer-changes-wiring.test.js',
+  'bounded-shutdown-process.test.js',   // #121 (PR #217): real children with a blocked event loop and a real watchdog; the pure tests are in bounded-shutdown.test.js, which IS in the command
   'canvas-mcp-process.test.js',    // #125: spawns the MCP server as a real process and names its script; split out of canvas-mcp.test.js so the in-process tests can be mutated
+  'job-guard-process.test.js',     // #127: a real Job Object (real PowerShell, real sleepers, seconds per case); the pure tests are in job-guard.test.js
+  // Vladimir P5: the oracle half reads host.js's registrations as source text; it requires canvas-control / wand-control only for
+  // their type lists, which canvas-wiring and wand-wiring pin themselves. The pure half (control-registry.test.js) IS in the command.
+  'control-registry-oracle.test.js',
 ]);
 
 const testFiles = fs.readdirSync(path.join(ROOT, 'test'))
@@ -360,6 +366,7 @@ test('the real-process tests are skipped by NAME, classified by CONTENT, and the
     'resource-stop-respawn.test.js',  // N1/N2 real supervisor trees
     'resource-sampler.test.js',       // one real CIM sample
     'kill-proven.test.js',            // one real sleeper killed through killProven's PowerShell (PR #130, Dexter #2)
+    'remove-idle-spike.test.js',      // PR #270: every test runs host/remove-idle-spike.ps1 in real PowerShell on a scratch repo
   ];
   // Command files that spawn real processes and are NOT skipped. Every one predates #63 and was accepted by earlier gate
   // runs (node -e children are tens of ms; the two PowerShell ones are one call each). Adding here is a decision, and
@@ -369,7 +376,7 @@ test('the real-process tests are skipped by NAME, classified by CONTENT, and the
     'branch-ledger-days.test.js',  // node -e children for day-boundary clocks
     'summary-slot-kills.test.js',  // one node -e child whose pid is then free
     'proc-start.test.js',          // one real powershell holder (pre-#63)
-    'window-count.test.js',        // the real proc-start exec (pre-#63)
+    // window-count.test.js left this list in PR #268: it runs netstat.exe now (tens of ms, like git), not PowerShell.
     // BACKLOG #94: quota-share and quota-cli joined `mutate`. Each of these starts a plain node child (tens of ms): the CLI itself, or
     // `node -e ""` to get a pid that is really dead for the default pid check.
     'quota-share.test.js',
@@ -386,6 +393,7 @@ test('the real-process tests are skipped by NAME, classified by CONTENT, and the
     'indexing-writer.test.js',
     'indexing-service.test.js',
     'ask-index-hardening.test.js', // BACKLOG #94: `git init` / `git ls-files` on a temp repo (config isolated), a `--version` probe
+    'worktree-facts.test.js',      // PR #270 (Miguel G1): one test runs git on a scratch repo (tens of ms), the rest are fakes
   ]);
 
   const cmd = conf.commandRunner.command;
@@ -480,6 +488,13 @@ test('the eight modules that decide what is killed, deleted or kept running are 
   }
 });
 
+test('the job guard (what a stop ends beyond the tree, #127) is mutated, by its pure tests; its real-process half stays out (PR #235 Miguel I5)', () => {
+  assert.ok(conf.mutate.includes('host/job-guard.js'), 'host/job-guard.js must be in stryker.conf.json\'s mutate');
+  const cmd = conf.commandRunner.command;
+  assert.ok(cmd.includes('test/job-guard.test.js'), 'its pure tests run in the command');
+  assert.ok(!cmd.includes('test/job-guard-process.test.js'), 'the real Job Object test stays out (a Stryker timeout is a kill)');
+});
+
 test('the real-process halves of status-relay, probe-hygiene and settings-writer stay split out of the command (Miguel, PR #142 I1/I2)', () => {
   // A Stryker timeout counts as a KILL, and a hung child is left behind: the tests that run real processes live in <name>-process.test.js,
   // exempt from the command, while the pure tests stay in. Each must exist, still spawn, and stay out; the pure file must not spawn.
@@ -490,5 +505,61 @@ test('the real-process halves of status-relay, probe-hygiene and settings-writer
     assert.ok(!cmd.includes('test/' + name + '-process.test.js'), name + '-process.test.js must NOT be in the command');
     assert.ok(cmd.includes('test/' + name + '.test.js'), name + '.test.js (the pure tests) must be in the command');
     assert.ok(!SPAWN.test(fs.readFileSync(path.join(ROOT, 'test', name + '.test.js'), 'utf8')), name + '.test.js must not spawn real processes');
+  }
+});
+
+test('the pid-retry decision module is mutated, and its tests are in the run (PR #231 Miguel Y3)', () => {
+  // It decides whether a process is ours to kill: a wrong verdict ends somebody's session. Not listing it is silent: no mutant, no number.
+  for (const module of ['host/stop-by-pid.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+  assert.ok(conf.commandRunner.command.split(/\s+/).includes('test/stop-by-pid.test.js'), 'its test file is in the command');
+});
+
+test('the boot-retry decision and chain module is mutated, and its tests are in the run (#217, PR #252 Miguel Y1)', () => {
+  // It decides how long a tab waits for an updating claude.exe: a boundary, a regex, a clock. Not listing it is silent: no mutant, no number.
+  assert.ok(conf.mutate.includes('host/boot-retry.js'), 'host/boot-retry.js is in mutate');
+  assert.ok(conf.commandRunner.command.split(/\s+/).includes('test/boot-retry.test.js'), 'its test file is in the command');
+  // The wiring test reads host/host.js (not mutated) and requires nothing mutated: it stays out of the run.
+  assert.ok(!conf.commandRunner.command.split(/\s+/).includes('test/boot-retry-wiring.test.js'));
+});
+
+test('Jiandu Home\'s card model, record and value checks are mutated, and their tests are in the run (PR #262 Miguel Y1)', () => {
+  // The H7 order, the H2 "left out" rule, the cap and the never-write-over rule: the logic the night audit is for. Not listing them is silent.
+  for (const module of ['app/home-model.js', 'app/home-record.js', 'app/home-values.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+  const cmd = conf.commandRunner.command.split(/\s+/);
+  for (const t of ['test/home-model.test.js', 'test/home-record.test.js']) assert.ok(cmd.includes(t), `${t} is in the command`);
+});
+
+test('Jiandu Home H-PR2: the controller (every act validated) and the size-and-place rules are mutated, with their tests in the run', () => {
+  for (const module of ['app/home-controller.js', 'app/home-bounds.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+  const cmd = conf.commandRunner.command.split(/\s+/);
+  for (const t of ['test/home-controller.test.js', 'test/home-bounds.test.js', 'test/home-launch.test.js']) assert.ok(cmd.includes(t), `${t} is in the command`);
+});
+
+test('the control boundary (control or keystrokes) and the held events are mutated by their pure tests; the oracle stays out (PR #281 Miguel M2)', () => {
+  // host/control-registry.js decides whether a frame is a control or the person's own input. Not listing it is silent: no mutant, no number.
+  for (const module of ['host/control-registry.js', 'host/held-events.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+  const cmd = conf.commandRunner.command.split(/\s+/);
+  for (const t of ['test/control-registry.test.js', 'test/held-events.test.js']) assert.ok(cmd.includes(t), `${t} is in the command`);
+  assert.ok(!cmd.includes('test/control-registry-oracle.test.js'), 'the oracle reads host.js source: it stays out of the run');
+});
+
+test('the pty environment builder is mutated, and its tests are in the run (#74 F2, PR #246 Miguel Y6)', () => {
+  // It decides what every session the host starts inherits (PYTHON_BASIC_REPL, no provider or mod token in a shell tab). Not listing it is silent.
+  for (const module of ['host/pty-env.js']) assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+  assert.ok(conf.commandRunner.command.split(/\s+/).includes('test/pty-env.test.js'), 'its test file is in the command');
+});
+
+test('the modules the 2026-10-18, 10-26 and 11-27 audits found missing are mutated, with their tests in the run (#115, #130, #231)', () => {
+  // Not listing a module is silent: no mutant, no number. heavy-lock, with-heavy-lock, persistent-powershell and control stay out
+  // for now (#115): their tests run real processes or read host.js / renderer.js as text, and control's dry run fails in the sandbox.
+  const cmd = conf.commandRunner.command.split(/\s+/);
+  for (const [module, tests] of [
+    ['host/shared-sampler.js', ['shared-sampler']], ['host/probe-window.js', ['probe-window']], ['host/conpty-choice.js', ['conpty-choice']],
+    ['host/portraits-dir.js', ['portraits-dir']], ['host/osc-guard.js', ['osc-guard']], ['host/parse-gate.js', ['parse-gate']],
+    ['host/program-status.js', ['program-status', 'program-status-host', 'parse-gate']], ['host/program-status-host.js', ['program-status-host']],
+    ['host/pty-stop.js', ['pty-stop']], ['host/models.js', ['models']], ['app/chat-find.js', ['chat-find']],
+  ]) {
+    assert.ok(conf.mutate.includes(module), `${module} is in mutate`);
+    for (const t of tests) assert.ok(cmd.includes(`test/${t}.test.js`), `test/${t}.test.js is in the command`);
   }
 });

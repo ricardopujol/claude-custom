@@ -38,16 +38,25 @@ const porcelain = (entries) => entries.map(([name, branch]) =>
 
 const THREE = [['dev', 'develop'], ['feat-a', 'feat/a'], ['feat-b', 'feat/b']];
 
+/** A spawned host's child process as the shell sees it: a pid, and 'exit' / 'error' events. */
+function childOf(pid) {
+  const child = new (require('node:events').EventEmitter)();
+  child.pid = pid;
+  return child;
+}
+
 /** A shell whose every effect is a recording fake. */
 function harness({ usage, mode = 'tabs', list = porcelain(THREE), running = {}, launchedFrom = null, focused = true, spawnFails = false, marks, occupancy, resources, safety } = {}) {
   const h = {
     listText: list, listFails: false, running: { ...running },   // port -> cwd of a live host
+    pidStops: [], pidWho: [], pidReply: null,
     spawns: [], controls: [], viewsMade: [], viewsGone: [], sent: [], changes: [], focusCalls: 0,
     confirm: true, confirms: [], resolveCalls: [], tokens: 0, failWait: false, spawnRegisters: true, gitInFlight: 0, gitMax: 0,
     // port -> the token file the host that BOUND that port wrote (host.js writes
     // it only on 'listening', PR #75 F2). Unset: a pre-existing host, `tok-<port>`.
     tokenFiles: {},
-    onSpawn: null,      // (spawn) => void, runs before a registering spawn binds
+    identities: {},     // port -> { pid, startedAt } | null: `hosts/<port>.json`, written by the host that bound (#222)
+    onSpawn: null,     // (spawn) => void, runs before a registering spawn binds
     hold: null,         // a promise every choosePort waits on while set
     // PR 3: normPath -> the branch /merged marked; the contract scripts' fakes.
     markers: {}, markerReads: [], opsCalls: [], probeOverride: null,
@@ -107,6 +116,14 @@ function harness({ usage, mode = 'tabs', list = porcelain(THREE), running = {}, 
       choosePort: async (tab) => {
         h.resolveCalls.push(tab.key);
         if (h.hold) await h.hold;
+        if (h.walk) {                                    // a test's walk: mutates state, may name the port, and the answer is `spawn` there
+          let free = base;
+          while (h.running[free] !== undefined) free++;
+          const w = h.walk;
+          h.walk = null;
+          const named = w(free);
+          return { port: named || free, action: 'spawn' };
+        }
         // resolvePort's walk since PR #75 F1: a host of ours ANYWHERE in the
         // range beats the first free port.
         let free = null;
@@ -123,17 +140,25 @@ function harness({ usage, mode = 'tabs', list = porcelain(THREE), running = {}, 
         if (spawnFails) throw new Error('spawn exploded');
         h.spawns.push({ key: tab.key, port, token });
         if (h.onSpawn) h.onSpawn({ key: tab.key, port, token });
+        const child = h.spawnChild ? h.spawnChild() : undefined;     // main.js's spawnHost returns the ChildProcess
         // A registering spawn binds -- unless something else bound the port first.
         if (h.spawnRegisters && h.running[port] === undefined) {
           h.running[port] = tab.cwd;
           h.tokenFiles[port] = token;
         }
+        return child;
       },
-      wait: async () => !h.failWait,
+      wait: async (port) => { if (h.onWait) h.onWait(port); return !h.failWait; },
       tokenFor: fileToken,
       tokenFile: fileToken,
+      boundBy: (port) => {
+        const v = h.identities[port];
+        return typeof v === 'function' ? v() : (v === undefined ? null : v);     // a function = a reader that changes between polls (or throws)
+      },
       newToken: () => `fresh-${++h.tokens}`,
       control: async (c) => { h.controls.push(c); return h.controlReply ? h.controlReply(c) : { ok: true, reply: null }; },
+      // #129: the retry by pid. 'killed' | 'gone' end it; anything else (or a throw) means the host is still there.
+      stopByPid: async (port, who) => { h.pidStops.push(port); h.pidWho.push(who); return h.pidReply ? h.pidReply(port) : 'killed'; },
       identity: () => null,
       readToken: () => null,
     },
@@ -226,13 +251,13 @@ test('observeWorktrees: no text is NO observation; markers are read with the bra
 });
 
 test('sanitizeStatus keeps eight fields and never invents a value', () => {
-  assert.deepStrictEqual(sanitizeStatus(null), { working: false, needsInput: false, finished: false, lock: null, health: null, turn: null, night: false, summary: null, summaryNote: null, program: null });
+  assert.deepStrictEqual(sanitizeStatus(null), { working: false, needsInput: false, finished: false, messages: 0, lock: null, health: null, turn: null, night: false, summary: null, summaryNote: null, program: null });
   assert.deepStrictEqual(
     sanitizeStatus({ working: 'yes', needsInput: 1, finished: 'true', lock: '', health: '', turn: 'busy', night: 'yes', extra: 1 }),
-    { working: false, needsInput: false, finished: false, lock: null, health: null, turn: null, night: false, summary: null, summaryNote: null, program: null });
+    { working: false, needsInput: false, finished: false, messages: 0, lock: null, health: null, turn: null, night: false, summary: null, summaryNote: null, program: null });
   assert.deepStrictEqual(
-    sanitizeStatus({ working: true, needsInput: true, finished: true, lock: 'blocked', health: '↓3', turn: 'prompt', night: true }),
-    { working: true, needsInput: true, finished: true, lock: 'blocked', health: '↓3', turn: 'prompt', night: true, summary: null, summaryNote: null, program: null });
+    sanitizeStatus({ working: true, needsInput: true, finished: true, messages: 3, lock: 'blocked', health: '↓3', turn: 'prompt', night: true }),
+    { working: true, needsInput: true, finished: true, messages: 3, lock: 'blocked', health: '↓3', turn: 'prompt', night: true, summary: null, summaryNote: null, program: null });
 });
 
 // Backlog #39: a renderer may say its summary, cut down to the known fields; garbage is none.
@@ -361,7 +386,9 @@ test('launching from a sibling selects THAT tab (criterion 8 / launcher)', async
   await flush();
   assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-b'));
   assert.ok(h.shell.tabByKey(key('feat-b')).started, 'the selected tab starts');
-  assert.ok(!h.shell.tabByKey(key('dev')).started, 'dev does not, when it is not selected');
+  // BACKLOG #166 / P10: develop is in the launch set, so it follows the lane the window was opened from (it is not the selected tab).
+  assert.ok(h.shell.tabByKey(key('dev')).started, 'dev follows in the launch set, though it is not selected');
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-b'), 'and the selection stays where the window was opened');
 });
 
 // --- the poller: W3 ----------------------------------------------------------
@@ -397,8 +424,9 @@ test('the selected tab going away moves the selection to a neighbour, never to n
   h.listText = porcelain([THREE[0], THREE[2]]);
   await h.shell.poll();
   await flush();
-  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-b'));
-  assert.ok(h.shell.tabByKey(key('feat-b')).started, 'and the neighbour starts');
+  // 1B (BACKLOG #139): the neighbour is a tab you can see. feat-b has no session, so it is a Lanes row and is not started for you.
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('dev'));
+  assert.ok(!h.shell.tabByKey(key('feat-b')).started, 'feat-b stays a menu row');
 });
 
 test('a git failure is NO observation: every tab stays, and the notice says why', async () => {
@@ -435,11 +463,11 @@ test('only one poll runs at a time: a tick that finds one running does nothing',
 
 // --- hand close: criterion 5 -------------------------------------------------
 
-test('hand close: confirm, then stop + close; the tab stays closed while git lists it, and dev cannot', async () => {
+test('hand close: confirm, then stop + close; the tab stays closed while git lists it', async () => {
   const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
   await h.shell.open();
   await flush();
-  assert.strictEqual((await h.shell.closeTab(key('dev'))).ok, false, 'dev has no close (criterion 6)');
+  // (criterion 6, "dev has no close", was replaced by BACKLOG #160: test/tab-shell-develop.test.js)
   h.confirm = false;
   assert.strictEqual((await h.shell.closeTab(key('feat-a'))).cancelled, true);
   assert.deepStrictEqual(h.controls, []);
@@ -455,6 +483,17 @@ test('hand close: confirm, then stop + close; the tab stays closed while git lis
 
 test('closing the selected tab selects a neighbour', async () => {
   const h = harness();
+  await h.shell.open();
+  await flush();
+  await h.shell.select(key('feat-a'));
+  await h.shell.closeTab(key('feat-a'));
+  // 1B (BACKLOG #139): the next tab you can see, not the next lane in the list (feat-b has no session: it is a Lanes row).
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('dev'));
+  assert.ok(!h.shell.tabByKey(key('feat-b')).started);
+});
+
+test('closing the selected tab selects its right-hand neighbour when that one has a tab', async () => {
+  const h = harness({ running: { 7701: wt('feat-b') } });
   await h.shell.open();
   await flush();
   await h.shell.select(key('feat-a'));
@@ -536,8 +575,12 @@ test('R2-2: third Retry -- the FIRST host wins the bind while a new one is spawn
   h.spawnRegisters = true;
   // H2 is spawned, but H1 binds first; H2 loses and writes nothing.
   h.onSpawn = (s) => {
-    if (s.token !== first.token) { h.running[s.port] = wt('feat-a'); h.tokenFiles[s.port] = first.token; }
+    if (s.token !== first.token) {
+      h.running[s.port] = wt('feat-a'); h.tokenFiles[s.port] = first.token;
+      h.identities[s.port] = { pid: 999, startedAt: h.clock };     // H1 wrote it: another pid than our child's
+    }
   };
+  h.spawnChild = () => childOf(4242);
   await h.shell.select(key('feat-a'));
   const tab = h.shell.tabByKey(key('feat-a'));
   assert.strictEqual(tab.started, true);
@@ -551,11 +594,189 @@ test('R2-2: our own spawn answers before its token file is written: present the 
   await flush();
   // It binds, but 'listening' hasn't written the file yet (`null` = unreadable).
   h.spawnRegisters = false;
+  h.spawnChild = () => childOf(4242);                      // a real spawn always has a pid: this runs the proof path
   h.onSpawn = (s) => { h.running[s.port] = wt('feat-a'); h.tokenFiles[s.port] = null; };
   await h.shell.select(key('feat-a'));
   const tab = h.shell.tabByKey(key('feat-a'));
   assert.strictEqual(tab.started, true);
   assert.strictEqual(tab.token, h.spawns[h.spawns.length - 1].token);
+});
+
+test('R2-2 (legacy path): a spawn that returns no child cannot be proven, so the token file is used and the log says so', async () => {
+  const h = harness();
+  await h.shell.open();
+  await flush();
+  h.spawnRegisters = false;
+  h.onSpawn = (s) => { h.running[s.port] = wt('feat-a'); h.tokenFiles[s.port] = 'T-file'; };
+  await h.shell.select(key('feat-a'));
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).token, 'T-file');
+  assert.ok(h.logs.some((a) => /no spawn pid or no hosts\.boundBy/.test(String(a[0]))), 'the silent fallback is logged');
+});
+
+test('#222: our own spawn answers while hosts/<port>.token still holds the PREVIOUS host\'s token: present the token it was given', async () => {
+  const h = harness();
+  await h.shell.open();
+  await flush();
+  h.spawnRegisters = false;
+  h.spawnChild = () => childOf(4242);
+  h.onSpawn = (s) => {
+    h.running[s.port] = wt('feat-a');
+    h.tokenFiles[s.port] = 'T-previous-host';
+    h.identities[s.port] = { pid: 4242, startedAt: h.clock };       // our child wrote its identity; the token file is still the old one
+  };
+  await h.shell.select(key('feat-a'));
+  const tab = h.shell.tabByKey(key('feat-a'));
+  assert.strictEqual(tab.started, true);
+  assert.strictEqual(tab.token, h.spawns[h.spawns.length - 1].token, 'the view must present the token its own host was spawned with');
+});
+
+test('#222: the identity file is not written yet (the host is still in its gap): keep our own token, and say so', async () => {
+  const h = harness();
+  await h.shell.open();
+  await flush();
+  h.spawnRegisters = false;
+  h.spawnChild = () => childOf(4242);
+  h.onSpawn = (s) => { h.running[s.port] = wt('feat-a'); h.tokenFiles[s.port] = 'T-previous-host'; };
+  await h.shell.select(key('feat-a'));
+  const tab = h.shell.tabByKey(key('feat-a'));
+  assert.strictEqual(tab.started, true);
+  assert.strictEqual(tab.token, h.spawns[h.spawns.length - 1].token);
+  assert.ok(h.logs.some((a) => /no host identity proved/.test(String(a[0]))), 'the fallback is logged');
+});
+
+// A spawn the tests drive by hand: the port answers at once, the file holds the previous host's token, and `identity` decides what boundBy says.
+async function ownSpawnAnswers(h, { identity, file = 'T-previous-host', pid = 4242 } = {}) {
+  await h.shell.open();
+  await flush();
+  h.spawnRegisters = false;
+  h.spawnChild = () => childOf(pid);
+  h.onSpawn = (s) => {
+    h.running[s.port] = wt('feat-a');
+    h.tokenFiles[s.port] = file;
+    if (identity !== undefined) h.identities[s.port] = identity;
+  };
+  await h.shell.select(key('feat-a'));
+  return h.shell.tabByKey(key('feat-a'));
+}
+const lastSpawnToken = (h) => h.spawns[h.spawns.length - 1].token;
+
+test('#222: an identity older than the spawn (a live leftover of another pid) proves nothing: our token stands', async () => {
+  const h = harness();
+  const tab = await ownSpawnAnswers(h, { identity: { pid: 999, startedAt: h.clock - 60000 } });
+  assert.strictEqual(tab.token, lastSpawnToken(h));
+});
+
+test('#222 (Dexter 3): our own pid in an identity OLDER than the spawn is a reused pid, not proof: it does not return at once', async () => {
+  const h = harness();
+  const tab = await ownSpawnAnswers(h, { identity: { pid: 4242, startedAt: h.clock - 60000 } });
+  // the reused pid is not enough to return at once: nothing fresh arrives, so it waits out the bound and keeps our token
+  assert.strictEqual(tab.token, lastSpawnToken(h));
+  assert.ok(h.logs.some((a) => /no host identity proved/.test(String(a[0]))), 'it polled for a fresh identity and found none');
+});
+
+test('#222 (Dexter 3): a FUTURE-dated identity of another pid (a clock that stepped back) is not proof either', async () => {
+  const h = harness();
+  const tab = await ownSpawnAnswers(h, { identity: { pid: 999, startedAt: h.clock + 3_600_000 } });
+  assert.strictEqual(tab.token, lastSpawnToken(h));
+});
+
+test('#222 (Dexter 1): the stamp is taken BEFORE the port walk: a winner that wrote its identity during the walk is the winner', async () => {
+  const h = harness();
+  await h.shell.open();
+  await flush();
+  h.spawnRegisters = false;
+  h.walk = (free) => {                                   // the walk probed `free`, then the winner bound and published, then the walk returned `spawn`
+    h.running[free] = wt('feat-a'); h.tokenFiles[free] = 'T-winner';
+    h.identities[free] = { pid: 999, startedAt: h.clock + 10 };
+    h.clock += 120;
+  };
+  h.spawnChild = () => childOf(4242);
+  await h.shell.select(key('feat-a'));
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).token, 'T-winner');
+});
+
+test('#222 (Dexter 1): our child exits (EADDRINUSE) with no identity written by the winner: another host holds the port, take its file', async () => {
+  const h = harness();
+  let child;
+  h.spawnChild = () => { child = childOf(4242); return child; };
+  await h.shell.open();
+  await flush();
+  h.spawnRegisters = false;
+  h.onSpawn = (s) => { h.running[s.port] = wt('feat-a'); h.tokenFiles[s.port] = 'T-winner'; };
+  h.onWait = () => child.emit('exit', 1);                // the child dies on EADDRINUSE while the window waits for the port
+  await h.shell.select(key('feat-a'));
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).token, 'T-winner');
+});
+
+test('#222 (Dexter 6a): the identity appears on the 4th read: the loop waits for it (100 ms each) and then trusts it', async () => {
+  const h = harness();
+  let reads = 0;
+  const tab = await ownSpawnAnswers(h, { identity: () => (++reads < 4 ? null : { pid: 4242, startedAt: h.clock }) });
+  assert.strictEqual(tab.token, lastSpawnToken(h));
+  assert.strictEqual(reads, 4);
+  assert.deepStrictEqual(h.slept.filter((ms) => ms === 100), [100, 100, 100]);
+});
+
+test('#222 (Dexter 6a): the same late identity names ANOTHER host: its token file is taken', async () => {
+  const h = harness();
+  let reads = 0;
+  const tab = await ownSpawnAnswers(h, { file: 'T-winner', identity: () => (++reads < 3 ? null : { pid: 999, startedAt: h.clock }) });
+  assert.strictEqual(tab.token, 'T-winner');
+});
+
+test('#222 (Dexter 6a): boundBy throwing is read as "not proven yet", never a failed start', async () => {
+  const h = harness();
+  let reads = 0;
+  const tab = await ownSpawnAnswers(h, { identity: () => { if (++reads < 3) throw new Error('EBUSY'); return { pid: 4242, startedAt: h.clock }; } });
+  assert.strictEqual(tab.started, true);
+  assert.strictEqual(tab.token, lastSpawnToken(h));
+});
+
+test('#222 (Dexter 6a): another host won but its token file reads null: our own token, not a crash', async () => {
+  const h = harness();
+  const tab = await ownSpawnAnswers(h, { file: null, identity: { pid: 999, startedAt: h.clock } });
+  assert.strictEqual(tab.started, true);
+  assert.strictEqual(tab.token, lastSpawnToken(h));
+});
+
+test('#222 (Dexter 2): Retry after a timed-out spawn, the host binds in its gap while the file is the PREVIOUS host\'s: present the token the pending host was given', async () => {
+  const h = harness();
+  h.spawnRegisters = false;
+  h.spawnChild = () => childOf(4242);
+  await h.shell.open();
+  await flush();
+  h.failWait = true;
+  await h.shell.select(key('feat-a'));                   // H1 spawned, the wait fails: pending
+  const first = h.spawns[h.spawns.length - 1];
+  h.failWait = false;
+  h.running[first.port] = wt('feat-a');                  // H1 binds; the file is still the previous host's
+  h.tokenFiles[first.port] = 'T-previous-host';
+  h.identities[first.port] = { pid: 4242, startedAt: h.clock };
+  await h.shell.select(key('feat-a'));
+  const tab = h.shell.tabByKey(key('feat-a'));
+  assert.strictEqual(tab.started, true);
+  assert.strictEqual(tab.token, first.token);
+});
+
+test('#222 (Dexter 2): the pending host\'s wait itself is re-run (spawn branch of Retry): same proof, same token', async () => {
+  const h = harness();
+  h.spawnRegisters = false;
+  h.spawnChild = () => childOf(4242);
+  await h.shell.open();
+  await flush();
+  h.failWait = true;
+  await h.shell.select(key('feat-a'));
+  const first = h.spawns[h.spawns.length - 1];
+  h.failWait = false;
+  h.walk = () => {                                       // the walk does not see H1 yet, so it says spawn; H1 binds before the pending wait answers
+    h.running[first.port] = wt('feat-a'); h.tokenFiles[first.port] = 'T-previous-host';
+    h.identities[first.port] = { pid: 4242, startedAt: h.clock };
+    return first.port;
+  };
+  const before = h.spawns.length;
+  await h.shell.select(key('feat-a'));
+  assert.strictEqual(h.spawns.length, before, 'the pending branch spawns nothing');
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).token, first.token);
 });
 
 test('F2: Retry while the first host is STILL not listening waits for it instead of spawning a second', async () => {
@@ -636,28 +857,96 @@ test('F3: closing a tab that is still attaching stops the session it ends up pre
     [{ port: 7702, token: 'tok-7702', msg: { type: 'stop' } }], 'the attached session was stopped');
 });
 
-test('F3: a stop that is refused still closes the tab, and the strip notice names the branch and the error', async () => {
+test('F3: a stop that is refused and cannot be ended by pid keeps the tab, and the strip notice names the branch and the error (#129)', async () => {
   const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
   await h.shell.open();
   await flush();
-  h.controlReply = () => ({ ok: false, error: 'handshake refused (HTTP 403)' });
+  h.controlReply = () => ({ ok: false, error: 'closed before reply' });
+  h.pidReply = () => 'failed';
   const r = await h.shell.closeTab(key('feat-a'));
-  assert.strictEqual(r.ok, true);
-  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null, 'the tab is closed either way');
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.kept, true);
+  assert.strictEqual(r.stopError, 'closed before reply');
+  assert.ok(h.shell.tabByKey(key('feat-a')), 'the tab is NOT dropped: its host may still be running');
+  assert.deepStrictEqual(h.pidStops, [7701], 'the stop was retried once, by pid');
   const notice = h.shell.snapshot().closeNotice;
-  assert.strictEqual(notice, "Couldn't end the session in feat/a: handshake refused (HTTP 403). It may still be running.");
-  // ...and it is cleared by the next selection rather than sitting there forever.
+  assert.strictEqual(notice, "Couldn't end the session in feat/a: closed before reply. It may still be running.");
+  // The notice is cleared by the next selection; the Stop offer on the kept tab is not.
   await h.shell.select(key('dev'));
   assert.strictEqual(h.shell.snapshot().closeNotice, null);
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-a'));
 });
 
-test('F3: a stop that throws is reported the same way', async () => {
+test('F3: a stop that throws is reported the same way, and keeps the tab', async () => {
   const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
   await h.shell.open();
   await flush();
   h.controlReply = () => { throw new Error('socket gone'); };
+  h.pidReply = () => { throw new Error('powershell gone'); };
   await h.shell.closeTab(key('feat-a'));
   assert.match(h.shell.snapshot().closeNotice, /feat\/a: socket gone\. It may still be running\./);
+  assert.ok(h.shell.tabByKey(key('feat-a')));
+});
+
+test('#129: a refused stop that the pid retry ends closes the tab with no notice', async () => {
+  for (const outcome of ['killed', 'gone']) {
+    const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+    await h.shell.open();
+    await flush();
+    h.controlReply = () => ({ ok: false, error: 'no answer' });
+    h.pidReply = () => outcome;
+    const r = await h.shell.closeTab(key('feat-a'));
+    assert.strictEqual(r.ok, true, outcome);
+    assert.strictEqual(h.shell.tabByKey(key('feat-a')), null, outcome);
+    assert.deepStrictEqual(h.pidStops, [7701], outcome);
+    assert.strictEqual(h.shell.snapshot().closeNotice, null, outcome);
+    assert.strictEqual(h.shell.snapshot().closeStuck, null, outcome);
+  }
+});
+
+test('#129: a kept tab is not offered back by Reopen, and Stop on it ends it without asking again', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = () => ({ ok: false, error: 'no answer' });
+  h.pidReply = () => 'failed';
+  await h.shell.closeTab(key('feat-a'));
+  assert.deepStrictEqual(h.shell.plusMenu().reopen, [], 'it never closed, so there is nothing to reopen');
+  assert.strictEqual(h.confirms.length, 1);
+  // Stop: the host answers this time.
+  h.controlReply = null;
+  const r = await h.shell.closeTab(key('feat-a'), { stop: true });     // the strip's Stop button
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(h.confirms.length, 1, 'the question was answered the first time');
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  assert.strictEqual(h.shell.snapshot().closeStuck, null);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null, 'the "may still be running" line goes with the tab it was about (found by verify/probe-tab-close-kept.js)');
+});
+
+test('#129: Stop that fails again leaves the tab kept, with the offer still up', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = () => ({ ok: false, error: 'no answer' });
+  h.pidReply = () => 'failed';
+  await h.shell.closeTab(key('feat-a'));
+  const again = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(again.ok, false);
+  assert.ok(h.shell.tabByKey(key('feat-a')));
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-a'));
+  assert.deepStrictEqual(h.pidStops, [7701, 7701]);
+});
+
+test('#129: a kept tab is not written as closed in the layout file', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = () => ({ ok: false, error: 'no answer' });
+  h.pidReply = () => 'failed';
+  const before = h.shell.snapshot().lanes;
+  await h.shell.closeTab(key('feat-a'));
+  assert.deepStrictEqual(h.shell.snapshot().lanes, before, 'the lane is where it was');
+  assert.ok(h.shell.snapshot().strip.some(e => e.key === key('feat-a')), 'still on the strip');
 });
 
 test('F3: a clean stop leaves no notice', async () => {
@@ -698,9 +987,13 @@ test('R2-3: closing a tab whose spawned host never answered twice says it may st
   h.failWait = true;
   await h.shell.select(key('feat-a'));
   await h.shell.select(key('feat-a'));               // second wait fails: no pending host any more
+  h.pidReply = () => 'unknown';                      // and the pid retry cannot prove it either (#129: the tab is kept)
+  h.controlReply = () => ({ ok: false, error: 'no answer' });
+  const unconfirmedPort = h.shell.tabByKey(key('feat-a')).unconfirmed.port;
   const r = await h.shell.closeTab(key('feat-a'));
-  assert.strictEqual(r.ok, true);
-  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  assert.deepStrictEqual(h.pidStops, [unconfirmedPort], 'the host that never answered is retried by pid (Miguel Y4)');
+  assert.strictEqual(r.ok, false);
+  assert.ok(h.shell.tabByKey(key('feat-a')));
   assert.match(h.shell.snapshot().closeNotice, /feat\/a/);
   assert.match(h.shell.snapshot().closeNotice, /may still be running/);
 });
@@ -739,9 +1032,11 @@ test('F4: focusStep -- focus a selected view that lacks the keyboard, only while
   assert.deepStrictEqual(focusStep(w, { windowFocused: false, selectedView: v }), { focus: false, lastFocused: w }, 'window not focused');
 });
 
-test('R2-4: focusStep -- a selection with no view leaves nothing holding the keyboard', () => {
+test('R2-4: focusStep -- a selection with no view leaves no view holding the keyboard; the strip page takes it if a view had it (Miguel Y4)', () => {
   const v = {};
-  assert.deepStrictEqual(focusStep(v, { windowFocused: true, selectedView: null }), { focus: false, lastFocused: null });
+  assert.deepStrictEqual(focusStep(v, { windowFocused: true, selectedView: null }), { focus: false, lastFocused: null, focusStrip: true },
+    'the view that had the keyboard went: the strip page gets it, so Lanes ▾, + and Ctrl+Shift+T are reachable');
+  assert.deepStrictEqual(focusStep(null, { windowFocused: true, selectedView: null }), { focus: false, lastFocused: null }, 'nothing had it: nothing to move');
   assert.deepStrictEqual(focusStep(v, { windowFocused: false, selectedView: null }), { focus: false, lastFocused: null });
   assert.deepStrictEqual(focusStep(undefined, { windowFocused: false, selectedView: v }), { focus: false, lastFocused: null });
 });
@@ -906,6 +1201,60 @@ test('#31: looked() touches only the selected tab, and says false when there was
   assert.strictEqual(h.shell.model().find(x => x.label === 'feat/a').pulse, 'done', 'the unselected tab keeps its pulse');
 });
 
+// BACKLOG #156 (PR #224, Miguel I1): the envelope count is cleared by a look exactly like the urgent dot, and it alone (no needsInput, no finished) is enough.
+test('held messages: the count shows on an unselected tab and a SELECT clears it, the page is told', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  const aView = h.shell.tabByKey(key('feat-a')).view;
+  const countOf = () => h.shell.model().find(x => x.label === 'feat/a').messages;
+  h.shell.report(aView, { messages: 2 });
+  assert.strictEqual(countOf(), 2);
+  await h.shell.select(key('feat-a'));
+  assert.strictEqual(countOf(), 0);
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).status.messages, 0, 'the shell forgets it, so deselecting does not bring it back');
+});
+
+test('held messages: a count reported by the tab you are looking at (selected + window focused) is cleared at once and the page told', async () => {
+  const h = harness({ running: { 7700: wt('dev') } });
+  await h.shell.open();
+  await flush();
+  const sentBefore = h.sent.filter(([, ch]) => ch === 'tab-selected').length;
+  h.shell.report(h.shell.tabByKey(key('dev')).view, { messages: 1 });
+  assert.strictEqual(h.shell.model().find(x => x.isDev).messages, 0);
+  assert.ok(h.sent.filter(([, ch]) => ch === 'tab-selected').length > sentBefore, 'the page is told, so it clears its own count');
+  const h2 = harness({ running: { 7700: wt('dev') }, focused: false });
+  await h2.shell.open();
+  await flush();
+  h2.shell.report(h2.shell.tabByKey(key('dev')).view, { messages: 1 });
+  assert.strictEqual(h2.shell.model().find(x => x.isDev).messages, 1, 'window in the background: it is not being looked at');
+});
+
+test('held messages: the window coming back to the front looks at the selected tab, and a count alone is enough for looked() to say so', async () => {
+  const h = harness({ running: { 7700: wt('dev') }, focused: false });
+  await h.shell.open();
+  await flush();
+  h.shell.report(h.shell.tabByKey(key('dev')).view, { messages: 3 });
+  h.focused = true;
+  assert.strictEqual(h.shell.looked(), true);
+  assert.strictEqual(h.shell.model().find(x => x.isDev).messages, 0);
+  assert.strictEqual(h.shell.looked(), false, 'nothing left to clear');
+});
+
+// PR #224 Dexter 4: "looking" is decided here, where both facts are known.
+test('isLooked: only the SELECTED tab of a FOCUSED window is being looked at; a stranger is nobody', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  const devView = h.shell.tabByKey(key('dev')).view;
+  const aView = h.shell.tabByKey(key('feat-a')).view;
+  assert.strictEqual(h.shell.isLooked(devView), true);
+  assert.strictEqual(h.shell.isLooked(aView), false, 'not selected');
+  assert.strictEqual(h.shell.isLooked({}), false);
+  h.focused = false;
+  assert.strictEqual(h.shell.isLooked(devView), false, 'window in the background');
+});
+
 test('a raise and an attention click select the sender\'s tab and bring the window forward', async () => {
   const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
   await h.shell.open();
@@ -920,6 +1269,15 @@ test('a raise and an attention click select the sender\'s tab and bring the wind
   assert.strictEqual(h.shell.attentionClick(aView), true);
   assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-a'));
   assert.strictEqual(h.focusCalls, 2);
+});
+
+test('an attention click whose tab has closed still brings this window forward (#145)', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  assert.strictEqual(h.shell.attentionClick({}), false, 'no tab to select');
+  assert.strictEqual(h.focusCalls, 1, 'the toast was this window\'s: the click still lands here');
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('dev'));
 });
 
 // --- Jump to its tab (the Git panel, documentation/PLAN_GIT_TREE.md Task 10) ---
@@ -1526,6 +1884,21 @@ test('criterion 10: a failing setup still starts the session, and the error stay
   assert.strictEqual(tabModel.phaseText(e), "Setup failed: run: 'npm ci' exited with 1 (output in L).");
 });
 
+test('PR #265 Miguel G6: createWorktree\'s answer says a failed setup (setupError), so Home never reads it as a clean success', async () => {
+  const h = harness({ running: { 7700: wt('dev') } });
+  await h.shell.open();
+  await flush();
+  h.setupResult = { ok: false, error: "run: 'npm ci' exited with 1 (output in L).", log: 'L' };
+  const r = await h.shell.createWorktree('feat/demo');
+  assert.strictEqual(r.ok, true, 'the lane was made');
+  assert.strictEqual(r.setupError, "run: 'npm ci' exited with 1 (output in L).");
+  const h2 = harness({ running: { 7700: wt('dev') } });
+  await h2.shell.open();
+  await flush();
+  const ok = await h2.shell.createWorktree('feat/demo');
+  assert.strictEqual(ok.setupError, undefined, 'a setup that passed says nothing');
+});
+
 test('a tab closed by hand while its setup runs leaves no setup error behind for a reopen', async () => {
   const h = harness({ running: { 7700: wt('dev') } });
   await h.shell.open();
@@ -1642,6 +2015,141 @@ test('Dexter F2: a tab started again after its session ended is watched again', 
   await h.shell.poll();
   await flush();
   assert.strictEqual(removes(h).length, 1);
+});
+
+test('BACKLOG #140: selecting a tab whose claude exited starts a fresh session in it', async () => {
+  const h = await startedA();                       // feat-a on 7701
+  const first = h.shell.tabByKey(key('feat-a'));
+  delete h.running[7701];                           // A's claude exits and its host with it
+  await h.shell.poll();
+  await flush();
+  assert.strictEqual(first.ended, true, 'the poll saw the session end');
+  const spawnsBefore = h.spawns.filter(s => s.key === key('feat-a')).length;
+  const viewsBefore = h.viewsMade.length;
+  await h.shell.select(key('feat-a'));              // the click on the tab in the top bar
+  await flush();
+  assert.strictEqual(h.spawns.filter(s => s.key === key('feat-a')).length, spawnsBefore + 1, 'a new host is spawned');
+  assert.ok(h.viewsGone.includes(key('feat-a')), 'the dead page is dropped');
+  assert.strictEqual(h.viewsMade.length, viewsBefore + 1, 'and a new page is made');
+  assert.strictEqual(first.started, true);
+  assert.strictEqual(first.ended, false, 'watched again');
+});
+
+test('BACKLOG #140: selecting a tab whose session is still running starts nothing', async () => {
+  const h = await startedA();
+  const spawnsBefore = h.spawns.length;
+  const viewsBefore = h.viewsMade.length;
+  await h.shell.select(key('feat-a'));
+  await flush();
+  assert.strictEqual(h.spawns.length, spawnsBefore);
+  assert.strictEqual(h.viewsMade.length, viewsBefore);
+  assert.ok(!h.viewsGone.includes(key('feat-a')));
+});
+
+// An ended branch tab with its claude gone: feat-a started on 7701, then its host exits and the poll sees it.
+async function endedA(opts = {}) {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') }, ...opts });
+  await h.shell.open();
+  await flush();
+  await h.shell.select(key('feat-a'));
+  await flush();
+  delete h.running[7701];
+  await h.shell.poll();
+  await flush();
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).ended, true, 'the sequence needs an ended tab');
+  return h;
+}
+const spawnsOfA = (h) => h.spawns.filter(s => s.key === key('feat-a')).length;
+
+test('BACKLOG #140: the restart resets the old session (port, token, status) and the new one gets its own', async () => {
+  const h = await endedA();
+  const a = h.shell.tabByKey(key('feat-a'));
+  const oldToken = a.token;
+  a.status = { stale: true };
+  await h.shell.select(key('feat-a'));
+  await flush();
+  assert.notStrictEqual(a.token, oldToken, 'a fresh token, not the dead host’s');
+  assert.ok(/^fresh-/.test(a.token));
+  assert.notStrictEqual(a.status && a.status.stale, true, 'the dead session’s status is gone');
+  assert.strictEqual(a.port, 7701);
+});
+
+test('BACKLOG #140: a restart whose host never comes up stays retryable', async () => {
+  const h = await endedA();
+  const before = spawnsOfA(h);
+  h.failWait = true;
+  await h.shell.select(key('feat-a'));
+  await flush();
+  const a = h.shell.tabByKey(key('feat-a'));
+  assert.strictEqual(spawnsOfA(h), before + 1);
+  assert.strictEqual(a.started, false);
+  assert.ok(a.error, 'the failure is shown on the tab');
+  h.failWait = false;
+  await h.shell.select(key('feat-a'));
+  await flush();
+  assert.strictEqual(a.started, true, 'the next click starts it');
+  assert.strictEqual(a.error, null);
+});
+
+test('BACKLOG #140: only a person’s click restarts: a toast click, or a selection the shell makes, leaves the dead page', async () => {
+  const h = await endedA();
+  const a = h.shell.tabByKey(key('feat-a'));
+  const before = spawnsOfA(h);
+  await h.shell.select(key('feat-b'));                // away from A (a person's click on B: B starts)
+  await flush();
+  h.shell.attentionClick(a.view);                     // a stale toast of the dead page
+  await flush();
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-a'), 'the toast still selects it');
+  assert.strictEqual(spawnsOfA(h), before, 'but starts nothing');
+  assert.ok(!h.viewsGone.includes(key('feat-a')));
+  assert.strictEqual(a.started, true);
+});
+
+test('BACKLOG #140: no restart while its folder is being removed', async () => {
+  const h = await startedA();
+  let release;
+  const gate = new Promise(r => { release = r; });
+  h.removeResult = () => gate;
+  h.markers[key('feat-a')] = 'feat/a';
+  await h.shell.poll();                               // merged, host seen
+  await flush();
+  delete h.running[7701];                             // it /exits
+  await h.shell.poll();
+  await flush();
+  assert.strictEqual(phaseOf(h, 'feat-a'), 'removing', 'the sequence needs a folder being removed');
+  const before = spawnsOfA(h);
+  await h.shell.select(key('feat-a'));
+  await flush();
+  assert.strictEqual(spawnsOfA(h), before);
+  assert.ok(!h.viewsGone.includes(key('feat-a')));
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).started, true);
+  release({ ok: true, already: false });
+  await flush();
+});
+
+test('BACKLOG #140: no restart for a merged tab that is finishing (kept for a hand sweep)', async () => {
+  const h = await startedA();
+  delete h.running[7701];                             // A ended before its merge
+  await h.shell.poll();
+  await flush();
+  h.markers[key('feat-a')] = 'feat/a';                // /merged lands
+  await h.shell.poll();
+  await flush();
+  assert.strictEqual(phaseOf(h, 'feat-a'), 'finishing');
+  const before = spawnsOfA(h);
+  await h.shell.select(key('feat-a'));
+  await flush();
+  assert.strictEqual(spawnsOfA(h), before);
+  assert.ok(!h.viewsGone.includes(key('feat-a')));
+});
+
+test('BACKLOG #140: no restart while the dead page’s code reader holds an unsaved edit (#50)', async () => {
+  const h = await endedA({ safety: { readerUnsaved: (t) => (t.key === key('feat-a') ? 'src/x.js' : null) } });
+  const before = spawnsOfA(h);
+  await h.shell.select(key('feat-a'));
+  await flush();
+  assert.strictEqual(spawnsOfA(h), before);
+  assert.ok(!h.viewsGone.includes(key('feat-a')), 'the page and its text stay');
 });
 
 test('Dexter F3: a setup that fails before git lists the worktree keeps its error for the tab', async () => {
@@ -1769,12 +2277,13 @@ test('the override is offered only for a blocked tab, and reaches only that view
   assert.strictEqual(h.shell.menuState(key('feat-a')).override, true);
   assert.strictEqual(h.shell.override(key('feat-a')), true);
   assert.deepStrictEqual(h.sent.filter(([, ch]) => ch === 'lock-override'), [[key('feat-a'), 'lock-override', undefined]]);
-  assert.deepStrictEqual(h.shell.menuState(key('dev')), { key: key('dev'), override: false, close: false }, 'dev has no close');
+  assert.deepStrictEqual(h.shell.menuState(key('dev')), { key: key('dev'), override: false, close: true }, 'dev closes too (#160)');
   assert.deepStrictEqual(h.shell.menuState('nope'), { key: 'nope', override: false, close: false });
 });
 
-test('next/previous cycle through every tab and wrap, starting what they land on', async () => {
-  const h = harness();
+test('next/previous cycle through every tab you can see and wrap, starting what they land on', async () => {
+  // 1B (BACKLOG #139): only running lanes have a tab, so the other two are running before the cycle starts.
+  const h = harness({ running: { 7701: wt('feat-a'), 7702: wt('feat-b') } });
   await h.shell.open();
   await flush();
   const seen = [];
@@ -1887,6 +2396,13 @@ test('handleProbeCommand: leanState is one of the named view actions (#62)', asy
   assert.deepStrictEqual(seen, ['leanState']);
 });
 
+test('handleProbeCommand: chatState and chatDo are named view actions (#157)', async () => {
+  const seen = [];
+  const api = { view: async (a) => { seen.push(a); return { ok: true }; } };
+  for (const action of ['chatState', 'chatDo']) assert.deepStrictEqual(await probeCmd(line({ cmd: 'view', action }), api), { ok: true });
+  assert.deepStrictEqual(seen, ['chatState', 'chatDo']);
+});
+
 test('handleProbeCommand: key is dispatched with its name, and needs one', async () => {
   const seen = [];
   const api = { key: async (k, m) => { seen.push([k, m]); return { ok: true }; } };
@@ -1895,6 +2411,15 @@ test('handleProbeCommand: key is dispatched with its name, and needs one', async
   assert.deepStrictEqual(await probeCmd(line({ cmd: 'key' }), api), { ok: false, error: 'key needs a key' });
   assert.deepStrictEqual(await probeCmd(line({ cmd: 'key', key: 'Tab', modifiers: 'control' }), api),
     { ok: false, error: 'key modifiers must be a list' });
+});
+
+test('handleProbeCommand: strip-key (PR #236 Miguel Y4) goes to the strip page, with the same checks as key', async () => {
+  const seen = [];
+  const api = { stripKey: async (k, m) => { seen.push([k, m]); return { ok: true, stripFocused: true, windowFocused: true }; } };
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'strip-key', key: 'T', modifiers: ['control', 'shift'] }), api), { ok: true, stripFocused: true, windowFocused: true });
+  assert.deepStrictEqual(seen, [['T', ['control', 'shift']]]);
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'strip-key' }), api), { ok: false, error: 'strip-key needs a key' });
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'strip-key', key: 'T', modifiers: 'shift' }), api), { ok: false, error: 'strip-key modifiers must be a list' });
 });
 
 // --- Miguel, PR #75 M4: the probe driver answers only the probe -------------------
@@ -1922,6 +2447,16 @@ test('M4: screenshot writes only a .png', async () => {
   assert.deepStrictEqual(await probeCmd(line({ cmd: 'screenshot', file: 'C:\\Windows\\win.ini' }), api),
     { ok: false, error: 'screenshot needs a .png file' });
   assert.deepStrictEqual(await probeCmd(line({ cmd: 'screenshot', file: 'shot.PNG' }), api), { ok: true, file: 'shot.PNG' });
+});
+
+test('#139 / #160 probe: menu writes only a .png, and names only the Lanes or + menu', async () => {
+  const api = { menu: async (which, item, shot) => ({ ok: true, which, item, shot }) };
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'window-shot', file: 'w.png' }), api), { ok: false, error: 'unknown command: window-shot' }, 'no screen capture command');
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'menu', which: 'tab' }), api), { ok: false, error: 'menu needs which: lanes or plus' });
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'menu', which: 'lanes', item: 3 }), api), { ok: false, error: 'menu item must be a label' });
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'menu', which: 'plus', shot: 'x.txt' }), api), { ok: false, error: 'menu shot needs a .png file' });
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'menu', which: 'plus', shot: 'm.png' }), api), { ok: true, which: 'plus', item: undefined, shot: 'm.png' });
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'menu', which: 'lanes', item: 'develop  (closed)' }), api), { ok: true, which: 'lanes', item: 'develop  (closed)', shot: undefined });
 });
 
 test('M4: the line reader splits on newlines and gives up on a line longer than its cap', () => {
@@ -2030,6 +2565,30 @@ test('handleProbeCommand: mouseMove reaches the driver with whole-number coordin
     assert.deepStrictEqual(await probeCmd(line({ cmd: 'mouseMove', ...bad }), api), { ok: false, error: 'mouseMove needs whole-number x and y' });
   }
   assert.deepStrictEqual(seen, [[10, 20]]);
+});
+
+test('handleProbeCommand: mouseClick reaches the driver with whole-number coordinates (PR #225 Miguel I2); anything else is refused', async () => {
+  const seen = [];
+  const api = { mouseClick: async (x, y) => { seen.push([x, y]); return { ok: true }; } };
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'mouseClick', x: 10, y: 20 }), api), { ok: true });
+  for (const bad of [{}, { x: 1 }, { x: 1.5, y: 2 }, { x: -1, y: 0 }, { x: '1', y: 2 }, { x: 10001, y: 0 }]) {
+    assert.deepStrictEqual(await probeCmd(line({ cmd: 'mouseClick', ...bad }), api), { ok: false, error: 'mouseClick needs whole-number x and y' });
+  }
+  assert.deepStrictEqual(seen, [[10, 20]]);
+});
+
+test('handleProbeCommand: mouseWheel (PR #233 F14) reaches the driver with whole-number coordinates and delta, Ctrl only when asked; anything else is refused', async () => {
+  const seen = [];
+  const api = { mouseWheel: async (x, y, dy, ctrl) => { seen.push([x, y, dy, ctrl]); return { ok: true, zoomFactor: 1 }; } };
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'mouseWheel', x: 10, y: 20, deltaY: -100, ctrl: true }), api), { ok: true, zoomFactor: 1 });
+  assert.deepStrictEqual(await probeCmd(line({ cmd: 'mouseWheel', x: 10, y: 20, deltaY: 100, ctrl: 'yes' }), api), { ok: true, zoomFactor: 1 });
+  for (const bad of [{ deltaY: 1 }, { x: 1.5, y: 2, deltaY: 1 }, { x: -1, y: 0, deltaY: 1 }]) {
+    assert.deepStrictEqual(await probeCmd(line({ cmd: 'mouseWheel', ...bad }), api), { ok: false, error: 'mouseWheel needs whole-number x and y' });
+  }
+  for (const dy of [undefined, 1.5, '100', 5000]) {
+    assert.deepStrictEqual(await probeCmd(line({ cmd: 'mouseWheel', x: 1, y: 1, deltaY: dy }), api), { ok: false, error: 'mouseWheel needs a whole-number deltaY' });
+  }
+  assert.deepStrictEqual(seen, [[10, 20, -100, true], [10, 20, 100, false]]);
 });
 
 test('handleProbeCommand: mark reaches the driver with a branch and an id (null clears)', async () => {
@@ -2327,9 +2886,10 @@ test('the probe may drive the collapse, popover, keyboard and settle actions, by
   for (const a of ['collapse', 'railClick', 'settleProbe', 'dblclick', 'focus', 'key', 'outsidePress', 'reducedMotion', 'tabMenu']) assert.ok(VIEW_PROBE_ACTIONS.has(a), a);
 });
 
-test('the probe may hover the dock rail and press the Pin button, by name only (#85)', () => {
+test('the probe may press the Pin button, by name only (#85); the dead dock-rail hover action is gone (#138)', () => {
   const { VIEW_PROBE_ACTIONS } = require('../app/tab-shell');
-  for (const a of ['hover', 'pinClick', 'menuCheck', 'railScroll']) assert.ok(VIEW_PROBE_ACTIONS.has(a), a);
+  for (const a of ['pinClick', 'isHovered', 'menuCheck', 'railScroll']) assert.ok(VIEW_PROBE_ACTIONS.has(a), a);
+  assert.ok(!VIEW_PROBE_ACTIONS.has('hover'));
 });
 
 test('the probe may read and operate the wand, by name only (#51)', () => {
@@ -2451,9 +3011,13 @@ test('ctrl-close: a plain close (no ifSafe) still asks once, with no reason, eve
   assert.deepStrictEqual(h.confirms, [null]);
 });
 
-test('ctrl-close: dev still has no close', async () => {
+test('ctrl-close on dev (#160): it is never merged, so it asks why before it closes', async () => {
   const h = await mergedHarness();
-  assert.strictEqual((await h.shell.closeTab(key('dev'), { ifSafe: true })).ok, false);
+  h.facts = { ...GIT_OK, branch: 'develop' };
+  const r = await ctrlClose(h, 'dev');
+  assert.strictEqual(r.cancelled, true, 'asked, and the answer was no');
+  assert.deepStrictEqual(asked(h), [said("This one isn't merged.")]);
+  assert.ok(h.shell.tabByKey(key('dev')), 'still open');
 });
 
 // Ricardo, 2026-10-09 (design round 2): the tab's OWN session no longer asks. Ctrl+click closes a merged, saved,
@@ -2635,7 +3199,8 @@ test('ctrl-close R4: a re-check whose git read throws asks, and an unchanged one
 const OCC_NOW = 1_000_000_000;
 const claimIn = (name, over = {}) => ({
   agentId: 'a1', agent: 'electron-pro', worktree: wt(name), also: [], fromBranch: 'develop', fromRoot: wt('dev'),
-  hostPid: 4242, hostStartedAt: '1', firstAt: OCC_NOW - 4 * 60000, lastAt: OCC_NOW - 1000, count: 3, ...over,
+  hostPid: 4242, hostStartedAt: '1', firstAt: OCC_NOW - 4 * 60000, lastAt: OCC_NOW - 1000, count: 3,
+  wroteAt: OCC_NOW - 1000, ...over,     // a writer: only a writer marks a tab (PR #275 Dexter F4/F7)
 });
 
 test('occupancy: a tab a live claim sits in carries the strip mark; every other tab carries null', async () => {
@@ -2722,7 +3287,7 @@ test("occupancy: each started tab's page is pushed what is in it and what it lau
   claims = [];
   h.shell.refresh();
   const cleared = sentOcc().slice(first.length);
-  assert.deepStrictEqual(cleared.map(([, , p]) => p), [{ here: [], launched: [] }, { here: [], launched: [] }]);
+  assert.deepStrictEqual(cleared.map(([, , p]) => p), [{ here: [], launched: [], writing: [] }, { here: [], launched: [], writing: [] }]);
 });
 
 test("occupancy: a tab with no page yet is not pushed to, and occupancyFor answers a page's own question", async () => {
@@ -2837,6 +3402,31 @@ test('ctrl-close F3: a tab that leaves during the git re-read is not stopped aga
   assert.strictEqual(r.ok, true);
   assert.deepStrictEqual(h.controls, [{ port: 7701, token: 'tok-7701', msg: { type: 'stop' } }], 'only the poll\'s own stop');
   assert.strictEqual(h.shell.snapshot().closeNotice, null);
+});
+
+// PR #231 round 2, Dexter L3: the closing state starts before the targets are read, not after the silent close's second check.
+test('ctrl-close L3: during the git re-read the tab is already closing: a poll attaches no host to it, so none is presented after the targets were read', async () => {
+  let reads = 0;
+  let startedDuring = null;
+  let h = null;
+  h = await mergedHarness({ safety: { facts: async (cwd) => {
+    if (cwd === wt('feat-b')) {
+      reads += 1;
+      if (reads === 2) {                                      // the re-read: a host for feat-b appears and a poll looks again
+        h.running[7702] = wt('feat-b');
+        await h.shell.poll();
+        await flush();
+        startedDuring = h.shell.tabByKey(key('feat-b')).started;
+      }
+    }
+    return { branch: 'feat/b', dirtyCount: 0, unpushedCount: 0, headInDevelop: true };
+  } } });
+  h.markers[key('feat-b')] = 'feat/b';
+  assert.strictEqual(h.shell.tabByKey(key('feat-b')).started, false, 'feat-b has no host yet');
+  const r = await ctrlClose(h, 'feat-b');
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(reads, 2, 'the close was silent and re-read once');
+  assert.strictEqual(startedDuring, false, 'nothing was attached to a tab that is closing');
 });
 
 // Dexter F4 (PR #139): one rule for doubt and count -- a folder an agent touched earlier (`also`) blocks a silent close.
@@ -2965,4 +3555,509 @@ test('handleProbeCommand: tray-image saves a PNG only', async () => {
     assert.deepStrictEqual(await probeCmd(line({ cmd: 'tray-image', file }), api), { ok: false, error: 'tray-image needs a .png file' }, String(file));
   }
   assert.deepStrictEqual(seen, ['a.png']);
+});
+
+// --- PR #231 review: the proof binds to THIS tab's host, and a tab is never dropped while its host may be live ------------------
+
+const refuse = (error) => () => ({ ok: false, error });
+
+test('Dexter 1 / Miguel B1: closing an ENDED tab whose port another folder\'s host holds now sends nothing and kills nothing', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  delete h.running[7701];                       // feat-a's claude exits, and its host with it
+  await h.shell.poll();
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).ended, true);
+  h.running[7701] = wt('feat-b');               // folder b's host bound the freed port
+  h.controlReply = refuse('handshake refused (HTTP 403)');
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.pidStops, [], 'a pid kill aimed at port 7701 would be feat-b\'s host');
+  assert.deepStrictEqual(h.controls, [], 'an ended tab is sent no stop: its port may be another host\'s by now');
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null, 'and it closes');
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
+});
+
+test('Dexter 1: a stop whose token is REFUSED at the handshake is a stranger\'s host: no retry by pid, the tab goes without a notice', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('handshake refused (HTTP 403)');     // the host died between two polls and another took its port
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.pidStops, []);
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
+});
+
+test('Dexter 1: the pid retry is asked for THIS tab\'s folder and kind; a file that names another host comes back a stranger and the tab goes', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  h.pidReply = () => 'stranger';
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.pidStops, [7701]);
+  assert.deepStrictEqual(h.pidWho, [{ cwd: wt('feat-a'), side: false, shell: false }]);
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
+});
+
+test('Dexter 2: no identity file is NOT proof of death for a host still starting: the tab is kept, and the host is stopped once it binds', async () => {
+  const h = harness({ running: { 7700: wt('dev') } });
+  h.spawnRegisters = false;
+  await h.shell.open();
+  await flush();
+  h.failWait = true;
+  await h.shell.select(key('feat-a'));                 // the host's wait times out: a pending host that has not bound yet
+  const pending = h.shell.tabByKey(key('feat-a')).pending;
+  assert.ok(pending, 'a pending host');
+  h.pidReply = () => 'nofile';
+  h.controlReply = refuse('connection refused');       // nothing listens yet
+  // (a) it never comes up within the start's own wait
+  const kept = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(kept.ok, false);
+  assert.ok(h.shell.tabByKey(key('feat-a')), 'kept: dropping it would leave a host that binds a moment later with no tab');
+  assert.match(h.shell.snapshot().closeNotice, /hasn't come up yet/);
+  // (b) it binds during the wait: it is stopped, with the token it was started with
+  h.failWait = false;
+  h.controls.length = 0;
+  h.controlReply = (c) => (h.controls.length === 1 ? { ok: false, error: 'connection refused' } : { ok: true, reply: null });
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.controls.map(c => [c.port, c.token]), [[pending.port, pending.token], [pending.port, pending.token]], 'the stop is sent again once it is up');
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+});
+
+test('Dexter M2: a pending host whose spawned child has EXITED is dead: the tab closes, nothing is sent or killed; one still alive keeps the tab', async () => {
+  const { EventEmitter } = require('node:events');
+  const h = harness({ running: { 7700: wt('dev') } });
+  h.spawnRegisters = false;
+  const child = new EventEmitter();
+  h.spawnChild = () => child;
+  await h.shell.open();
+  await flush();
+  h.failWait = true;                                   // the wait always fails: the host never bound its port
+  await h.shell.select(key('feat-a'));
+  assert.ok(h.shell.tabByKey(key('feat-a')).pending, 'a pending host');
+  h.pidReply = () => 'nofile';
+  h.controlReply = refuse('connection refused');
+  const alive = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(alive.ok, false, 'its process may still be starting: kept');
+  child.emit('exit', 1, null);                         // the host crashed while starting
+  h.controls.length = 0;
+  h.pidStops.length = 0;
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true, 'the window spawned it and saw it die: nothing is left to stop');
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  assert.deepStrictEqual(h.controls, [], 'no stop sent to a port a stranger may hold now');
+  assert.deepStrictEqual(h.pidStops, []);
+});
+
+test('Dexter 2: a host that WAS listening and has no file now (nothing starting) is gone: the tab goes', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('connection refused');
+  h.pidReply = () => 'nofile';
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
+});
+
+test('Dexter L4: a started tab dropped because its host has no identity file is logged, with the stop failure that led there', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  h.pidReply = () => 'nofile';
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  const line = h.logs.map(a => a.join(' ')).find(l => /7701/.test(l) && /no identity file/.test(l));
+  assert.ok(line, `a line names the port and the missing file: ${JSON.stringify(h.logs)}`);
+  assert.match(line, /closed before reply/);
+});
+
+test('Dexter 5: a tab with BOTH a pending and an unconfirmed host stops and retries both, not only the pending one', async () => {
+  const h = harness({ running: { 7700: wt('dev') } });
+  await h.shell.open();
+  await flush();
+  const tab = h.shell.tabByKey(key('feat-a'));
+  tab.pending = { port: 7761, token: 'pending-tok' };
+  tab.unconfirmed = { port: 7760, token: 'unconfirmed-tok' };
+  h.controlReply = refuse('no answer');
+  h.pidReply = () => 'failed';
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, false);
+  assert.deepStrictEqual(h.controls.map(c => [c.port, c.token]).sort(), [[7760, 'unconfirmed-tok'], [7761, 'pending-tok']]);
+  assert.deepStrictEqual([...h.pidStops].sort(), [7760, 7761]);
+  assert.ok(h.shell.tabByKey(key('feat-a')));
+});
+
+test('Miguel Y4: an attach whose token cannot be read is retried by pid, as THIS folder\'s host', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  h.tokenFiles[7701] = null;                            // the token file can't be read: the open-time attach doesn't present it
+  await h.shell.open();
+  await flush();
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).started, false);
+  h.pidReply = () => 'failed';
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, false);
+  assert.deepStrictEqual(h.controls, [], 'no token, so no stop frame');
+  assert.deepStrictEqual(h.pidStops, [7701]);
+  assert.deepStrictEqual(h.pidWho, [{ cwd: wt('feat-a'), side: false, shell: false }]);
+  assert.match(h.shell.snapshot().closeNotice, /token can't be read/);
+});
+
+test('Dexter 6: a start-time MISMATCH means the file is stale and that host is dead: the tab goes, nothing was killed', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('connection refused');
+  h.pidReply = () => 'mismatch';
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
+});
+
+test('Dexter 7: a stop that timed out gets the host\'s own shutdown bound to finish; a host that goes quiet is never killed', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('timed out after 3000ms');
+  let probes = 0;
+  h.probeOverride = (port) => (port === 7701 && ++probes > 3 ? 'refused' : 'listening');
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.pidStops, [], 'it was ending: a kill mid-shutdown would leave its lock and identity file behind');
+  assert.ok(h.slept.length >= 3, 'it waited');
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+});
+
+test('Dexter 7: a host still listening after its whole shutdown bound is ended by pid; a stop that ANSWERED ok is never followed by a kill', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('timed out after 3000ms');
+  h.probeOverride = () => 'listening';
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(h.pidStops, [7701]);
+  assert.ok(h.slept.length >= 90, `it waited the whole bound (${h.slept.length} steps of 500 ms)`);
+  const ok = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await ok.shell.open();
+  await flush();
+  await ok.shell.closeTab(key('feat-a'));
+  assert.deepStrictEqual(ok.pidStops, []);
+  assert.deepStrictEqual(ok.slept, []);
+});
+
+test('Miguel R5: a window closed during the wait for a host to go quiet stops waiting, and kills nothing', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('timed out after 3000ms');
+  h.probeOverride = (port) => { if (h.slept.length >= 2) h.shell.destroy(); return 'listening'; };
+  await h.shell.closeTab(key('feat-a'));
+  assert.ok(h.slept.length <= 3, `it stopped waiting (${h.slept.length} steps of 500 ms)`);
+  assert.deepStrictEqual(h.pidStops, [], 'a host still ending is not killed by a window that is gone');
+});
+
+test('Dexter 7: any other failure goes to the pid retry at once, with no wait', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  await h.shell.closeTab(key('feat-a'));
+  assert.deepStrictEqual(h.pidStops, [7701]);
+  assert.deepStrictEqual(h.slept, []);
+});
+
+// --- PR #231 Miguel R3 (Ricardo, 2026-11-05: "Q2: A"): a dead port plus a file that proves nothing is an ended host ----------------
+
+const DEAD_PORT_NOTICE = "Closed feat/a: its host no longer listens on its port, and its process couldn't be confirmed ended.";
+
+for (const outcome of ['unknown', 'failed']) {
+  test(`Miguel R3: a started tab whose stop is refused, whose pid retry says ${outcome}, and whose port refuses a fresh probe closes with a notice, killing nothing`, async () => {
+    const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+    await h.shell.open();
+    await flush();
+    h.controlReply = refuse('connection refused');
+    const probed = [];
+    h.pidReply = () => { delete h.running[7701]; return outcome; };     // nothing listens on 7701 any more; the file proves nothing
+    h.probeOverride = (port) => { probed.push(port); return h.running[port] !== undefined ? 'listening' : 'refused'; };
+    const r = await h.shell.closeTab(key('feat-a'));
+    assert.strictEqual(r.ok, true, 'the tab closes');
+    assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+    assert.deepStrictEqual(h.pidStops, [7701], 'one pid retry, which killed nothing (its outcome is not a kill)');
+    assert.ok(probed.includes(7701), 'the refusal is a fresh probe of the port, not read from the error text');
+    const snap = h.shell.snapshot();
+    assert.strictEqual(snap.closeNotice, DEAD_PORT_NOTICE);
+    assert.strictEqual(snap.closeStuck, null, 'no Stop offer is left behind: the tab is gone');
+    const line = h.logs.map(a => a.join(' ')).find(l => /^\[shell\]/.test(l) && /7701/.test(l) && /connection refused/.test(l) && l.includes(outcome));
+    assert.ok(line, `one [shell] line names the port, the failure and the outcome: ${JSON.stringify(h.logs)}`);
+    // It clears the way the other notices do: the next selection.
+    await h.shell.select(key('dev'));
+    assert.strictEqual(h.shell.snapshot().closeNotice, null);
+  });
+}
+
+for (const answer of ['unknown', 'listening']) {
+  test(`Miguel R3: a probe that answers ${answer} after a non-kill outcome is no proof: the tab is kept with its Stop offer, as before`, async () => {
+    const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+    await h.shell.open();
+    await flush();
+    h.controlReply = refuse('connection refused');
+    h.pidReply = () => 'unknown';
+    h.probeOverride = (port) => (port === 7701 ? answer : 'listening');
+    const r = await h.shell.closeTab(key('feat-a'));
+    assert.strictEqual(r.ok, false);
+    assert.strictEqual(r.kept, true);
+    assert.ok(h.shell.tabByKey(key('feat-a')));
+    assert.strictEqual(h.shell.snapshot().closeNotice, "Couldn't end the session in feat/a: connection refused. It may still be running.");
+    assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-a'));
+  });
+}
+
+test('Miguel R3: a BOOTING host whose port refuses is unchanged: a refusal proves nothing while it may still bind, so the tab is kept', async () => {
+  const h = harness({ running: { 7700: wt('dev') } });
+  await h.shell.open();
+  await flush();
+  const tab = h.shell.tabByKey(key('feat-a'));
+  tab.pending = { port: 7761, token: 'pending-tok' };      // a host still starting: nothing listens on 7761 yet
+  h.controlReply = refuse('connection refused');
+  h.pidReply = () => 'unknown';
+  const probed = [];
+  h.probeOverride = (port) => { probed.push(port); return 'refused'; };
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.kept, true);
+  assert.ok(h.shell.tabByKey(key('feat-a')));
+  assert.deepStrictEqual(h.pidStops, [7761]);
+  assert.ok(!probed.includes(7761), 'a booting host\'s port is not probed for this rule');
+  assert.strictEqual(h.shell.snapshot().closeNotice, "Couldn't end the session in feat/a: connection refused. It may still be running.");
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-a'));
+});
+
+test('Miguel R3: a window destroyed before the probe closes nothing and waits on nothing', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('connection refused');
+  h.pidReply = () => { delete h.running[7701]; h.shell.destroy(); return 'unknown'; };
+  const probed = [];
+  h.probeOverride = (port) => { probed.push(port); return 'refused'; };
+  const r = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(r.ok, false, 'no close from a window that is gone');
+  assert.ok(h.shell.tabByKey(key('feat-a')));
+  assert.deepStrictEqual(probed, [], 'no probe after the window went');
+  assert.deepStrictEqual(h.slept, [], 'no timer');
+  assert.notStrictEqual(h.shell.snapshot().closeNotice, DEAD_PORT_NOTICE);
+});
+
+// --- PR #231 Dexter 3 / Miguel Y1: the Stop license is for THAT kept tab's Stop button, and nothing else ----------------------------
+
+async function keptFeatA() {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  h.pidReply = () => 'failed';
+  await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(h.confirms.length, 1);
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-a'));
+  return h;
+}
+
+test('Dexter 3: a plain x on a kept tab is a NEW close: it asks again, whatever happened to the Stop offer', async () => {
+  const h = await keptFeatA();
+  const r = await h.shell.closeTab(key('feat-a'));          // the tab's own x, not the strip's Stop button
+  assert.strictEqual(h.confirms.length, 2, 'asked again');
+  assert.strictEqual(r.ok, false);
+  h.confirm = false;                                        // ...and "no" cancels it
+  const no = await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(no.cancelled, true);
+  assert.ok(h.shell.tabByKey(key('feat-a')));
+});
+
+test('Dexter 3: the Stop button\'s own click (stop: true) is the only close that skips the question', async () => {
+  const h = await keptFeatA();
+  h.controlReply = null;
+  h.pidReply = null;
+  const r = await h.shell.closeTab(key('feat-a'), { stop: true });
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(h.confirms.length, 1, 'not asked a second time');
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+});
+
+test('Dexter 3: stop: true on a tab that was never kept is an ordinary close and asks', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  await h.shell.closeTab(key('feat-a'), { stop: true });
+  assert.strictEqual(h.confirms.length, 1);
+});
+
+test('Dexter 3 / Miguel Y1: a kept tab that leaves, and a NEW tab under the same key, inherit nothing', async () => {
+  const h = await keptFeatA();
+  const listed = h.listText;
+  h.listText = porcelain([['dev', 'develop'], ['feat-b', 'feat/b']]);     // git stops listing feat-a: its folder was removed
+  await h.shell.poll();
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  // (the poll that removed it published, and the snapshot purged the offer right there; the record comparison in stuckValid is a second
+  // line of defence that no sequence through the public API can reach alone: PR #231 Miguel R2)
+  h.listText = listed;                                                    // the lane is made again under the same name
+  await h.shell.poll();
+  assert.ok(h.shell.tabByKey(key('feat-a')), 'a new tab with the same key');
+  assert.strictEqual(h.shell.snapshot().closeStuck, null, 'the new tab did not fail anything');
+  h.controlReply = null;
+  h.pidReply = null;
+  await h.shell.closeTab(key('feat-a'), { stop: true });
+  assert.strictEqual(h.confirms.length, 2, 'its first close asks, even from a Stop click');
+});
+
+test('Dexter 3: a kept tab whose host then ends has no Stop offer any more', async () => {
+  const h = await keptFeatA();
+  delete h.running[7701];
+  await h.shell.poll();
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).ended, true);
+  assert.strictEqual(h.shell.snapshot().closeStuck, null);
+  await h.shell.closeTab(key('feat-a'), { stop: true });
+  assert.strictEqual(h.confirms.length, 2, 'a stale offer licenses nothing');
+});
+
+test('Dexter 3: a second kept tab does not take the first one\'s offer away', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a'), 7702: wt('feat-b') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  h.pidReply = () => 'failed';
+  await h.shell.closeTab(key('feat-a'));
+  await h.shell.closeTab(key('feat-b'));
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-b'), 'the strip shows the newest');
+  h.controlReply = null;
+  h.pidReply = null;
+  assert.strictEqual((await h.shell.closeTab(key('feat-b'), { stop: true })).ok, true);
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-a'), 'and the older one is still offered');
+  assert.strictEqual((await h.shell.closeTab(key('feat-a'), { stop: true })).ok, true);
+  assert.strictEqual(h.confirms.length, 2, 'each asked once');
+});
+
+// --- PR #231 round 2, Dexter M1: a selection of the kept tab withdraws the Stop offer ---------------------------------------
+
+test('Dexter M1: selecting the kept tab withdraws the Stop offer, so a later Stop is a new close and asks (an unsaved reader edit is not lost)', async () => {
+  let unsaved = null;
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') }, safety: { readerUnsaved: () => unsaved } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  h.pidReply = () => 'failed';
+  await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(h.confirms.length, 1);
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-a'));
+  await h.shell.select(key('feat-a'));                      // Ricardo goes back to the tab and works in it
+  assert.strictEqual(h.shell.snapshot().closeStuck, null, 'the offer is withdrawn');
+  unsaved = 'src/x.js';                                     // ...and leaves an edit in its reader
+  h.controlReply = null;
+  h.pidReply = null;
+  const r = await h.shell.closeTab(key('feat-a'), { stop: true });
+  assert.strictEqual(h.confirms.length, 2, 'asked: the Stop click no longer licenses a close without the question');
+  assert.strictEqual(r.ok, true);
+});
+
+test('Miguel R4: a kept tab that fails again becomes the newest offer (it moves to the end of the Map), not behind an older one', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a'), 7702: wt('feat-b') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  h.pidReply = () => 'failed';
+  await h.shell.closeTab(key('feat-a'));
+  await h.shell.closeTab(key('feat-b'));
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-b'));
+  await h.shell.closeTab(key('feat-a'));                    // a again, and it fails again
+  assert.strictEqual(h.shell.snapshot().closeStuck.key, key('feat-a'), 'the strip shows the latest failure');
+});
+
+// --- PR #231 round 2, Miguel R1: the long stop ends, and the key now names a NEW tab record --------------------------------
+
+test('Miguel R1: a close whose long stop fails after its tab was removed and made again keeps and blames nothing on the NEW tab', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  let release;
+  h.pidReply = () => new Promise((resolve) => { release = () => resolve('failed'); });
+  const listed = h.listText;
+  const closing = h.shell.closeTab(key('feat-a'));
+  await settle();
+  const old = h.shell.tabByKey(key('feat-a'));
+  h.listText = porcelain([['dev', 'develop'], ['feat-b', 'feat/b']]);      // git stops listing feat-a during the stop...
+  await h.shell.poll();
+  h.listText = listed;                                                       // ...and lists it again: a new record under the same key
+  await h.shell.poll();
+  const fresh = h.shell.tabByKey(key('feat-a'));
+  assert.ok(fresh && fresh !== old, 'a new tab record');
+  release();
+  const r = await closing;
+  assert.strictEqual(r.ok, true, 'the old tab is gone: nothing to keep');
+  assert.strictEqual(h.shell.snapshot().closeStuck, null, 'no Stop offer for the new tab');
+  assert.strictEqual(h.shell.snapshot().closeNotice, null);
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), fresh, 'and the new tab is left alone');
+  h.controlReply = null;
+  h.pidReply = null;
+  await h.shell.closeTab(key('feat-a'), { stop: true });
+  assert.strictEqual(h.confirms.length, 2, 'a Stop click on the new tab asks: it never failed anything');
+});
+
+// --- PR #231 Dexter 4 / Miguel G3: while a host is being ended its tab is in a closing state ---------------------------------
+
+test('Dexter 4: during the stop and the retry the tab is greyed and says so, can\'t be selected, and nothing is started or attached for it', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  h.tokenFiles[7701] = null;                              // not started: the attach couldn't read its token
+  await h.shell.open();
+  await flush();
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).started, false);
+  let release;
+  h.pidReply = () => new Promise((resolve) => { release = () => resolve('killed'); });
+  const closing = h.shell.closeTab(key('feat-a'));
+  await settle();
+  const e = h.shell.model().find(x => x.key === key('feat-a'));
+  assert.strictEqual(e.ending, true, 'the model says its host is being ended');
+  assert.match(e.phaseText, /Ending its session/);
+  const selectedBefore = h.shell.snapshot().selectedKey;
+  const spawnsBefore = h.spawns.length;
+  const walksBefore = h.resolveCalls.filter(k => k === key('feat-a')).length;
+  await h.shell.select(key('feat-a'));                    // a click on the tab being closed
+  await h.shell.poll();                                    // and the poll's look for a host of a lane that has none
+  assert.strictEqual(h.shell.snapshot().selectedKey, selectedBefore, 'not selectable');
+  assert.strictEqual(h.spawns.length, spawnsBefore, 'no host spawned for a tab being closed');
+  assert.strictEqual(h.resolveCalls.filter(k => k === key('feat-a')).length, walksBefore, 'no walk for a port on its behalf');
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')).starting, false, 'nothing started');
+  release();
+  const r = await closing;
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(h.shell.tabByKey(key('feat-a')), null);
+  assert.strictEqual(h.spawns.length, spawnsBefore, 'and no host was left running with no tab');
+  assert.strictEqual(h.shell.model().some(x => x.ending), false, 'the state ends with the close');
+});
+
+test('Dexter 4: the closing state also ends when the tab is kept, and when the close throws or is cancelled', async () => {
+  const h = harness({ running: { 7700: wt('dev'), 7701: wt('feat-a') } });
+  await h.shell.open();
+  await flush();
+  h.controlReply = refuse('closed before reply');
+  h.pidReply = () => 'failed';
+  await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(h.shell.model().find(x => x.key === key('feat-a')).ending, false, 'kept: selectable again');
+  h.pidReply = () => { throw new Error('boom'); };
+  await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(h.shell.model().find(x => x.key === key('feat-a')).ending, false);
+  h.confirm = false;
+  await h.shell.closeTab(key('feat-a'));
+  assert.strictEqual(h.shell.model().find(x => x.key === key('feat-a')).ending, false);
+  await h.shell.select(key('feat-a'));
+  assert.strictEqual(h.shell.snapshot().selectedKey, key('feat-a'), 'and it can be selected');
 });

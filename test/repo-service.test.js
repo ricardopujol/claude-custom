@@ -15,7 +15,7 @@ const { createRepoService } = require('../host/repo-service');
 
 // A real fs.watch would hold the test process open; the watching tests inject their own.
 const make = (o) => createRepoService({ watch: () => ({ close() {} }), announce: () => {}, ...o });
-const { CONTROL_TYPES } = require('../host/control');
+const { CONTROL_TYPES } = require('./host-controls');
 
 function repo() {
   const root = tmpDir('cc-svc-');
@@ -448,7 +448,10 @@ test('write never touches git\'s own folder or the .git pointer file', async () 
 test('write goes through the injected writer with the resolved path', async () => {
   const { root } = repo();
   const calls = [];
-  const svc = make({ root, readFog: noFog, write: async (abs, opts) => { calls.push([path.relative(root, abs), opts.expectHash]); return { ok: true, size: 1, mtimeMs: 2, hash: 'h' }; } });
+  // The writer gets the REAL path (8.3 names expanded, junctions followed), so it is measured from the real root:
+  // relative to a TEMP spelled C:\Users\RICARD~1\... it would climb out and back in (#229).
+  const realRoot = fs.realpathSync.native(root);
+  const svc = make({ root, readFog: noFog, write: async (abs, opts) => { calls.push([path.relative(realRoot, abs), opts.expectHash]); return { ok: true, size: 1, mtimeMs: 2, hash: 'h' }; } });
   const r = await svc.handle({ type: 'repo', action: 'write', path: 'src/a.js', text: 'x', expectHash: 'abc', seq: 3 });
   assert.strictEqual(r.ok, true);
   assert.deepStrictEqual(calls, [[path.join('src', 'a.js'), 'abc']]);

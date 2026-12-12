@@ -3,6 +3,7 @@
 /**
  * claude-custom <folder>
  * claude-custom <folder> --stop
+ * claude-custom --home
  * claude-custom --version
  *
  * Opens the harness on any project. The folder is passed through as given:
@@ -17,7 +18,7 @@
 
 const { spawn } = require('child_process');
 const path = require('path');
-const { resolveLaunchTarget, parseCli, launchEnv } = require('../host/launch-target');
+const { resolveLaunchTarget, parseCli, launchEnv, homeEnv } = require('../host/launch-target');
 const { versionText, electronLaunch } = require('../host/exe-entry');
 const { portForCwd } = require('../host/port-for-project');
 
@@ -42,10 +43,14 @@ if (cli.cmd === 'version') {
 if (cli.cmd === 'help') {
   console.log(`claude-custom [folder]
 claude-custom [folder] --stop
+claude-custom --home
 claude-custom --version
 
   Opens the claude-custom harness on a project folder.
   With no folder, opens the one you are standing in.
+
+  --home  Opens Jiandu Home (the list of your projects) and no project. A
+          Jiandu already running shows its Home; there is one Home per Jiandu.
 
   A project laid out as a container (<root>/dev plus a sibling folder per git
   worktree) opens ONE window with a tab per worktree, whichever of those folders
@@ -66,7 +71,9 @@ claude-custom --version
           exit 0  nothing is left serving the folder
           exit 3  something may still be: a session was kept, one started
                   meanwhile, or not every session could be checked
-          exit 1  a usage error: an unknown option, two folders, an empty name`);
+          exit 1  a usage error: an unknown option, two folders, an empty name
+
+  --version  Prints one line, claude-custom <version>, and exits.`);
   process.exit(0);
 }
 
@@ -99,6 +106,32 @@ if (cli.cmd === 'stop') {
   return;
 }
 
+// electron is resolved from the install's own node_modules rather than the PATH: the launcher can be run from anywhere, and
+// "anywhere" rarely has the right electron on it. An installed build ships no node_modules/electron (it's a devDependency), so there
+// the Electron to start is this very exe (the picker runs this script under it): started without ELECTRON_RUN_AS_NODE (launchEnv and
+// homeEnv drop it) and with no folder argument, since CLAUDE_CUSTOM_CWD in `env` is the hand-off.
+function spawnApp(env) {
+  let electronStart;
+  try {
+    electronStart = electronLaunch({ installDir: INSTALL_DIR, execPath: process.execPath });
+  } catch (err) {
+    console.error(err.message);   // a checkout with no working electron: say so, never start a bare Node in its place
+    process.exit(1);
+  }
+  const { exe: electron, args: electronArgs } = electronStart;
+  const child = spawn(electron, electronArgs, {
+    stdio: 'inherit',
+    env,
+  });
+  child.on('exit', code => process.exit(code == null ? 1 : code));
+}
+
+// Jiandu Home (documentation/DESIGN_PROJECT_HUB.md H3): no folder to check; the running Jiandu shows its Home, or this one starts with it.
+if (cli.cmd === 'home') {
+  spawnApp(homeEnv(process.env));
+  return;
+}
+
 let target;
 try {
   target = resolveLaunchTarget(cli.arg, { cwd: process.cwd() });
@@ -108,22 +141,4 @@ try {
 }
 
 console.log(`claude-custom: ${target}  (port ~${portForCwd(target)})`);
-
-// electron is resolved from the install's own node_modules rather than the PATH: the launcher can be run from anywhere, and
-// "anywhere" rarely has the right electron on it. An installed build ships no node_modules/electron (it's a devDependency), so there
-// the Electron to start is this very exe (the picker runs this script under it): started without ELECTRON_RUN_AS_NODE (launchEnv drops
-// it) and with no folder argument, since CLAUDE_CUSTOM_CWD below is the hand-off.
-let electronStart;
-try {
-  electronStart = electronLaunch({ installDir: INSTALL_DIR, execPath: process.execPath });
-} catch (err) {
-  console.error(err.message);   // a checkout with no working electron: say so, never start a bare Node in its place
-  process.exit(1);
-}
-const { exe: electron, args: electronArgs } = electronStart;
-
-const child = spawn(electron, electronArgs, {
-  stdio: 'inherit',
-  env: launchEnv(process.env, target),
-});
-child.on('exit', code => process.exit(code == null ? 1 : code));
+spawnApp(launchEnv(process.env, target));

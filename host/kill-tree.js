@@ -38,6 +38,7 @@ const TRACKED = Symbol.for('claude-custom.child.tracked');
 const KILLED = Symbol.for('claude-custom.child.killed');
 const START = Symbol.for('claude-custom.child.start');
 const START_READ = Symbol.for('claude-custom.child.startRead');
+const OUTCOME = Symbol.for('claude-custom.child.killOutcome');
 
 function trackExit(child, { startTimes } = {}) {
   if (!child || child[TRACKED]) return child;
@@ -64,6 +65,8 @@ function childExited(child) {
 
 // Kill a child's tree by its pid, but only while the child is provably still running, and only once. An IPty whose
 // start is known is killed through killProven. True if a kill was sent.
+// "Once" is once per ATTEMPT THAT WAS JUDGED: a proven kill that answers 'unknown' (a PowerShell that timed out under load) or 'failed'
+// (taskkill refused) did not land, so the next call tries again. killOutcomeOf says what the last attempt answered (PR #210 Dexter F5).
 function killChildTree(child, { killFn = killPidTree, provenKill = killProven } = {}) {
   if (!child || !child.pid || child[KILLED]) return false;
   if (childExited(child)) {
@@ -71,9 +74,30 @@ function killChildTree(child, { killFn = killPidTree, provenKill = killProven } 
     return false;
   }
   child[KILLED] = true;
-  if (!('exitCode' in child) && typeof child[START] === 'string') provenKill(child.pid, child[START]);
-  else killFn(child.pid);
+  if (!('exitCode' in child) && typeof child[START] === 'string') {
+    const outcome = provenKill(child.pid, child[START]);
+    child[OUTCOME] = typeof outcome === 'string' ? outcome : null;
+    if (outcome === 'unknown' || outcome === 'failed') child[KILLED] = false;
+  } else {
+    killFn(child.pid);
+    child[OUTCOME] = 'sent';
+  }
   return true;
+}
+
+// The start time (FILETIME string) trackExit read for an IPty, once that read has finished; null when it could not be read, the child
+// was never tracked, or it is a Node ChildProcess (those hold their pid until 'exit', so they need no proof). For callers that must
+// check a pid they hand to the OS against the process they spawned (host/job-guard.js).
+async function trackedStart(child) {
+  if (!child || !child[TRACKED] || 'exitCode' in child) return null;
+  try { await child[START_READ]; } catch { /* unknown */ }
+  return typeof child[START] === 'string' ? child[START] : null;
+}
+
+// What killChildTree's last attempt on this child answered: killProven's 'killed' | 'gone' | 'mismatch' | 'failed' | 'unknown', or
+// 'sent' (a raw-pid kill, no proof), or null (no attempt, or an injected kill that said nothing).
+function killOutcomeOf(child) {
+  return child && typeof child[OUTCOME] === 'string' ? child[OUTCOME] : null;
 }
 
 // child is a Node ChildProcess (has .pid, .exitCode, .kill()) -- the shape
@@ -148,6 +172,8 @@ function killPidTree(pid, { run = spawnSync, fallback = (p) => process.kill(p, '
  * then taskkill /T while the handle is still held. Outcomes: 'killed', 'gone' (not running, or exited first),
  * 'mismatch' (the pid is another process), 'failed' (taskkill refused), 'unknown' (could not be judged: nothing done).
  */
+// The longest a proven kill may take (spawnSync's timeout). host/bounded-shutdown.js sizes the shutdown watchdog above it (PR #217 Dexter F3).
+const KILL_PROVEN_TIMEOUT_MS = 30000;
 const POWERSHELL = require('path').join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 function parseProvenKill(r) {
@@ -179,7 +205,7 @@ const validProof = (pid, start, tol = 0) => Number.isInteger(pid) && pid > 0 && 
 
 function killProven(pid, start, { run = spawnSync, powershell = POWERSHELL, toleranceTicks = 0 } = {}) {
   if (!validProof(pid, start, toleranceTicks)) return 'unknown';
-  return parseProvenKill(run(powershell, ['-NoProfile', '-NonInteractive', '-Command', provenScript(pid, start, toleranceTicks)], { encoding: 'utf8', windowsHide: true, timeout: 30000 }));
+  return parseProvenKill(run(powershell, ['-NoProfile', '-NonInteractive', '-Command', provenScript(pid, start, toleranceTicks)], { encoding: 'utf8', windowsHide: true, timeout: KILL_PROVEN_TIMEOUT_MS }));
 }
 
 /**
@@ -189,7 +215,7 @@ function killProven(pid, start, { run = spawnSync, powershell = POWERSHELL, tole
  * Returns Map<pid, outcome> in item order, outcomes as killProven's; a pid the script did not answer for (a cut-off or failed
  * run) is 'unknown'. Bad items are skipped. At most 200 items.
  */
-function killProvenBatch(items, { run = spawnSync, powershell = POWERSHELL, toleranceTicks = 0, timeoutMs = 30000 } = {}) {
+function killProvenBatch(items, { run = spawnSync, powershell = POWERSHELL, toleranceTicks = 0, timeoutMs = KILL_PROVEN_TIMEOUT_MS } = {}) {
   if (!Number.isSafeInteger(toleranceTicks) || toleranceTicks < 0) throw new Error('killProvenBatch: toleranceTicks must be a non-negative safe integer');
   const valid = (Array.isArray(items) ? items : []).filter((t) => t && validProof(t.pid, t.start, toleranceTicks) && BigInt(t.start) < 2n ** 62n).slice(0, 200);
   const out = new Map(valid.map((t) => [t.pid, 'unknown']));
@@ -238,10 +264,10 @@ const execFileAsync = (exe, args, opts) => new Promise((resolve) => {
 async function killProvenAsync(pid, start, { runAsync = execFileAsync, powershell = POWERSHELL, toleranceTicks = 0 } = {}) {
   if (!validProof(pid, start, toleranceTicks)) return 'unknown';
   try {
-    const r = await runAsync(powershell, ['-NoProfile', '-NonInteractive', '-Command', provenScript(pid, start, toleranceTicks)], { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+    const r = await runAsync(powershell, ['-NoProfile', '-NonInteractive', '-Command', provenScript(pid, start, toleranceTicks)], { encoding: 'utf8', windowsHide: true, timeout: KILL_PROVEN_TIMEOUT_MS });
     // A run that errored AFTER printing its answer (a timeout kill) still printed it; parseProvenKill reads stdout, and refuses a bare error.
     return parseProvenKill(r && r.stdout ? { stdout: r.stdout } : { error: (r && r.error) || new Error('no output') });
   } catch { return 'unknown'; }
 }
 
-module.exports = { killTree, killPidTree, killChildTree, trackExit, childExited, killProven, killProvenBatch, killProvenAsync, parseProvenKill };
+module.exports = { killTree, killPidTree, killChildTree, killOutcomeOf, trackedStart, trackExit, childExited, killProven, killProvenBatch, killProvenAsync, parseProvenKill, KILL_PROVEN_TIMEOUT_MS };

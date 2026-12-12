@@ -6,12 +6,13 @@
  * verify/probe-ask-panel.js.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const APP = path.join(__dirname, '..', 'app');
-const JS = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8').replace(/\r\n/g, '\n');
+const JS = rendererSource();
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8').replace(/\r\n/g, '\n');
 const { TABS } = require('../app/side-tabs');
 
@@ -63,8 +64,8 @@ test('the profile lives in the page\'s localStorage, which every tab shares: one
 test('the probe actions the view may be driven with are on the allow-list', () => {
   const shell = fs.readFileSync(path.join(APP, 'tab-shell.js'), 'utf8');
   assert.match(shell, /'askState', 'askDo',/);
-  assert.match(JS, /case 'askState':/);
-  assert.match(JS, /case 'askDo':/);
+  assert.match(dockProbeSource(), /case 'askState':/);
+  assert.match(dockProbeSource(), /case 'askDo':/);
 });
 
 test('every class the panel builds has a rule in renderer.html', () => {
@@ -140,7 +141,8 @@ test('the roster: the explainer is placed by its own rules (Active while a panel
   assert.match(JS, /const inactive = inactiveAll\.filter\(a => a !== ASK_AGENT\);/);
   assert.match(JS, /window\.agentStateDisplay\.sortRows\(\[\.\.\.roster\.values\(\), \.\.\.\(exRow \? \[exRow\] : \[\]\)\]\)/);
   assert.match(JS, /if \(roster\.size === 0 && !exRow\) \{/, 'an empty roster with the explainer on it is not "no agents yet"');
-  assert.match(JS, /if \(r\.explainer\) return explainerCardHtml\(false\);/);
+  // The Active tab draws the explainer's own card, every other row through activeCardHtml (PR #239 Miguel S8).
+  assert.match(JS, /\(r\.explainer \? explainerCardHtml\(false\) : activeCardHtml\(r, counts\)\)/);
 });
 
 test('the explainer\'s card is keyed by the fixed id for medals, and wears its name only as a label (a rename keeps its medals)', () => {

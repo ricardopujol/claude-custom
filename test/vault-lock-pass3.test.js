@@ -12,6 +12,7 @@
  * one layer up.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const os = require('os');
@@ -93,8 +94,7 @@ test('I1: the renderer takes the stamp FROM the display, not from its own list',
   // The coupling is what broke: the renderer knew the display's state vocabulary
   // and was not updated when the vocabulary grew. Source-asserted because
   // renderer.js needs a real DOM.
-  const renderer = fs.readFileSync(
-    path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const renderer = rendererSource();
   assert.match(renderer, /const stamp = d\.stamp/,
     'the renderer must read the stamp the display computed');
   assert.doesNotMatch(renderer, /d\.state === 'confirm-melt' \?/,

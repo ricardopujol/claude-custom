@@ -13,11 +13,12 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const SRC = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const SRC = rendererSource();
 
 test('renderer.js has at most ONE `msg.type === ...` branch per message type', () => {
   const counts = new Map();

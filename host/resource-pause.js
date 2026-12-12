@@ -34,7 +34,6 @@ const TEXT = {
 const reasonText = reason => TEXT[reason] || stopText(reason);
 
 const asKey = r => (r && Number.isInteger(r.pid) ? keyOf(r.pid, r.startTime) : null);
-const asTarget = r => ({ pid: r.pid, start: r.start });
 
 function createPauser({ readProcs, hostPids, suspend, store, log = () => {}, setTimer = setTimeout, clearTimer = clearTimeout }) {
   const busy = new Set();      // pids of the subtrees being paused or resumed right now

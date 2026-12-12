@@ -5,14 +5,15 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
-const { CONTROL_TYPES, parseControlFrame } = require('../host/control');
+const { CONTROL_TYPES, parseControlFrame, controlHandler } = require('./host-controls');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
 const HOST = read('host', 'host.js');
-const RENDERER = read('app', 'renderer.js');
+const RENDERER = rendererSource();
 const HTML = read('app', 'renderer.html');
 
 function block() {
@@ -61,9 +62,7 @@ test('hello carries the list, so a window that attached late shows it', () => {
 test('the dismiss frame is a control type (or it would be TYPED into the pty) and the host answers it', () => {
   assert.ok(CONTROL_TYPES.has('docs-drift'));
   assert.deepStrictEqual(parseControlFrame(JSON.stringify({ type: 'docs-drift', action: 'dismiss', id: 'abc' })), { type: 'docs-drift', action: 'dismiss', id: 'abc' });
-  const i = HOST.indexOf("if (msg.type === 'docs-drift') {");
-  assert.ok(i !== -1);
-  const handler = HOST.slice(i, HOST.indexOf("if (msg.type === 'git-tree')", i));
+  const handler = controlHandler('docs-drift');
   assert.match(handler, /msg\.action === 'dismiss' && typeof msg\.id === 'string'/);
   assert.match(handler, /const r = drift\.dismiss\(msg\.id\);/);
   // a failed write is said to the window that asked (PR #153 Miguel I4); a good one is not echoed on top of the broadcast
@@ -76,5 +75,5 @@ test('the page draws it in the git panel and sends only a dismiss', () => {
   assert.match(HTML, /<script src="\.\/docs-drift-display\.js"><\/script>/);
   assert.match(RENDERER, /applyDocsDrift\(msg\.docsDrift\);/);
   assert.match(RENDERER, /if \(msg\.type === 'docs-drift'\) \{\s*applyDocsDrift\(msg\);/);
-  assert.match(RENDERER, /JSON\.stringify\(\{ type: 'docs-drift', action: 'dismiss', id \}\)/);
+  assert.match(RENDERER, /sendJson\(\{ type: 'docs-drift', action: 'dismiss', id \}\)/);
 });

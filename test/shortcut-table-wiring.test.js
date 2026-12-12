@@ -5,6 +5,7 @@
  * repo-scanning, so deliberately NOT in Stryker's command (test/stryker-config.test.js REPO_SCANNING).
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -25,9 +26,11 @@ test('every action shortcutFor can return has a row (a key added there without a
 });
 
 test('every action main.js dispatches on has a row', () => {
-  const src = read('app', 'main.js');
+  // registerShortcuts moved into app/project-window.js (indented, so its end is found by brace matching, not by a column-0 brace)
+  const src = require('./main-source').mainProcessSource();
   const start = src.indexOf('function registerShortcuts(');
-  const body = src.slice(start, src.indexOf('\n}', start));
+  assert.ok(start !== -1, 'registerShortcuts exists');
+  const body = require('./main-source').bodyAt(src, start);
   const used = new Set([...body.matchAll(/action === '([a-z-]+)'/g)].map(m => m[1]));
   assert.ok(used.size >= 7, [...used].join());
   const inTable = new Set(ROWS.map(r => r.action).filter(Boolean));
@@ -35,7 +38,7 @@ test('every action main.js dispatches on has a row', () => {
 });
 
 test('every key the renderer handles itself is a row, and the code it points at is still there', () => {
-  const js = read('app', 'renderer.js');
+  const js = rendererSource();
   const own = ROWS.filter(r => r.handler === 'renderer');
   for (const needle of ["e.code === 'KeyD'", 'isPanelToggle(e)', 'isPasteKey(e)', 'copyKeyAction(', "e.key === 'Enter' && e.shiftKey"]) {
     assert.ok(js.includes(needle), `renderer.js no longer contains ${needle}: update the table`);

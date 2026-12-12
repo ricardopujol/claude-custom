@@ -218,7 +218,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
 ${electronLog.slice(-3000)}`);
     }
     check('1 the field is in the strip', !!(s1 && s1.field));
-    check('1 the chip names the project', !!s1 && s1.chip === 'probeproj', s1 && s1.chip);
+    check('1 the chip names the project, as a choice (#201: → probeproj ▾)', !!s1 && s1.chip === '→ probeproj ▾', s1 && s1.chip);
     check('1 the counter says 0 filed', !!s1 && s1.count === '0 filed', s1 && s1.count);
     check('1 both strip scripts loaded (no shared-scope abort)', !!s1 && s1.scripts === true);
     await shoot(strip, '1-strip.png');

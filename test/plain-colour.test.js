@@ -1,6 +1,7 @@
 'use strict';
 /** BACKLOG #92 + Dexter 1 (PR #175): Plain colour keeps the terminal's text readable, the way the terminal background does without a picture. */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
@@ -28,7 +29,7 @@ test('an app colour that already reads is painted as it is (the guard only moves
 });
 
 test('the page paints the colour from plainColourOf and the stylesheet uses it behind #bg', () => {
-  const js = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+  const js = rendererSource();
   const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
   assert.match(js, /bgMedia\.plainColourOf\(theme\)/);
   assert.match(js, /setProperty\('--plain-colour'/);

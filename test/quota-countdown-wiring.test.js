@@ -5,12 +5,13 @@
  * verify/probe-quota-countdown.js.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const read = (f) => fs.readFileSync(path.join(__dirname, '..', f), 'utf8').replace(/\r\n/g, '\n');
-const renderer = read('app/renderer.js');
+const renderer = rendererSource();
 const html = read('app/renderer.html');
 const host = read('host/host.js');
 

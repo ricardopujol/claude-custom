@@ -1,0 +1,73 @@
+{
+  "v": 1,
+  "run_id": "20261206-101500-postgres-or-sqlite-a1b2",
+  "label": "Postgres or SQLite for the ledger?",
+  "prompt": "Postgres or SQLite for a single-user ledger?",
+  "started_at": "2026-12-06T10:15:00.000Z",
+  "finished_at": "2026-12-06T10:16:10.000Z",
+  "total_cost_usd": 0.25023,
+  "verdict": "SQLite: one user, one file, no server.",
+  "seats": [
+    {
+      "model": "openai/gpt-6.2-astra",
+      "label": "GPT-6.2 Astra",
+      "pick": "SQLite",
+      "gist": "One user needs no server.",
+      "answer": "SQLite. <b>One</b> file.\nNo server to run.",
+      "status": "ok",
+      "error": null,
+      "cost_usd": 0.04123,
+      "prompt_tokens": 61,
+      "completion_tokens": 1020,
+      "truncated": true
+    },
+    {
+      "model": "google/gemini-4-argon",
+      "label": "Gemini 4 Argon",
+      "pick": null,
+      "gist": null,
+      "answer": null,
+      "status": "error",
+      "error": {
+        "code": "timeout",
+        "message": "no answer after 120 s"
+      },
+      "cost_usd": 0.1605,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "truncated": false
+    },
+    {
+      "model": "x-ai/grok-4.7",
+      "label": "Grok 4.7",
+      "pick": null,
+      "gist": null,
+      "answer": null,
+      "status": "error",
+      "error": {
+        "code": "pending",
+        "message": "the call never settled; the ledger keeps its reservation"
+      },
+      "cost_usd": 0.0485,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "truncated": false
+    },
+    {
+      "model": "deepseek/deepseek-v4",
+      "label": "DeepSeek V4",
+      "pick": null,
+      "gist": null,
+      "answer": null,
+      "status": "error",
+      "error": {
+        "code": "budget_exceeded",
+        "message": "the monthly cap of $20.00 would be exceeded"
+      },
+      "cost_usd": 0,
+      "prompt_tokens": null,
+      "completion_tokens": null,
+      "truncated": false
+    }
+  ]
+}

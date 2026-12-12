@@ -11,12 +11,13 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource, dockProbeSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
-const JS = strip(fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8').replace(/\r\n/g, '\n'));   // a CRLF checkout reads the same
+const JS = strip(rendererSource());   // a CRLF checkout reads the same
 
 function fnBody(name) {
   const start = JS.indexOf(`function ${name}(`);
@@ -37,7 +38,7 @@ test('Dexter F2 / Miguel B1: a redraw moves focus only as renderEffects says -- 
 });
 
 test('Dexter F1 / Miguel I2: a drop ends the drag BEFORE the move redraws away its source', () => {
-  const at = JS.search(/window\.addEventListener\('pointerup', \(\) => \{\r?\n\s+if \(!press\) return;/);
+  const at = JS.search(/window\.addEventListener\('pointerup', \(e\) => \{\r?\n\s+if \(!press \|\| e\.pointerId !== press\.pointerId\) return;/);
   assert.ok(at !== -1, 'the tab drag\'s pointerup handler must be findable');
   const handler = JS.slice(at, JS.indexOf('  });', at));
   const end = handler.indexOf('end();');
@@ -152,9 +153,59 @@ test('PR #100 Miguel I4: tab and rail buttons have a focus ring that sits inside
 test('PR #100 Miguel S1: a tab drag reads the dock\'s rectangle once at its start and rebuilds the overlay only when the zones change', () => {
   assert.doesNotMatch(JS, /pointInDock/, 'no per-move getBoundingClientRect');
   assert.match(JS, /rect: dock\.getBoundingClientRect\(\), viewport: dockViewport\(\)/);
-  assert.match(JS, /drag\.at = \{ x: e\.clientX - drag\.rect\.left, y: e\.clientY - drag\.rect\.top \};/);
+  // BACKLOG #109: the move's point arrives through pressStep's `follow(x, y)`, still against the rectangle read at the start.
+  assert.match(JS, /drag\.at = \{ x: x - drag\.rect\.left, y: y - drag\.rect\.top \};/);
   assert.match(JS, /zonesAt\(lastPlan \? lastPlan\.boxes : \[\], drag\.viewport, drag\.at, \{ exclude: drag\.exclude \}\)/);
   assert.match(JS, /if \(sig !== drag\.sig\) \{ drag\.sig = sig; drawZones\(hit\.zones\); \}/);
+});
+
+test('#109: a rail button starts the same drag as a tab name, through pressStep, and a drop on the rail only reorders it', () => {
+  // PR #241 Dexter 3: one pointer at a time. Another pointer's down, moves and release are ignored; the same pointer pressing
+  // again (a lost release) ends the old press first, so no ghost leaks and the swallowed click isn't cleared by a stranger.
+  assert.match(JS, /if \(press && e\.pointerId !== press\.pointerId\) return;\n\s+if \(press\) end\(\);\n\s+swallowClick = false;/);
+  assert.match(JS, /window\.addEventListener\('pointermove', \(e\) => \{\n\s+if \(!press \|\| e\.pointerId !== press\.pointerId\) return;/);
+  const down = JS.search(/document\.addEventListener\('pointerdown', \(e\) => \{\n(?:\s+\/\/[^\n]*\n)*\s+if \(press && e\.pointerId/);
+  assert.ok(down !== -1, 'the tab drag\'s press handler must be findable');
+  const press = JS.slice(down, JS.indexOf('\n  });', down));
+  assert.match(press, /closest\('\.zone-tabs button\[data-module\], \.drail button\[data-module\]'\)/, 'a rail button is a handle too');
+  assert.match(press, /opts: rail \? DD\.PRESS\.rail : DD\.PRESS\.tab/);
+  assert.match(JS, /const out = DD\.pressStep\(press\.st, ev, press\.opts\);/);
+  // The drag's click is the drag's: the page's click handler asks before it opens the rail's panel. No capture listener and no
+  // stopPropagation (test/renderer-mouse-passthrough.test.js: they could starve the terminal of its clicks).
+  assert.match(JS, /tabDragClaimsClick = \(e\) => \{\n\s+if \(!swallowClick\) return false;\n\s+swallowClick = false;\n\s+return e\.detail !== 0;\n\s+\};/);
+  assert.match(JS, /if \(button\.parentNode\.classList\.contains\('drail'\)\) \{\n\s+if \(tabDragClaimsClick\(e\)\) return;[^\n]*\n\s+openPeek\(id, e\.detail === 0\);/);
+  assert.match(JS, /DD\.railDrop\(DD\.zonesAt\(/);
+  const up = JS.search(/window\.addEventListener\('pointerup', \(e\) => \{\n\s+if \(!press \|\| e\.pointerId !== press\.pointerId\) return;/);
+  const release = JS.slice(up, JS.indexOf('\n  });', up));
+  assert.match(release, /if \(d\.target\.rail === 'dock'\) \{ commitPlacement\(DTm\.moveOnRail\(settledLayout\(\), d\.id, d\.target\.before\)\); return; \}/);
+  assert.ok(release.indexOf('end();') < release.indexOf('moveOnRail'), 'ended before the reorder redraws the rail');
+  // PR #241 Dexter 2 / Miguel M2: the rail scrolls under a drag, so its scroll measures the slots again and re-judges the point;
+  // and a pointer held near either end scrolls it (railScrollStep, one frame at a time). The listener goes with the drag.
+  assert.match(JS, /if \(drag\.railEl\) drag\.railEl\.addEventListener\('scroll', onRailScroll, \{ passive: true \}\);/);
+  assert.match(JS, /function onRailScroll\(\) \{\n\s+if \(!drag \|\| !press\) return;\n\s+drag\.rail = railSlots\(drag\.rect, drag\.id\);\n\s+follow\(press\.cx, press\.cy\);/);
+  assert.match(JS, /if \(drag\.railEl\) drag\.railEl\.removeEventListener\('scroll', onRailScroll\);/);
+  assert.match(JS, /const step = DD\.railScrollStep\(drag\.rail, drag\.at\);/);
+  // PR #241 Dexter 4 / Miguel L6: only a module ON the dock rail gets the rail's slots, so a docked tab over the rail draws no line
+  // (verify/probe-rail-drag.js case 2 reads the lines mid-drag).
+  assert.match(JS, /const railed = placementLayout\(\)\.rail;\n\s+if \(!Array\.isArray\(railed\) \|\| !railed\.includes\(id\)\) return null;/);
+  // PR #241 Miguel L7: a drag measures the dock, its size and the rail once; a resize mid-drag would leave all three stale, so it
+  // ends the drag, as a blur does, and nothing is committed.
+  assert.match(JS, /window\.addEventListener\('resize', \(\) => \{ cancelTabDrag\(\); \}\);/);
+  // PR #241 Miguel L5: the move path. A pointermove keeps the point and feeds pressStep; its 'start' begins the drag and follows
+  // the point, its 'move' follows it; nothing else draws a drag.
+  const moveAt = JS.search(/window\.addEventListener\('pointermove', \(e\) => \{\n\s+if \(!press \|\| e\.pointerId/);
+  const moveHandler = JS.slice(moveAt, JS.indexOf('\n  });', moveAt));
+  assert.match(moveHandler, /press\.cx = e\.clientX;\n\s+press\.cy = e\.clientY;\n\s+feed\(\{ type: 'move'/);
+  assert.match(JS, /if \(out\.effect === 'start'\) \{ begin\(\); follow\(press\.cx, press\.cy\); \} else if \(out\.effect === 'move'\) follow\(press\.cx, press\.cy\);/);
+  // PR #241 Miguel L1: one clock for the press and its hold, and an early timer re-armed for the rest.
+  assert.doesNotMatch(JS, /feed\(\{ type: '(?:down|move)'[^}]*e\.timeStamp/, 'no event of a press on the event\'s own clock');
+  assert.match(JS, /feed\(\{ type: 'down', x: e\.clientX, y: e\.clientY, t: performance\.now\(\) \}\);/);
+  assert.match(JS, /feed\(\{ type: 'move', x: e\.clientX, y: e\.clientY, t: performance\.now\(\) \}\);/);
+  assert.match(JS, /const left = drag \? null : DD\.holdRemaining\(mine\.st, now, mine\.opts\);\n\s+if \(left !== null && left > 0\) mine\.timer = setTimeout\(fire, left\);/);
+  // PR #241 Dexter 1: only pressStep's 'drop' commits. A hold-started drag released unmoved answers 'cancel', and a cancel never docks.
+  assert.match(release, /const effect = feed\(\{ type: 'up' \}\);/);
+  assert.match(release, /if \(!d \|\| effect !== 'drop' \|\| !d\.target\) return;/);
+  assert.ok(release.indexOf("effect !== 'drop'") < release.indexOf('commitPlacement('), 'judged before anything is committed');
 });
 
 test('D2: a float move or resize is drawn while it goes and saved once on release, on the placement as it is NOW; a press only raises, in the selection', () => {
@@ -187,7 +238,12 @@ test('PR #102 Dexter 2/6, Miguel Y2/S4: a float drag starts after 3 px, follows 
   assert.match(JS, /renderLayout\(\{ refit: false \}\)/, 'a float move does not change the terminal\'s rectangle');
   assert.match(JS, /const same = placementOf\(incoming\) === placementOf\(globalLayout\);\r?\n\s+globalLayout = incoming;\r?\n\s+if \(!ownLayout && !same\) renderLayout\(\);/, 'the echo of this window\'s own save is not redrawn (it would refit the terminal)');
   assert.match(JS, /function renderLayout\(\{ userAction = false, refit = true, settle = false, quiet = false \} = \{\}\)/);
-  assert.match(JS, /if \(refit\) setTimeout\(\(\) => \{ try \{ fit\.fit\(\); sendResize\(\); \} catch \{\} \}, 0\);/);
+  // BACKLOG #177: the refit is the settled one (app/term-fit.js), which tells the pty only a changed size.
+  assert.match(JS, /if \(refit\) setTimeout\(\(\) => \{ try \{ refitTerminal\(\); \} catch \{\} \}, 0\);/);
+  assert.match(JS, /function refitTerminal\(\) \{\r?\n\s+window\.termFit\.settleFit\(/);
+  // PR #240 C3 (Dexter 3, Miguel I3): the settled size reaches the pty, and only when it changed: the function's last line, then its end.
+  assert.match(JS, /function refitTerminal\(\) \{[\s\S]{0,900}?\r?\n\s+\}\);\r?\n\s+if \(window\.termFit\.needsSend\(\{ cols: term\.cols, rows: term\.rows \}, lastSentResize\)\) sendResize\(\);\r?\n\}/,
+    'refitTerminal ends by telling the pty the settled size, gated on needsSend against what it was told last');
 });
 
 test('PR #102 Miguel Y4: pressing a float\'s bar or grip does not take keyboard focus out of a field inside it (the press cancels the mousedown default)', () => {
@@ -258,7 +314,8 @@ test('D4: a rail\'s button opens its popover instead of selecting a tab nobody c
   const at = JS.indexOf("document.addEventListener('click', (e) => {\n  const pinButton = e.target.closest('.dpin');");
   assert.ok(at !== -1, 'the tab and rail click handler must be findable');
   const handler = JS.slice(at, JS.indexOf('\n});', at));
-  assert.match(handler, /if \(button\.parentNode\.classList\.contains\('drail'\)\) \{ openPeek\(id, e\.detail === 0\); return; \}/);
+  // #109: the click a drag from the rail button left behind is the drag's, asked first; any other click opens the popover.
+  assert.match(handler, /if \(button\.parentNode\.classList\.contains\('drail'\)\) \{\n\s+if \(tabDragClaimsClick\(e\)\) return;[^\n]*\n\s+openPeek\(id, e\.detail === 0\);\n\s+return;\n\s+\}/);
   assert.match(handler, /railEvent\(\{ type: 'tab', module: id \}\)/);
   assert.match(handler, /if \(pinButton\) \{ togglePin\(pinButton\.dataset\.pin\); return; \}/, 'the Pin button is no tab (#85)');
   assert.match(handler, /renderLayout\(\{ refit: false \}\)/, 'a popover never changes the terminal\'s rectangle');
@@ -346,7 +403,7 @@ test('PR #159 Miguel B1: Escape is the popover\'s only when focus is in it or on
 });
 
 test('PR #159 Miguel I2 / Dexter 4: the popover closes when the keyboard leaves it, and a keyboard move starting from it draws it away', () => {
-  assert.match(JS, /document\.addEventListener\('focusout', \(e\) => \{\s+const to = e\.relatedTarget;\s+if \(!peek \|\| !to \|\| !to\.closest \|\| to\.closest\('\.dpeek, \.drail'\)\) return;/);
+  assert.match(JS, /document\.addEventListener\('focusin', \(e\) => \{\s+if \(!peek \|\| !window\.dockTreeView\.focusClosesPeek\(e\.target, e\.relatedTarget\)\) return;/);
   assert.match(JS, /if \(peek\) \{ railEvent\(\{ type: 'drop' \}\); renderLayout\(\{ refit: false \}\); \}/);
 });
 
@@ -392,36 +449,51 @@ test('PR #159 Miguel I1: the rail button press follows peekFocus -- popover on o
 
 test('PR #159 Dexter 6: an operation on the placement is built on the layout AFTER a pending key burst is saved, so a push that arrived in the burst survives', () => {
   assert.match(JS, /function settledLayout\(\) \{ if \(flushKeyBurst\) flushKeyBurst\(\); return placementLayout\(\); \}/);
-  assert.doesNotMatch(JS, /DTm\.(dock|hide|show)\(placementLayout\(\)/, 'a dock / hide / show built on the drawn layout would carry a stale whole into the save');
-  assert.strictEqual([...JS.matchAll(/DTm\.(dock|hide|show)\(settledLayout\(\)/g)].length, 11, 'every operation site');
+  const withProbe = JS + strip(dockProbeSource());   // the probe driver's moves are operation sites too
+  assert.doesNotMatch(withProbe, /DTm\.(dock|hide|show)\(placementLayout\(\)/, 'a dock / hide / show built on the drawn layout would carry a stale whole into the save');
+  assert.strictEqual([...withProbe.matchAll(/DTm\.(dock|hide|show)\(settledLayout\(\)/g)].length, 11, 'every operation site');
   assert.match(JS, /box\.addEventListener\('change', \(\) => \{\n\s+const l = settledLayout\(\);/, 'the layout menu\'s ticks too');
 });
 
-// --- #85: the dock rail's hover, the Pin button ----------------------------------------------------------------
+// --- #85: the dock rail (click only), the Pin button ----------------------------------------------------------------
 
-test('#85: the rail\'s state is fed only through railEvent, which owns the two timers (100 ms open, 100 ms grace)', () => {
-  assert.match(JS, /const RAIL_OPEN_MS = 100;/);
-  assert.match(JS, /const RAIL_CLOSE_MS = 100;/);
+test('#85, #138: the rail\'s state is fed only through railEvent, which owns no timers: side tabs open on click only', () => {
+  assert.doesNotMatch(JS, /RAIL_OPEN_MS|RAIL_CLOSE_MS|railOpenTimer|railCloseTimer/, 'no hover timers');
   const body = fnBody('railEvent');
   assert.match(body, /railSt = window\.dockTreeView\.railAfter\(railSt, ev\);/);
   assert.match(body, /peek = railSt\.module === null \? null : \{ module: railSt\.module \};/, 'peek is derived, never set elsewhere');
-  assert.match(body, /railEvent\(\{ type: 'open-timer', module: m \}\)[^\n]*RAIL_OPEN_MS/);
-  assert.match(body, /railEvent\(\{ type: 'close-timer' \}\)[^\n]*RAIL_CLOSE_MS/);
+  assert.doesNotMatch(body, /setTimeout/);
   assert.strictEqual([...JS.matchAll(/^\s+peek = /gm)].length, 1, 'one assignment: in railEvent');
   assert.doesNotMatch(JS, /peekAfter\(/, 'the page uses railAfter');
 });
 
-test('#85: hovering a dock-rail tab enters it, the panel or the strip keeps it, anything else leaves; touch has no hover', () => {
-  const at = JS.indexOf("document.addEventListener('pointerover', (e) => {");
-  assert.ok(at !== -1, 'the hover handler must be findable');
-  const handler = JS.slice(at, JS.indexOf('\n});', at));
-  assert.match(handler, /e\.pointerType === 'touch'/);
-  assert.match(handler, /t\.closest\('\.drail\[data-rail="dock"\] button\[data-module\]'\)/, 'only the dock\'s own rail hovers: a folded group\'s rail stays click-only');
-  assert.match(handler, /\{ type: 'enter', module: tab\.dataset\.module \}/);
-  assert.match(handler, /t\.closest\('\.dpeek'\)\) ev = \{ type: 'enter-panel' \}/, 'the rail strip is not the panel (Dexter 3)');
-  assert.match(handler, /ev = \{ type: 'leave' \}/);
-  assert.match(handler, /if \(ev && railEvent\(ev\)\) renderLayout\(\{ refit: false \}\);/, 'a hover never changes the terminal\'s rectangle');
-  assert.match(JS, /document\.documentElement\.addEventListener\('pointerleave', \(\) => \{ if \(railEvent\(\{ type: 'leave' \}\)\)/);
+test('#138: the page only ever sends the rail click-only events (no hover event, whatever it is called)', () => {
+  const sent = new Set([...JS.matchAll(/railEvent\(\{ type: '([^']+)'/g)].map(m => m[1]));
+  const allowed = new Set(['click', 'tab', 'escape', 'outside', 'drop', 'gone']);
+  assert.ok(sent.size >= 5, [...sent].join());
+  for (const t of sent) assert.ok(allowed.has(t), `railEvent type '${t}' is not a click-only event`);
+  assert.doesNotMatch(JS, /document\.addEventListener\('(pointerover|pointerenter|mouseover|mouseenter)'/, 'no document-level hover listener');
+});
+
+test('#138 (Ricardo round 2): only the terminal closes an open side panel: a press in it, or the keyboard going into it', () => {
+  const at = JS.indexOf("document.addEventListener('pointerdown', (e) => {\n  if (!peek) return;");
+  assert.ok(at !== -1, 'the press handler must be findable');
+  const press = JS.slice(at, JS.indexOf('\n});', at));
+  assert.match(press, /if \(!window\.dockTreeView\.inTerminal\(e\.target\)\) return;/);
+  assert.match(press, /railEvent\(\{ type: 'outside' \}\)/);
+  const fo = JS.indexOf("document.addEventListener('focusin', (e) => {");
+  const focus = JS.slice(fo, JS.indexOf('\n});', fo));
+  assert.match(focus, /focusClosesPeek\(e\.target, e\.relatedTarget\)/, 'the decision must see where focus CAME FROM (Miguel B1/I1: the app\'s own term.focus() and a window refocus have none)');
+  assert.doesNotMatch(focus, /inTerminal\(e\.target\)\) return;/, 'a bare inTerminal(target) check closes the panel on the app\'s own term.focus()');
+  assert.match(focus, /railEvent\(\{ type: 'outside' \}\)/);
+});
+
+test('#138: the press plumbing for native views is gone: nothing tells the page about a press in Claude\'s panel or the Preview', () => {
+  assert.doesNotMatch(JS, /onPressed|canvas:pressed/);
+  // project-window.js holds the window's side of it (the views, the tab page's wiring): a negative scan has to read it too
+  for (const f of ['main.js', 'project-window.js', 'preload.js', 'canvas-views.js', 'preview-views.js']) {
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '..', 'app', f), 'utf8'), /canvas:pressed|tellPressed|onPress\b|onPressed/, f);
+  }
 });
 
 test('#85: the Pin button, the menu and the fold all go through the model\'s pin / unpin / showOnRail / unpinGroup', () => {
@@ -430,11 +502,6 @@ test('#85: the Pin button, the menu and the fold all go through the model\'s pin
   assert.match(pin, /const l = settledLayout\(\);/);
   assert.match(JS, /commitPlacement\(DTm\.showOnRail\(l, row\.id\)/, 'ticking a hidden panel in the Window menu brings it back as a rail tab');
   assert.match(JS, /commitPlacement\(DTm\.unpinGroup\(settledLayout\(\), home\.id\)/);
-});
-
-test('#85 Miguel Y2: a press or focus inside the open panel holds it open', () => {
-  assert.match(JS, /if \(inside\) \{ railEvent\(\{ type: 'hold' \}\); return; \}/);
-  assert.match(JS, /document\.addEventListener\('focusin', \(e\) => \{\s+if \(peek && e\.target\.closest && e\.target\.closest\('\.dpeek'\)\) railEvent\(\{ type: 'hold' \}\);/);
 });
 
 test('#85 PR #168 Miguel B2: the tab menu Pin, Unpin and Unpin group follow the Just this tab check', () => {
@@ -452,10 +519,10 @@ test('#85 PR #168 Miguel Y1 / Y5: after Pin or Pinned the keyboard follows the p
   assert.match(body, /getElementById\('dock-announce'\)\.textContent = /);
 });
 
-test('#85 PR #168 Miguel Y3: every show-this-panel path (the Resources link, the canvas) goes through revealModule, which opens a railed panel held', () => {
+test('#85 PR #168 Miguel Y3: every show-this-panel path (the Resources link, the canvas) goes through revealModule, which opens a railed panel', () => {
   const body = fnBody('revealModule');
   assert.match(body, /railEvent\(\{ type: 'click', module: id \}\)/);
-  assert.match(body, /!\(railSt\.module === id && railSt\.held\)/, 'a panel already held open is not closed by asking to show it');
+  assert.match(body, /railSt\.module !== id/, 'a panel already open is not closed by asking to show it');
   assert.match(body, /DTm\.show\(settledLayout\(\), id\)/);
   assert.doesNotMatch(JS.replace(body, ''), /if \(placementLayout\(\)\.hidden\.includes\(/, 'no path decides hidden-or-not by itself');
 });
@@ -479,5 +546,14 @@ test('PR #189 Miguel 2: pushed layouts and this tab\'s own override are read the
 });
 
 test('PR #189 Miguel 5: no probe action drives a popover tab any more (the popover shows one tab)', () => {
-  assert.doesNotMatch(JS, /case 'peekTabClick'/);
+  assert.doesNotMatch(strip(dockProbeSource()), /case 'peekTabClick'/);
+});
+
+test('the probe driver lives in app/dock-probe.js: loaded before renderer.js, installed by it only on a ?probe=1 page', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.html'), 'utf8');
+  const at = (f) => html.indexOf(`<script src="./${f}"></script>`);
+  assert.ok(at('dock-probe.js') !== -1 && at('dock-probe.js') < at('renderer.js'), 'dock-probe.js loads before renderer.js');
+  assert.match(JS, /^if \(new URLSearchParams\(location\.search\)\.get\('probe'\) === '1'\) window\.dockProbe\.install\(\);$/m);
+  assert.doesNotMatch(JS, /window\.__dockProbe = /, 'the driver is defined in dock-probe.js only');
+  assert.match(strip(dockProbeSource()), /^function install\(\) \{\n  const rectOf = /m, 'install() defines the driver; nothing runs at load');
 });

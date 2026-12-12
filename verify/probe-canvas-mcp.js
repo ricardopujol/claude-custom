@@ -12,7 +12,7 @@
  *      (so --mcp-config ADDED to the user's servers, which probe-mcp-config.js could not show: its config had none)
  *   2  the descriptions the model is shown are the ones the server sends, including "only when the user asks"
  *   3  a tool call the fake model makes (canvas_render with a page) is run by the real CLI through the server: the page lands in
- *      <state>/canvas/<session-id>/index.html (the session id comes from the pointer file), the CLI's second request carries the
+ *      <state>/canvas/_project-<hash>/index.html (the project's page the pointer file names, #175), the CLI's second request carries the
  *      tool's answer, and no temp file is left
  *   4  canvas_list_artifacts answers from the shelf on disk
  *   5  nothing about the panel was written to the throwaway .claude.json (the flag is the whole mechanism)
@@ -21,6 +21,7 @@
  * The fake endpoint, the throwaway config and the temp state dir keep it free: no network, no real account, no global config
  * touched. The CLI child is started by this script and killed by its own PID (host/kill-tree.js); nothing is stopped by name.
  */
+const { noteChild } = require('./lib/launch-electron');   // BACKLOG #179: takes the heavy-work lock now, before anything heavy starts; noteChild records each host / claude it starts
 const http = require('http');
 const fs = require('fs');
 const os = require('os');
@@ -31,11 +32,14 @@ const ROOT = path.join(__dirname, '..');
 const { killChildTree } = require(path.join(ROOT, 'host', 'kill-tree'));
 const { buildClaudeArgs } = require(path.join(ROOT, 'host', 'settings-writer'));
 const { canvasMcpEnabled } = require(path.join(ROOT, 'host', 'canvas-settings'));
-const claudeBin = path.join(execFileSync('npm', ['root', '-g'], { encoding: 'utf8', shell: true }).trim(), '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+// The npm install's native claude.exe, else the native installer's (~/.local/bin), the same two places host/host.js looks.
+const npmClaude = path.join(execFileSync('npm', ['root', '-g'], { encoding: 'utf8', shell: true }).trim(), '@anthropic-ai', 'claude-code', 'bin', 'claude.exe');
+const claudeBin = fs.existsSync(npmClaude) ? npmClaude : path.join(os.homedir(), '.local', 'bin', process.platform === 'win32' ? 'claude.exe' : 'claude');
 
 let failures = 0;
 const check = (label, ok, detail = '') => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${label}${detail !== '' ? `  -- ${detail}` : ''}`); if (!ok) failures++; };
 const SID = 'probe-canvas-mcp-session';
+const PAGE = '_project-0123456789abcdef';               // #175: the project's page key the host's pointer carries
 const HTML = '<h1 id="probe">hello from the model</h1>';
 
 // A user MCP server, so we can see the panel's is ADDED to it.
@@ -61,7 +65,7 @@ async function runCli({ base, enabled, script }) {
     mcpServers: { userfake: { command: nodePath, args: [userServer] } },
     projects: { [work]: { hasTrustDialogAccepted: true }, [work.split(path.sep).join('/')]: { hasTrustDialogAccepted: true } } }));
   const pointerFile = path.join(state, 'canvas', '_tab-4242.json');
-  fs.writeFileSync(pointerFile, JSON.stringify({ sessionId: SID }));
+  fs.writeFileSync(pointerFile, JSON.stringify({ sessionId: SID, page: PAGE }));   // #175: the page is the project's
   fs.writeFileSync(path.join(state, 'canvas', SID, 'shelf.json'), JSON.stringify({ version: 1, items: [{ title: 'Roadmap', url: 'https://claude.ai/artifact/aaa', time: '2026-10-05T12:00:00.000Z' }] }));
   const before = fs.readFileSync(claudeJson, 'utf8');
 
@@ -111,6 +115,7 @@ async function runCli({ base, enabled, script }) {
   const canvasMcp = enabled ? { nodePath: nodePath, scriptPath: script, root: state, pointerFile } : null;
   const args = [...buildClaudeArgs({ helperExists: false, canvasMcp }), '-p', 'show me something', '--model', 'haiku'];
   const child = spawn(claudeBin, args, { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  noteChild(child);   // the lock's work record: a live child keeps this probe a live holder (BACKLOG #112)
   const started = Date.now();
   let out = ''; child.stdout.on('data', d => { out += d; }); child.stderr.on('data', d => { out += d; });
   const code = await new Promise(r => { const t = setTimeout(() => { try { killChildTree(child); } catch { /* gone */ } r('timeout'); }, 90000); child.on('exit', c => { clearTimeout(t); r(c); }); });
@@ -131,9 +136,9 @@ async function runCli({ base, enabled, script }) {
     check('1: ...and the user\'s own server\'s tool too: --mcp-config ADDED, it did not replace', names.includes('mcp__userfake__user_tool'), JSON.stringify(names.filter(n => n.startsWith('mcp__'))));
     const render = toolList.find(t => t.name === 'mcp__canvas__canvas_render');
     check('2: the model is shown the description that says the panel changes only when the user asks', !!render && /ONLY when the user asks/.test(render.description) && /claudePanel\.send/.test(render.description) && /fetch\(/.test(render.description), render ? render.description.slice(0, 120) : 'no tool');
-    const page = path.join(on.state, 'canvas', SID, 'index.html');
-    check('3: the real CLI ran canvas_render through the server: the page is on disk in the session folder from the pointer file', fs.existsSync(page) && fs.readFileSync(page, 'utf8') === '<h1 id="probe">hello from the model</h1>', fs.existsSync(page) ? fs.readFileSync(page, 'utf8') : 'no file');
-    check('3: ...and no temp file is left behind', fs.readdirSync(path.join(on.state, 'canvas', SID)).every(f => !f.endsWith('.tmp')), JSON.stringify(fs.readdirSync(path.join(on.state, 'canvas', SID))));
+    const page = path.join(on.state, 'canvas', PAGE, 'index.html');
+    check('3: the real CLI ran canvas_render through the server: the page is on disk in the project\'s page folder the pointer names (#175)', fs.existsSync(page) && fs.readFileSync(page, 'utf8') === '<h1 id="probe">hello from the model</h1>', fs.existsSync(page) ? fs.readFileSync(page, 'utf8') : 'no file');
+    check('3: ...and no temp file is left behind', fs.readdirSync(path.join(on.state, 'canvas', PAGE)).every(f => !f.endsWith('.tmp')), JSON.stringify(fs.readdirSync(path.join(on.state, 'canvas', PAGE))));
     const results = on.requests.filter(Boolean).flatMap(b => (b.messages || []).flatMap(m => (Array.isArray(m.content) ? m.content : []).filter(c => c.type === 'tool_result')));
     const texts = results.map(r => (Array.isArray(r.content) ? r.content.map(c => c.text).join('') : String(r.content)));
     check('3: the tool\'s answer reached the model ("Rendered N bytes")', texts.some(t => new RegExp('Rendered ' + Buffer.byteLength(HTML) + ' bytes').test(t)), JSON.stringify(texts).slice(0, 300));

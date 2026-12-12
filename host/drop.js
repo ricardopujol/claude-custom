@@ -52,9 +52,14 @@
  * elevation on Windows, and a junction named like a file defeats every check
  * here because the string is innocent and the target is not. The CALLER must
  * hand over real paths (`fs.realpathSync`); `handleDrop` in host/host.js does.
+ * The home and config-dir rules also judge the REAL folder of both sides
+ * (`keysOf`, PR #257 Dexter 7), so a junction spelling of home is refused even
+ * when a caller forgot to resolve, or when home itself is the junction spelling.
  */
 
+const os = require('os');
 const path = require('path');
+const { realPathLoose } = require('./real-path');
 
 // One drag can carry a whole folder. Past a couple of dozen the prompt is
 // unusable anyway, and a thousand paths typed into a pty wedges the session.
@@ -80,16 +85,27 @@ const SENSITIVE_ROOTS = Object.freeze([
 ]);
 
 const BACKSLASH = String.fromCharCode(92);
-const LONG_PREFIX_UNC = new RegExp('^' + BACKSLASH.repeat(4) + '\\?' + BACKSLASH.repeat(2) + 'UNC' + BACKSLASH.repeat(2), 'i');
-const LONG_PREFIX = new RegExp('^' + BACKSLASH.repeat(4) + '\\?' + BACKSLASH.repeat(2));
+// `\\?\` (extended-length) and `\\.\` (Win32 device), with either slash in any of the three places Windows accepts one.
+const SEP = '[' + BACKSLASH.repeat(2) + '/]';
+const LONG_PREFIX_UNC = new RegExp('^' + SEP + SEP + '[?.]' + SEP + 'UNC' + SEP, 'i');
+const LONG_PREFIX = new RegExp('^' + SEP + SEP + '[?.]' + SEP);
 const ALL_BACKSLASHES = new RegExp(BACKSLASH.repeat(2), 'g');
 
-// The Windows extended-length prefix is stripped so the path underneath is the
-// thing judged: `\\?\C:\x` is `C:\x`, `\\?\UNC\srv\share` is `\\srv\share`.
+// The Windows extended-length and device prefixes are stripped so the path
+// underneath is the thing judged: `\\?\C:\x` and `\\.\C:\x` are `C:\x`,
+// `\\?\UNC\srv\share` and `\\.\UNC\srv\share` are `\\srv\share`. Left on, a
+// prefixed path reads as a four-segment UNC path that no rule knows, and
+// `\\.\C:\Users\me\x.txt` granted home (PR #274 Miguel Y1). Stripped until
+// none is left, so a doubled prefix can't hide one; a device that is not a
+// drive (`\\.\pipe\x`, `\\?\GLOBALROOT\...`) is left relative, and canon()
+// refuses it as not absolute.
 function stripLongPrefix(p) {
-  return String(p == null ? '' : p).trim()
-    .replace(LONG_PREFIX_UNC, BACKSLASH + BACKSLASH)
-    .replace(LONG_PREFIX, '');
+  let s = String(p == null ? '' : p).trim();
+  for (;;) {
+    const next = s.replace(LONG_PREFIX_UNC, BACKSLASH + BACKSLASH).replace(LONG_PREFIX, '');
+    if (next === s) return s;
+    s = next;
+  }
 }
 
 // Judge a path in ITS OWN dialect, not the host's. A POSIX path run through
@@ -134,6 +150,9 @@ function canon(p) {
 const isInside = (child, parent) => {
   const c = normSlashes(child);
   const p = normSlashes(parent);
+  // The POSIX root keeps its slash ('/' + '/' would ask for '//'), so it is named: it holds every POSIX path, and no UNC one
+  // (PR #274 Miguel G4).
+  if (p === '/') return c.startsWith('/') && !c.startsWith('//');
   return !!p && !!c && (c === p || c.startsWith(p + '/'));
 };
 
@@ -146,7 +165,9 @@ const isInside = (child, parent) => {
  */
 function isRootish(dir) {
   const s = normSlashes(dir);
-  if (!s) return true;                                   // '' or '/'
+  // '' and '/': normSlashes keeps a lone '/' (its trailing-slash strip needs a character before the slash), so '/' is named here
+  // or a POSIX drop of '/x.txt' grants the whole filesystem (BACKLOG #232).
+  if (!s || s === '/') return true;
   if (/^[a-z]:$/.test(s)) return true;                   // c:
   if (s.startsWith('//')) {                              // UNC
     const segs = s.slice(2).split('/').filter(Boolean);
@@ -156,38 +177,119 @@ function isRootish(dir) {
   return false;
 }
 
+// The keys a path is judged by: its own key and, for a path in this machine's
+// dialect, the key of the folder it REALLY names (junctions followed, through
+// host/real-path.js: cached, never on a network path). Both are judged and
+// either one refuses, so this can only refuse more. `C:\Users\ricar` is a
+// junction to the home `C:\Users\Ricardo Pujol`: as strings they never match,
+// so the home rule let the whole profile through (Dexter 7, PR #257). The one
+// disk read here; planDrop is otherwise pure.
+//
+// A loopback admin share adds one more key: `//localhost/c$/users/x` is the
+// local `c:/users/x`, so the home and system rules see the folder it names
+// (PR #274 Dexter F1). Any other share on this machine, and any `$` share
+// anywhere, is refused by the last rule.
+function keysOf(p) {
+  const own = normSlashes(p);
+  const c = canon(p);
+  const keys = [own];
+  if (c && flavourFor(c) === path) keys.push(normSlashes(realPathLoose(c)));
+  for (const k of [...keys]) keys.push(localKeyOf(k));
+  return keys.filter((k, i, a) => k && a.indexOf(k) === i);
+}
+
+// The hosts that are this machine: a share on one names a local folder.
+// `.` and `?` are here for a device-prefix spelling that survived as a host.
+const LOOPBACK_HOSTS = new Set(['localhost', '.', '?', '::1', '[::1]', '0--1.ipv6-literal.net']);
+function isLoopbackHost(host) {
+  if (LOOPBACK_HOSTS.has(host) || /^127(\.\d{1,3}){3}$/.test(host)) return true;
+  let me = '';
+  try { me = String(os.hostname() || '').toLowerCase(); } catch { /* no name: only the fixed list */ }
+  return !!me && host === me;
+}
+
+// A UNC key's parts, or null for any other key. Keys are lowercased already.
+function uncParts(key) {
+  if (!key.startsWith('//')) return null;
+  const [host = '', share = '', ...rest] = key.slice(2).split('/');
+  return { host, share, rest };
+}
+
+// `//<loopback>/<letter>$/rest` -> `<letter>:/rest` (or `<letter>:` for the
+// share root); '' for anything else.
+function localKeyOf(key) {
+  const u = uncParts(key);
+  if (!u || !isLoopbackHost(u.host) || !/^[a-z]\$$/.test(u.share)) return '';
+  const rest = u.rest.filter(Boolean);
+  return u.share[0] + ':' + (rest.length ? '/' + rest.join('/') : '');
+}
+
 // Why this directory may not be granted, or null if it may. Every comparison is
-// on the normalised key, never on the display path.
+// on the normalised keys, never on the display path.
 function refusalFor(dir, { home, configDir }) {
   if (!dir) return 'the path is not absolute, so there is nothing safe to grant';
-  const key = normSlashes(dir);
-  if (isRootish(key)) return 'a drive, share or filesystem root is never granted';
-
-  const homeKey = home ? normSlashes(home) : '';
-  if (homeKey) {
-    if (key === homeKey) return 'the home directory is never granted wholesale';
-    // ANCESTORS too: equality alone let `C:\Users` through, which contains home
-    // and every other profile on the machine.
-    if (isInside(homeKey, key)) return 'this directory contains the home directory';
+  const homeKeys = home ? keysOf(home) : [];
+  const cfgKeys = configDir ? keysOf(configDir) : [];
+  const keys = keysOf(dir);
+  // Rule by rule, each over every key, so the reason given is the same whichever spelling tripped it.
+  for (const rule of RULES) {
+    for (const key of keys) {
+      const why = rule(key, homeKeys, cfgKeys);
+      if (why) return why;
+    }
   }
+  return null;
+}
+
+const RULES = [
+  (key) => (isRootish(key) ? 'a drive, share or filesystem root is never granted' : null),
+
+  (key, homeKeys) => {
+    for (const homeKey of homeKeys) {
+      if (key === homeKey) return 'the home directory is never granted wholesale';
+      // ANCESTORS too: equality alone let `C:\Users` through, which contains home
+      // and every other profile on the machine.
+      if (isInside(homeKey, key)) return 'this directory contains the home directory';
+    }
+    return null;
+  },
 
   // The CLI's config dir holds its credentials, settings (hooks) and every transcript. Under CLAUDE_CONFIG_DIR it
   // isn't a folder NAMED `.claude`, so the segment check below can't see it: judge the resolved path itself, in
   // both directions (it, anything inside it, and any folder that contains it).
-  const cfgKey = configDir ? normSlashes(configDir) : '';
-  if (cfgKey) {
-    if (isInside(key, cfgKey)) return 'the Claude config directory holds credentials and is never granted';
-    if (isInside(cfgKey, key)) return 'this directory contains the Claude config directory, which holds credentials';
-  }
+  (key, homeKeys, cfgKeys) => {
+    for (const cfgKey of cfgKeys) {
+      if (isInside(key, cfgKey)) return 'the Claude config directory holds credentials and is never granted';
+      if (isInside(cfgKey, key)) return 'this directory contains the Claude config directory, which holds credentials';
+    }
+    return null;
+  },
 
-  for (const seg of key.split('/')) {
-    if (SENSITIVE_SEGMENTS.includes(seg)) return '"' + seg + '" holds credentials and is never granted';
-  }
-  for (const root of SENSITIVE_ROOTS) {
-    if (key === root || key.startsWith(root + '/')) return 'a system directory is never granted';
-  }
-  return null;
-}
+  (key) => {
+    for (const seg of key.split('/')) {
+      if (SENSITIVE_SEGMENTS.includes(seg)) return '"' + seg + '" holds credentials and is never granted';
+    }
+    return null;
+  },
+
+  (key) => {
+    for (const root of SENSITIVE_ROOTS) {
+      if (key === root || key.startsWith(root + '/')) return 'a system directory is never granted';
+    }
+    return null;
+  },
+
+  // Last, so a loopback admin share judged as its local folder gives that folder's reason first (PR #274 Dexter F1). FAIL CLOSED:
+  // a `$` share (C$, ADMIN$, a hidden one) is a whole drive or a folder chosen to be hidden, on any host; a share on this machine
+  // names a local folder by a name the rules above can't map unless it is an admin share.
+  (key) => {
+    const u = uncParts(key);
+    if (!u) return null;
+    if (u.share.endsWith('$')) return 'an administrative or hidden share is never granted';
+    if (isLoopbackHost(u.host)) return 'a share on this machine names a local folder by another name, so it is never granted';
+    return null;
+  },
+];
 
 // Quoted only when it needs to be -- the prompt is read by a person, and
 // unnecessary quotes are noise they have to delete. Control characters are
@@ -196,7 +298,8 @@ function refusalFor(dir, { home, configDir }) {
 const quote = p => (/[\s"]/.test(p) ? '"' + p.replace(/"/g, BACKSLASH + '"') + '"' : p);
 
 /**
- * Decide what a drop should do. PURE: the caller supplies everything.
+ * Decide what a drop should do. PURE but for one cached realpath per judged
+ * folder (keysOf): the caller supplies everything else.
  *
  * Returns:
  *   text        what to type (trailing space, so the next thing typed is not

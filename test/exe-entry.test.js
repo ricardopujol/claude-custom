@@ -6,7 +6,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
-const { USAGE, REEXEC, versionText, decideEntry, carryOut, startedAsNode, nodeModePlan, appLaunchArgs, electronLaunch } = require('../host/exe-entry');
+const { USAGE, REEXEC, versionText, decideEntry, carryOut, startedAsNode, nodeModePlan, electronLaunch } = require('../host/exe-entry');
 
 const R = (p) => path.resolve(p);
 const INSTALL = R('C:/Users/x/AppData/Local/Programs/claude-custom');
@@ -65,15 +65,40 @@ test("no folder: the launcher's CLAUDE_CUSTOM_CWD, else the folder it was starte
   assert.deepEqual(decide([]), { action: 'open', cwd: R('C:/work') });
 });
 
-test('started in its own install folder (the Start menu): the home folder; a sibling sharing the prefix is not inside it', () => {
-  assert.deepEqual(decide([], { cwd: INSTALL }), { action: 'open', cwd: HOME });
-  assert.deepEqual(decide([], { cwd: path.join(INSTALL, 'resources') }), { action: 'open', cwd: HOME });
+test('started in its own install folder (the Start menu): Jiandu Home, no project; a sibling sharing the prefix is not inside it', () => {
+  assert.deepEqual(decide([], { cwd: INSTALL }), { action: 'open', cwd: HOME, home: true });
+  assert.deepEqual(decide([], { cwd: path.join(INSTALL, 'resources') }), { action: 'open', cwd: HOME, home: true });
   assert.deepEqual(decide([], { cwd: INSTALL + '-projects' }), { action: 'open', cwd: INSTALL + '-projects' });
+});
+
+test('--home on the exe\'s own line opens Jiandu Home; with a folder or --stop it is refused, never one of the two quietly', () => {
+  assert.deepEqual(decide(['--home']), { action: 'open', cwd: HOME, home: true });
+  assert.deepEqual(decide(['--home'], { env: { CLAUDE_CUSTOM_CWD: R('C:/old/tab') } }), { action: 'open', cwd: HOME, home: true }, 'an inherited folder does not beat --home');
+  const both = decide(['--home', 'C:/work/proj']);
+  assert.equal(both.action, 'refuse');
+  assert.match(both.text, /--home/);
+  assert.equal(decide(['--home', '--stop']).action, 'refuse');
+});
+
+test('the launcher\'s --home hand-off (CLAUDE_CUSTOM_HOME=1 beside CLAUDE_CUSTOM_CWD) opens Home, in a checkout and installed alike', () => {
+  const env = { CLAUDE_CUSTOM_CWD: HOME, CLAUDE_CUSTOM_HOME: '1' };
+  assert.deepEqual(decide([], { env }), { action: 'open', cwd: HOME, home: true });
+  assert.deepEqual(decide([], { env, packaged: false }), { action: 'open', cwd: HOME, home: true });
+  for (const v of ['', '0', 'true', undefined]) {
+    assert.equal(decide([], { env: { CLAUDE_CUSTOM_CWD: HOME, CLAUDE_CUSTOM_HOME: v }, packaged: false }).home, undefined, `CLAUDE_CUSTOM_HOME=${v} is not Home`);
+  }
+  assert.deepEqual(decide(['C:/work/proj'], { env }), { action: 'open', cwd: R('C:/work/proj') }, 'a folder typed on the exe\'s line beats an inherited hand-off');
 });
 
 test('outside an installed build only version and help apply: a checkout opens CLAUDE_CUSTOM_CWD or the cwd, nothing is refused', () => {
   assert.deepEqual(decide(['.', '--stop', 'nope'], { packaged: false }), { action: 'open', cwd: R('C:/work') });
   assert.deepEqual(decide([], { packaged: false, env: { CLAUDE_CUSTOM_CWD: R('C:/p') } }), { action: 'open', cwd: R('C:/p') });
+  assert.deepEqual(decide([], { packaged: false, cwd: INSTALL }), { action: 'open', cwd: INSTALL }, 'a checkout started in its own folder is that folder, not Home');
+});
+
+test('the usage text names --home and says the Start menu opens Jiandu Home', () => {
+  assert.match(USAGE, /--home/);
+  assert.match(USAGE, /Start menu[^\n]*Jiandu Home/);
 });
 
 test('carryOut: version and help exit 0 only when the line was written; a failed write is exit 1', () => {
@@ -117,28 +142,19 @@ test('electronLaunch: plain Node with no working electron is an error that names
   assert.throws(() => electronLaunch({ installDir: 'C:/i', execPath: 'C:/node/node.exe', isElectron: false, load: () => ({}) }), /isn't available/);
 });
 
-// The strip's Open (app/main.js spawnWindow) in the installed build and in a checkout: its exact argv, fed to the entry decision.
+// The app folder on the command line: `electron <appDir>` in a checkout, and what an older spawner passed an installed exe.
 const APP = R('C:/Users/x/AppData/Local/Programs/claude-custom/resources/app');
 const PROJ = R('C:/work/proj');
 
-test('the strip\'s Open in an INSTALLED build passes no folder argument, so the row\'s folder (from attachEnv) is the one opened', () => {
-  const argv = appLaunchArgs({ packaged: true, installDir: APP });
-  assert.deepEqual(argv, []);
-  const d = decide(argv, { env: { CLAUDE_CUSTOM_CWD: PROJ, CLAUDE_CUSTOM_PORT: '7001' }, appDirs: [APP], stat: dirs('C:/work/proj') });
-  assert.deepEqual(d, { action: 'open', cwd: PROJ });
-});
-
-test('even the app folder as the one argument (what an older spawner passed) is not a project: the row\'s folder still wins', () => {
+test('even the app folder as the one argument (what an older spawner passed) is not a project: the hand-off folder still wins', () => {
   const d = decide([APP], { env: { CLAUDE_CUSTOM_CWD: PROJ }, appDirs: [APP], stat: dirs(APP, 'C:/work/proj') });
   assert.deepEqual(d, { action: 'open', cwd: PROJ });
   assert.deepEqual(decide([APP.toUpperCase()], { env: { CLAUDE_CUSTOM_CWD: PROJ }, appDirs: [APP], stat: dirs(APP) }), { action: 'open', cwd: PROJ }, 'Windows paths compare without case');
   assert.equal(decide([APP, PROJ], { appDirs: [APP], stat: dirs(APP, 'C:/work/proj') }).cwd, PROJ, 'a real folder beside it still counts');
 });
 
-test('the strip\'s Open in a CHECKOUT passes the app folder, which is not a project either', () => {
-  const argv = appLaunchArgs({ packaged: false, installDir: APP });
-  assert.deepEqual(argv, [APP]);
-  const d = decide(argv, { packaged: false, env: { CLAUDE_CUSTOM_CWD: PROJ }, appDirs: [APP] });
+test('a CHECKOUT started as `electron <appDir>` reads the app folder as no project either', () => {
+  const d = decide([APP], { packaged: false, env: { CLAUDE_CUSTOM_CWD: PROJ }, appDirs: [APP] });
   assert.deepEqual(d, { action: 'open', cwd: PROJ });
 });
 

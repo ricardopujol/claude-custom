@@ -57,7 +57,7 @@
 
 const fs = require('fs');
 const path = require('path');
-const { touchOf, buildClaim, parseClaim, safeAgentId, claimFileName } = require('./agent-occupancy');
+const { touchOf, buildClaim, parseClaim, safeAgentId, claimFileName, WRITE_TOOLS } = require('./agent-occupancy');
 const { normPath, samePath, isInside } = require('./project-layout');
 const { filetimeToMs } = require('./background-hosts');
 const { projectDirName } = require('./project-dir');
@@ -90,16 +90,21 @@ function newState({ teammate = false } = {}) {
   };
 }
 
-function bump(map, worktree, at) {
+// `wrote`: the call was an Edit / Write / NotebookEdit. The touch keeps the latest write's time (`wroteAt`, as the hook producer
+// does); a read-only touch has none (PR #275 Dexter F4/F7: only a writer counts for a lane's strip tab and roster).
+function bump(map, worktree, at, wrote = false) {
   const key = normPath(worktree);
   const prev = map.get(key);
   map.delete(key);                                     // re-inserted last: Map order is "least recently touched first"
-  map.set(key, {
+  const next = {
     worktree,
     firstAt: prev ? Math.min(prev.firstAt, at) : at,
     lastAt: prev ? Math.max(prev.lastAt, at) : at,
     count: (prev ? prev.count : 0) + 1,
-  });
+  };
+  const wroteAt = wrote ? (prev && Number.isFinite(prev.wroteAt) ? Math.max(prev.wroteAt, at) : at) : (prev ? prev.wroteAt : undefined);
+  if (Number.isFinite(wroteAt)) next.wroteAt = wroteAt;
+  map.set(key, next);
   while (map.size > TOUCHES_MAX) map.delete(map.keys().next().value);
 }
 
@@ -129,8 +134,8 @@ function foldLines(state, text, roots, fallbackAt, ownRoot) {
         if (!b || typeof b !== 'object' || b.type !== 'tool_use') continue;
         const worktree = touchOf(b.name, b.input, roots, ownRoot);
         if (worktree === null) continue;
-        bump(state.all, worktree, at);
-        bump(state.current, worktree, at);
+        bump(state.all, worktree, at, WRITE_TOOLS.has(b.name));
+        bump(state.current, worktree, at, WRITE_TOOLS.has(b.name));
       }
     }
     // The run is over: what it touched is no longer where a plain subagent is working.

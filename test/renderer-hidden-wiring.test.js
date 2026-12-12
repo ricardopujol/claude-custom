@@ -7,12 +7,13 @@
  * in the PR.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8');
-const SRC = read('app', 'renderer.js');
+const SRC = rendererSource();
 const HTML = read('app', 'renderer.html');
 
 test('the display module loads as a script, after roster-tabs-display', () => {
@@ -30,15 +31,18 @@ test('the persisted set arrives in hello and is replaced by hidden frames', () =
 test('the hide button is its own element, never inside .face and never a card click', () => {
   const html = SRC.slice(SRC.indexOf('function hideButtonHtml'), SRC.indexOf('function hideButtonHtml') + 700);
   assert.match(html, /<button type="button" class="agent-hide"/);
-  const card = SRC.slice(SRC.indexOf("paintAgents(shown.map"), SRC.indexOf("paintAgents(shown.map") + 900);
+  // The live roster card is drawn by activeCardHtml (one per instance, #142 b; extracted from renderRoster, PR #239 Miguel S8).
+  const at = SRC.indexOf('function activeCardHtml(');
+  assert.ok(at !== -1, 'the live roster card has its own function');
+  const card = SRC.slice(at, at + 1500);
   // the button is emitted before the face div, i.e. a sibling of it, not a child
   assert.ok(card.indexOf('hideButtonHtml(r)') < card.indexOf('<div class="face"'));
   assert.doesNotMatch(SRC, /\.agent'\)\.addEventListener\('click'/);
 });
 
 test('a click sends a roster control frame and the type is on the allow-list', () => {
-  assert.match(SRC, /JSON\.stringify\(\{ type: 'roster', action, agent \}\)/);
-  assert.ok(require('../host/control').CONTROL_TYPES.has('roster'));
+  assert.match(SRC, /sendJson\(\{ type: 'roster', action, agent \}\)/);
+  assert.ok(require('./host-controls').CONTROL_TYPES.has('roster'));
 });
 
 // Merged with PR #64: the one write is setRosterHtml (it keeps live avatar

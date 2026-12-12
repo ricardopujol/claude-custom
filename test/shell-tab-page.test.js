@@ -8,6 +8,7 @@
  * can't be required, so its wiring is pinned as source, in the style of test/quota-countdown-wiring.test.js.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -62,7 +63,7 @@ test('planSubmit: no Enter for a shell tab, in any turn state, type-only or not,
 
 // --- the renderer's wiring ---
 
-const renderer = read('app/renderer.js');
+const renderer = rendererSource();
 
 test('renderer: the hello sets the host kind, and only "shell" counts', () => {
   assert.match(renderer, /notePtyBackend\(msg\.ptyBackend\);\s*\n(?:\s*\/\/[^\n]*\n)*\s*hostKind = msg\.kind === 'shell' \? 'shell' : null;/);
@@ -115,8 +116,9 @@ test('N2: the failed-start linger is at least two of the window\'s 150 ms probes
 test('N2: the host passes the linger to endHost for a failed start only, delays process.exit by it, and sends the frame to a late client', () => {
   const host = read('host/host.js');
   assert.match(host, /error: started\.frame\.error \}, FAILED_START_LINGER_MS\);/);
-  const end = host.slice(host.indexOf('function endHost('), host.indexOf('function endHost(') + 600);
-  assert.match(end, /if \(lingerMs > 0\) \{ setTimeout\(\(\) => process\.exit\(exitCode \?\? 0\), lingerMs\); return; \}\s*\n\s*process\.exit\(exitCode \?\? 0\);/);
+  const end = host.slice(host.indexOf('function endHost('), host.indexOf('function endHost(') + 1200);
+  // Without a linger the host exits once the job guard has had its bounded wait for a stop's answer (PR #235 K4a, K4b).
+  assert.match(end, /if \(lingerMs > 0\) \{ setTimeout\(\(\) => process\.exit\(exitCode \?\? 0\), lingerMs\); return; \}(?:\s*\n\s*\/\/[^\n]*)*\s*\n\s*jobGuard\.leave\(KILL_ANSWER_MS\)\.then\(\(\) => process\.exit\(exitCode \?\? 0\), \(\) => process\.exit\(exitCode \?\? 0\)\);/);
   assert.match(host, /endHost\(exitCode, signal\);/, 'an exited shell or claude still ends at once');
   assert.match(host, /if \(endedFrame\) ws\.send\(endedFrame\);/);
 });
@@ -124,7 +126,10 @@ test('N2: the host passes the linger to endHost for a failed start only, delays 
 test('N3: the terminal\'s end line names the shell and the reason for a shell tab, and stays "[claude exited]" otherwise', () => {
   const { shellExitText } = require('../app/top-bar-display');
   assert.strictEqual(shellExitText(null, undefined), '[claude exited]');
-  assert.strictEqual(shellExitText(null, 'File not found: nu'), '[claude exited]', 'a claude tab ignores any reason');
+  // PR #252 Miguel G1 (wording pending Ricardo): a claude host that ended WITH a reason never ran (the retry bound ran out); it did not exit.
+  assert.strictEqual(shellExitText(null, 'File not found: nu'), '[claude did not start]');
+  assert.strictEqual(shellExitText(null, ''), '[claude exited]');
+  assert.strictEqual(shellExitText(null, 42), '[claude exited]');
   assert.strictEqual(shellExitText('shell', undefined), '[shell exited]');
   assert.strictEqual(shellExitText('shell', ''), '[shell exited]');
   assert.strictEqual(shellExitText('shell', 'File not found: nu'), '[shell exited: File not found: nu]');

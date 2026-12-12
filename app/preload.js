@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('harness', {
   //   raise       a host said `raise`: select this tab, bring the window forward
   //   onTabSelected / onLockOverride: main -> page, replace-don't-accumulate
   tabStatus: (status) => ipcRenderer.send('tab:status', status),
+  isLooked: () => ipcRenderer.invoke('tab:is-looked'),
   closeTab: () => ipcRenderer.send('tab:close'),
   goToSession: (holder) => ipcRenderer.invoke('tab:goTo', holder),
   //   selectFolder a worktree folder -> { kind, text? }: the Git panel's *Jump to its tab*
@@ -44,6 +45,13 @@ contextBridge.exposeInMainWorld('harness', {
       try { fn(ask); } catch (err) { console.error('[preload] type-command listener threw', err); }
     }), () => ipcRenderer.removeAllListeners('type-command')),
   typed: (reply) => ipcRenderer.send('tab:typed', reply),
+  //   onBoxState    main -> page { id }: is THIS tab's CLI box at rest (at its prompt, empty)? Asked before a merged tab closes by
+  //                 itself (BACKLOG #139); boxState page -> main { id, clear }
+  onBoxState: (fn) => (ipcRenderer.removeAllListeners('box-state'), ipcRenderer.on('box-state',
+    (_e, ask) => {
+      try { fn(ask); } catch (err) { console.error('[preload] box-state listener threw', err); }
+    }), () => ipcRenderer.removeAllListeners('box-state')),
+  boxState: (reply) => ipcRenderer.send('tab:boxState', reply),
   // A link clicked in the terminal (fix/terminal-links). Main opens it in the
   // default browser if, and only if, it is plain http(s), and answers whether
   // it did, so the page can say when it didn't.
@@ -131,6 +139,9 @@ contextBridge.exposeInMainWorld('harness', {
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
   // Ctrl+C with a selection: main writes it (app/clipboard-bridge.js).
   writeClipboard: (text) => ipcRenderer.invoke('clipboard:write', text),
+  // Ctrl+V with files copied in Explorer (BACKLOG #136 (1)): main runs a native paste into this page, whose paste event carries the
+  // Files (and so pathForFile above), only when files are all the clipboard holds.
+  pasteFiles: () => ipcRenderer.invoke('clipboard:paste-files'),
 
   // The secret store. Every call crosses into main, where the vault lives --
   // the window never holds the file, the key, or more than one secret at a
@@ -293,6 +304,31 @@ contextBridge.exposeInMainWorld('harness', {
       (_e, msg) => {
         try { fn(msg); } catch (err) { console.error('[preload] canvas:message listener threw', err); }
       }), () => ipcRenderer.removeAllListeners('canvas:message')),
+  },
+  // The Preview panel and the Dev servers chip (BACKLOG #119 A4). The dev server's page is a native view of its own that main lays over the
+  // dock panel's body (app/preview-views.js); THIS page is its trusted controller. `show` takes { target?: { port } | { typed }, rect, covered }
+  // -> { ok, url }; with no target main resumes the address this worktree had. `bounds` / `cover` / `hide` keep it in step; `reload`,
+  // `devtools` and `openExternal` act on the page's current address (main reads it; this page never supplies one); `openPort` opens a
+  // listening port in the browser. `onEvent` ({ kind: 'url' | 'blocked' | 'failed' | 'loading' }) and `onDevServers` (this tab's
+  // listening ports) are main -> page, each replacing its one listener; `devServers` asks for the last answer.
+  preview: {
+    show: (req) => ipcRenderer.invoke('preview:show', req),
+    bounds: (rect) => ipcRenderer.send('preview:bounds', rect),
+    cover: (on) => ipcRenderer.send('preview:cover', on === true),
+    hide: () => ipcRenderer.send('preview:hide'),
+    reload: () => ipcRenderer.send('preview:reload'),
+    devtools: () => ipcRenderer.send('preview:devtools'),
+    openExternal: () => ipcRenderer.send('preview:open-external'),
+    openPort: (port) => ipcRenderer.send('preview:open-port', port),
+    devServers: () => ipcRenderer.invoke('devservers:get'),
+    onEvent: (fn) => (ipcRenderer.removeAllListeners('preview:event'), ipcRenderer.on('preview:event',
+      (_e, ev) => {
+        try { fn(ev); } catch (err) { console.error('[preload] preview:event listener threw', err); }
+      }), () => ipcRenderer.removeAllListeners('preview:event')),
+    onDevServers: (fn) => (ipcRenderer.removeAllListeners('devservers:state'), ipcRenderer.on('devservers:state',
+      (_e, state) => {
+        try { fn(state); } catch (err) { console.error('[preload] devservers:state listener threw', err); }
+      }), () => ipcRenderer.removeAllListeners('devservers:state')),
   },
   // Focus mode (layout pass L1, #1): only the terminal shows. Main owns it (the
   // tab view has to cover the strip); the page hides its header and zones when

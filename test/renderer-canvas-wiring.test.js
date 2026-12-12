@@ -7,11 +7,12 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 
-const RAW = fs.readFileSync(path.join(__dirname, '..', 'app', 'renderer.js'), 'utf8');
+const RAW = rendererSource();
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
 const JS = strip(RAW);
 const BLOCK = (() => {
@@ -37,8 +38,9 @@ test('the panel docks itself only when canvasDisplay says Claude wrote a page: s
   const dock = BLOCK.slice(BLOCK.indexOf('function canvasOnFrame('), BLOCK.indexOf('function canvasOnFrame(') + 900);
   assert.match(dock, /if \(window\.canvasDisplay\.shouldDock\(frame\)\) canvasDock\(\);/);
   // hidden: shown; unpinned (#85): opened from its rail, held; docked: selected: all three in the one shared helper
-  assert.match(BLOCK, /function canvasDock\(\) \{\s*revealModule\('canvas'\);/);
-  assert.match(JS, /function revealModule\(id\) \{[\s\S]*?commitPlacement\(DTm\.show\(settledLayout\(\), id\), \{ select: id \}\)[\s\S]*?\} else selectModule\(id\);/);
+  // #97: Claude's render shows the panel but is not the person's gesture, so the show isn't counted as a use
+  assert.match(BLOCK, /function canvasDock\(\) \{[\s\S]*?uncountedReveal = true;\s*try \{ revealModule\('canvas', \{ gesture: false \}\); \} finally \{ uncountedReveal = false; \}/);
+  assert.match(JS, /function revealModule\(id, \{ gesture = true \} = \{\}\) \{[\s\S]*?commitPlacement\(DTm\.show\(settledLayout\(\), id\), \{ select: id, gesture \}\)[\s\S]*?\} else selectModule\(id, \{ gesture \}\);/);
 });
 
 test('hidden means stopped: the native view exists only while the module shows, the page is visible and there is a page to show', () => {
@@ -97,7 +99,7 @@ test('the shelf follows the page: given with it, and sent again only when it cha
 });
 
 test('the "already asked" memo is cleared whenever there is nothing to fetch, so the same page written again is fetched again', () => {
-  const fn = BLOCK.slice(BLOCK.indexOf('function canvasOnFrame('), BLOCK.indexOf('function canvasHostsSend('));
+  const fn = BLOCK.slice(BLOCK.indexOf('function canvasOnFrame('), BLOCK.indexOf('function canvasAct('));
   assert.match(fn, /if \(!window\.canvasDisplay\.needsFetch\(canvasState\)\) canvasFetchSig = null;/);
   assert.ok(fn.indexOf('canvasFetchSig = null') < fn.indexOf('canvasFetchIfNeeded();'), 'cleared BEFORE the next fetch decision');
 });
@@ -122,54 +124,19 @@ test('a show main refuses is said in the module and not retried; a stale answer 
 test("the Style tab's switch for Claude's panel: a checkbox that sends the desired state, settles on main's answer and re-reads on null (#71 question 8)", () => {
   assert.match(JS, /if \(section\.id === 'panel' && v\) \{/);
   assert.match(JS, /id="style-canvas-mcp"\$\{v\.mcp === true \? ' checked' : ''\}\$\{v\.mcp === null \? ' disabled' : ''\}/);
-  assert.match(JS, /window\.harness\.canvas\.settingsSet\(canvasMcpBox\.checked\)\.then\(settledCanvasMcp\)\.catch\(\(\) => refreshCanvasMcp\(\)\);/);
-  assert.match(JS, /function settledCanvasMcp\(value\) \{\s*if \(typeof value === 'boolean'\) \{ styleState = reduceCanvasMcp\(styleState, value\); renderStylePanel\(\); \} else refreshCanvasMcp\(\);/);
-  assert.match(JS, /^refreshCanvasMcp\(\);/m);
+  assert.match(JS, /window\.harness\.canvas\.settingsSet\(canvasMcpBox\.checked\)\.then\(canvasMcpSetting\.settle\)\.catch\(\(\) => canvasMcpSetting\.refresh\(\)\);/);
+  assert.match(JS, /^canvasMcpSetting\.refresh\(\);/m);
 });
 
-// PR #125 Miguel M3: the switch's re-read loop backs off, stops, and never stacks. Run the real function against a fake clock and bridge.
-function loopRig(answers) {
-  const start = JS.indexOf('function settledCanvasMcp(value) {');
-  const body = JS.slice(start, JS.indexOf('function settledChrome(saved) {'));
-  const timers = []; const asks = []; const settled = [];
-  const window_ = { harness: { canvas: { settingsGet: () => { asks.push(timers.length); const a = answers.shift(); return a === 'throw' ? Promise.reject(new Error('x')) : Promise.resolve(a); } } } };
-  const delay = (n) => (Number.isInteger(n) && n >= 0 && n + 1 < 8 ? Math.min(1000 * 2 ** n, 30000) : null);
-  const f = new Function('window', 'setTimeout', 'canvasMcpRetryDelay', 'styleState', 'reduceCanvasMcp', 'renderStylePanel', `${body}; return { refreshCanvasMcp, settledCanvasMcp };`);
-  const api = f(window_, (fn, ms) => { timers.push({ fn, ms }); }, delay, {}, (st, v) => { settled.push(v); return st; }, () => {});
-  return { ...api, timers, asks, settled };
-}
-const flush = () => new Promise((r) => setImmediate(r));
-
-test('M3: the re-read backs off 1 s, 2 s, 4 s ... and gives up after 8 asks', async () => {
-  const r = loopRig(Array(20).fill(null));
-  r.refreshCanvasMcp();
-  const waits = [];
-  for (let i = 0; i < 20; i++) { await flush(); const t = r.timers.shift(); if (!t) break; waits.push(t.ms); t.fn(); }
-  assert.deepStrictEqual(waits, [1000, 2000, 4000, 8000, 16000, 30000, 30000]);
-  assert.strictEqual(r.asks.length, 8);
-  await flush();
-  assert.strictEqual(r.timers.length, 0, 'it stopped');
-});
-
-test('M3: a failed save while a loop runs does not stack a second loop; after a boolean answer a new loop may start', async () => {
-  const r = loopRig([null, null, true, null, true]);
-  r.refreshCanvasMcp();
-  await flush();
-  r.settledCanvasMcp(null);              // a failed save
-  r.settledCanvasMcp(null);
-  assert.strictEqual(r.asks.length, 1, 'no second loop while one is waiting');
-  assert.strictEqual(r.timers.length, 1, 'one timer');
-  r.timers.shift().fn(); await flush();
-  r.timers.shift().fn(); await flush();   // the third ask answers true
-  assert.deepStrictEqual(r.settled, [true]);
-  r.settledCanvasMcp(null); await flush(); // a fresh loop is allowed now
-  assert.strictEqual(r.asks.length, 4);
-});
-
-test('M3: a rejected read retries the same way', async () => {
-  const r = loopRig(['throw', true]);
-  r.refreshCanvasMcp(); await flush();
-  assert.strictEqual(r.timers[0].ms, 1000);
-  r.timers.shift().fn(); await flush();
-  assert.deepStrictEqual(r.settled, [true]);
+// PR #125 Miguel M3: the switch's re-read loop backs off, stops, and never stacks. The loop is app/setting-reader.js's, run against a fake
+// clock in test/setting-reader.test.js; this pins that the switch is read through it with the back-off and the one-loop guard.
+test('M3: the switch is read through the setting reader, booleans only, backing off with canvasMcpRetryDelay, one loop at a time', () => {
+  const at = JS.indexOf('const canvasMcpSetting = window.settingReader.create({');
+  assert.ok(at !== -1);
+  const block = JS.slice(at, JS.indexOf('\n});', at));
+  assert.match(block, /available: \(\) => !!\(window\.harness && window\.harness\.canvas && window\.harness\.canvas\.settingsGet\)/);
+  assert.match(block, /get: \(\) => window\.harness\.canvas\.settingsGet\(\)/);
+  assert.match(block, /accept: \(v\) => typeof v === 'boolean'/);
+  assert.match(block, /apply: \(value\) => \{ styleState = reduceCanvasMcp\(styleState, value\); renderStylePanel\(\); \}/);
+  assert.match(block, /delay: canvasMcpRetryDelay,\s*oneLoop: true,/);
 });

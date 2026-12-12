@@ -8,16 +8,18 @@
  * Repo-scanning, so deliberately NOT in Stryker's command.
  */
 const test = require('node:test');
+const { rendererSource } = require('./renderer-source');
 const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
+const { mainProcessSource } = require('./main-source');
 
 const APP = path.join(__dirname, '..', 'app');
 const strip = (src) => src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/[^\n]*/gm, '');
-const RAW = fs.readFileSync(path.join(APP, 'renderer.js'), 'utf8');
+const RAW = rendererSource();
 const HTML = fs.readFileSync(path.join(APP, 'renderer.html'), 'utf8');
 const PRELOAD = strip(fs.readFileSync(path.join(APP, 'preload.js'), 'utf8'));
-const MAIN = strip(fs.readFileSync(path.join(APP, 'main.js'), 'utf8'));
+const MAIN = strip(mainProcessSource());
 const { TABS } = require('../app/side-tabs');
 
 const START = RAW.indexOf('// RESOURCES-BEGIN');
@@ -60,7 +62,16 @@ test('the chip opens a popover with the graphs (it no longer opens the panel); e
   assert.match(BLOCK, /resPopoverEl\.addEventListener\('mouseleave'/);
   assert.match(BLOCK, /resourcesHistoryDisplay\.popoverStep\(/);
   assert.match(BLOCK, /resourcesHistoryDisplay\.popover\(/);
-  assert.match(BLOCK, /resourcesHistoryDisplay\.chipHtml\(/);
+  assert.match(BLOCK, /chipModel\.resourcesChipHtml\(chip\)/);
+  assert.doesNotMatch(BLOCK, /resourcesHistoryDisplay\.chipHtml\(/, 'round 2: no sparklines in the header chip');
+});
+
+test('round 2: a rest on the chip opens the popover as a peek, and leaving chip and popover closes it, through the state machine', () => {
+  assert.match(BLOCK, /tbResourcesEl\.addEventListener\('mouseenter', resPeekEnter\)/);
+  assert.match(BLOCK, /tbResourcesEl\.addEventListener\('mouseleave', resPeekLeave\)/);
+  assert.match(BLOCK, /resPopoverEl\.addEventListener\('mouseenter', resPeekCancel\)/);
+  assert.match(BLOCK, /resPopStep\(\{ type: 'hover-open' \}\)/);
+  assert.match(BLOCK, /resPopStep\(\{ type: 'hover-close' \}\)/);
 });
 
 test('the popover is closed with the chip (the Window menu toggle), is a labelled region, and the markup and script are in the page', () => {
@@ -82,14 +93,19 @@ test('the bridge exposes what the page calls, and main answers it behind the tab
 
 test('main kills by pid through the vetted path, and the strip learns of a warning through the shell\'s refresh', () => {
   assert.match(MAIN, /kill: \(targets\) => killVerified\(targets, \{ exec: createPowerShellExec\(20000\) \}\)/);
-  assert.match(MAIN, /refreshStrip: \(\) => \{ if \(tabShell\) tabShell\.refresh\(\); \}/);
-  assert.match(MAIN, /resources: \{ warnFor: \(key\) => \(resources \? resources\.warnFor\(key\) : null\) \}/);
+  assert.match(MAIN, /refreshStrip: \(\) => registry\.forEach\(\(p\) => \{ const ts = p\.tabShell; if \(ts\) ts\.refresh\(\); \}\)/);
+  assert.match(MAIN, /resources: \{ warnFor: \(key\) => \(getResources\(\) \? getResources\(\)\.warnFor\(key\) : null\) \}/);
   assert.doesNotMatch(MAIN, /taskkill|killPidTree/);
 });
 
 test('the sampler always runs, and only a minimised window pauses it', () => {
   assert.match(MAIN, /if \(resources\) resources\.refresh\(\);/);
-  assert.match(MAIN, /win\.on\('minimize', \(\) => \{ focused = false; if \(resources\) resources\.setMinimised\(true\); \}\);/);
+  // single-instance PR 2: a window event only says "seen state changed"; main sets Resources minimised only when EVERY window is unseen (app/seen-gate.js)
+  assert.match(MAIN, /win\.on\('minimize', \(\) => \{ focused = false; seenChanged\(\); \}\);/);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'app', 'seen-gate.js'), 'utf8'), /resources\.setMinimised\(registry\.list\(\)\.every\(\(pw\) => pw\.isUnseen\(\)\)\)/, 'one window minimising does not sleep the sampler under another in view');
+  // single-instance PR 3: the gate is called from main's one windowsChanged() (the tray and the restore record listen there too)
+  assert.match(MAIN, /const seenGate = createSeenGate\(\{ registry, getResources: \(\) => resources \}\);/);
+  assert.match(MAIN, /seenChanged: \(\) => windowsChanged\(\),/);
 });
 
 test('the probe may read and click the Resources panel, by name only', () => {
@@ -128,7 +144,7 @@ test('Leftovers Stop (B): the bridge, the gated IPC handler and the page\'s clic
 test('Leftovers task logs (#74 F(3)): main hands the service the stat-only scan of %TEMP%\\claude, the CLI registry, and the one guarded delete', () => {
   assert.match(MAIN, /taskLogsRoot = path\.join\(require\('os'\)\.tmpdir\(\), 'claude'\)/);
   assert.match(MAIN, /scan: \(\) => taskLogsFs\.scanTaskFiles\(taskLogsRoot\)/);
-  assert.match(MAIN, /registry: \(\) => taskLogsFs\.readRegistries\(taskLogsFs\.registryDirs\(tabShell\.snapshot\(\)\.tabs\.map\(t => t\.cwd\), claudeConfigDir\)\)/);
+  assert.match(MAIN, /registry: \(\) => taskLogsFs\.readRegistries\(taskLogsFs\.registryDirs\(allTabs\(\)\.map\(t => t\.cwd\), claudeConfigDir\)\)/);
   assert.match(MAIN, /remove: \(row\) => taskLogsFs\.deleteTaskLog\(taskLogsRoot, row\)/);
   assert.doesNotMatch(MAIN, /\bunlink|rmSync|\.rm\(/, 'main never deletes a file itself');
 });
@@ -140,7 +156,9 @@ test('Leftovers (F2): the stop is the async killProven, the launcher is re-asked
 });
 
 test('#82: the chip is handed the GPU figure, and the Resources tab the GPU graphs from the history display', () => {
-  assert.match(BLOCK, /resourcesHistoryDisplay\.chipHtml\(c\.cpuText, c\.memText, resHistory\(\), resHistoryNow\(\), c\.gpuText\)/);
+  // the chip is percentages (CPU, RAM, GPU) from chipModel.resourcesChip since Ricardo's pick A (2026-10-28); the GPU segment comes from the payload's gpu part
+  assert.match(BLOCK, /chipModel\.resourcesChip\(resPayload\)/);
+  assert.match(BLOCK, /tbResourcesEl\.title = chip\.title/);
   assert.match(BLOCK, /resourcesDisplay\.html\(window\.resourcesDisplay\.view\(resState\), \{ gpuGraphs: window\.resourcesHistoryDisplay\.gpuGraphs\(resHistory\(\), resHistoryNow\(\)\) \}\)/);
   assert.match(HTML, /aria-label="CPU, memory and GPU over the last hour"/);
   assert.match(HTML, /\.res-gpu \.hg-plot \{ width: 100% !important;/);
