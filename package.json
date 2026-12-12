@@ -2,7 +2,18 @@
   "name": "claude-custom",
   "version": "0.0.1",
   "private": true,
-  "description": "A visually customizable display head for Claude Code",
+  "description": "Jiandu: a Windows desktop cockpit for Claude Code that wraps the real claude CLI and replaces only the display",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ricardopujol/claude-custom.git"
+  },
+  "homepage": "https://github.com/ricardopujol/claude-custom#readme",
+  "bugs": {
+    "url": "https://github.com/ricardopujol/claude-custom/issues"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "main": "app/main.js",
   "bin": {
     "claude-custom": "bin/claude-custom.js"

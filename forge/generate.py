@@ -32,7 +32,7 @@ from prompts import (
     parse_agent_file,
 )
 
-AGENTS_DIR = Path(r"C:\Users\ricar\.claude\agents")
+AGENTS_DIR = Path.home() / ".claude" / "agents"   # Claude Code's user-level agents folder
 
 # Portraits and their hand-written appearances live WITH the agents, in the
 # agent-creator repo -- not in claude-custom. They are a property of the agent

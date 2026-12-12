@@ -7,7 +7,9 @@
  *   docs/screenshots/terminal-roster.png    the terminal with the Agents roster docked beside it
  *   docs/screenshots/resources-history.png  the Resources chip's one-hour CPU and memory history, open over the terminal
  *
- * The project is a throwaway git repo called `my-app` in a fresh `demo-xxxx` folder under the home folder, so no real project name is in the picture. The roster is filled by
+ * The project is a throwaway git repo called `my-app` in a fresh `jiandu-demo-xxxx` folder at the ROOT of the home folder's drive
+ * (C:\jiandu-demo-xxxx), so neither a real project name nor a user folder (the top bar shows the whole path) is in the picture; when
+ * the root can't take a folder it falls back to the home folder. The roster is filled by
  * firing hook events through the real hook helper into the host's own pipe (the way verify/probe-gui.js does), so it shows
  * what the hooks show. The CLI starts and sits at its prompt: nothing is typed and no model is called.
  *
@@ -38,9 +40,13 @@ const MAX_BYTES = 400 * 1024;
 
 const hygiene = createHygieneRegistry();
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
-// Under the home folder, not the temp one: the CLI prints the folder it runs in (`~\demo-xxxx\my-app\dev`), and a temp path with the
-// user's name in it doesn't belong in a README picture. mkdtemp makes a fresh folder, so removing it below can't touch anything else.
-const tmp = fs.mkdtempSync(path.join(os.homedir(), 'demo-'));
+// At the drive's root, not under the user's folders: the CLI prints the folder it runs in and the top bar shows its whole path, and a
+// path with the user's name in it doesn't belong in a README picture. mkdtemp makes a fresh folder, so removing it below can't touch
+// anything else.
+function makeDemoRoot() {
+  try { return fs.mkdtempSync(path.join(path.parse(os.homedir()).root, 'jiandu-demo-')); } catch { return fs.mkdtempSync(path.join(os.homedir(), 'jiandu-demo-')); }
+}
+const tmp = makeDemoRoot();
 const dev = path.join(tmp, 'my-app', 'dev');
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=demo', '-c', 'user.email=demo@example.invalid', ...args],
   { cwd, stdio: 'pipe', windowsHide: true, encoding: 'utf8' });
@@ -153,7 +159,8 @@ async function main() {
   if (!pipe) throw new Error('no hook bridge in host.log since the launch');
   const fire = (event, payload) => spawnSync(HELPER, ['--pipe', pipe, '--event', event], { input: JSON.stringify(payload), windowsHide: true });
   const task = agent => ({ tool_name: 'Agent', tool_input: { subagent_type: agent } });
-  fire('PreToolUse', task('code-reviewer'));
+  // Agent types that are not in the person's own ~/.claude/agents: the roster shows a defined agent's own name and description.
+  fire('PreToolUse', task('api-designer'));
   fire('PreToolUse', task('test-automator'));
   fire('PreToolUse', task('refactoring-specialist'));
   fire('PreToolUse', task('docs-writer'));
@@ -191,6 +198,8 @@ main()
     killHosts();
     snaps.forEach(s => s.restore());
     try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }); } catch { /* best effort */ }
+    // The capture also writes the tab strip beside each picture (<name>.strip.png); the README doesn't use them.
+    for (const f of ['terminal-roster.strip.png', 'resources-history.strip.png']) { try { fs.unlinkSync(path.join(OUT_DIR, f)); } catch { /* none */ } }
     for (const f of ['terminal-roster.png', 'resources-history.png']) {
       const p = path.join(OUT_DIR, f);
       const size = fs.existsSync(p) ? fs.statSync(p).size : 0;

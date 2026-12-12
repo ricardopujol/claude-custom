@@ -94,7 +94,7 @@ def test_every_described_agent_fits():
                          load_style, parse_agent_file)
 
     yaml_path = resolve_portraits_dir() / MARKER
-    agents_dir = Path(r"C:\Users\ricar\.claude\agents")
+    agents_dir = Path.home() / ".claude" / "agents"
     if not yaml_path.exists() or not agents_dir.exists():
         pytest.skip("appearances or agents not present on this machine")
 

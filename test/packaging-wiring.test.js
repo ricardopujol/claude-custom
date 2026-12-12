@@ -10,8 +10,9 @@ const fs = require('fs');
 const path = require('path');
 
 const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8').split(String.fromCharCode(13, 10)).join(String.fromCharCode(10));   // the checkout may be CRLF
+const { mainOnly, mainProcessSource } = require('./main-source');
 const HOST = read('host', 'host.js');
-const MAIN = read('app', 'main.js');
+const MAIN = mainOnly();   // the entry decision is main.js's own top level, before anything else loads
 const BIN = read('bin', 'claude-custom.js');
 
 // withoutNodeMode / forPty themselves: test/pty-env.test.js.
@@ -60,7 +61,7 @@ test('Jiandu Home comes from the entry decision (the launcher\'s --home and the 
 });
 
 test('no window process is spawned on the app folder: Open is in-process (app/project-window.js openProject)', () => {
-  for (const src of [MAIN, read('app', 'project-window.js')]) assert.ok(!/spawn\(process\.execPath, \[INSTALL_DIR\]/.test(src));
+  assert.ok(!/spawn\(process\.execPath, \[INSTALL_DIR\]/.test(mainProcessSource()));
 });
 
 test('the launcher turns a missing electron into an error line and exit 1', () => {
